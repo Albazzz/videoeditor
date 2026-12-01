@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
@@ -25,6 +26,7 @@ import '../services/subtitle_store.dart';
 import '../services/retained_audio.dart';
 import '../services/watch_position.dart';
 import '../services/web_video.dart';
+import '../services/web_navigation.dart';
 import '../widgets/activity_icon.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/browser_history_sheet.dart';
@@ -98,6 +100,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   void _newTab({String? url, int? windowId, bool select = true}) {
     if (_disposing) return;
+    if (url != null && !isInAppNavigation(Uri.tryParse(url))) return;
     final tab = _tabs.add(url: url, windowId: windowId, select: select);
     if (!select) {
       ScaffoldMessenger.of(context)
@@ -400,12 +403,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   }
 
   Future<void> _openBookmarks() async {
-    final url = await showBookmarks(context);
-    if (!mounted) return;
-    await _checkBookmark();
-    if (url == null || !mounted) return;
-    _address.text = url;
-    _go(url);
+    openSubtitleLibrary.value++;
   }
 
   double _speed = 1;
@@ -418,6 +416,8 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     allowsBackForwardNavigationGestures: true,
     javaScriptCanOpenWindowsAutomatically: false,
     supportMultipleWindows: true,
+    useShouldOverrideUrlLoading: true,
+    regexToCancelSubFramesLoading: kExternalAppFramePattern,
     // A long press on a link opens the app's own menu (new tab, copy…)
     // instead of the system preview.
     disableLongPressContextMenuOnLinks: true,
@@ -425,8 +425,8 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     // Pass as Safari: some sites stall or loop on a "checking your
     // browser" page for an unknown web view.
     applicationNameForUserAgent: _safariName(),
-    // No per-navigation callback into Dart: it made every page and every
-    // iframe wait on the app. Ad hosts are blocked by the content blocker.
+    // Ad resources stay in native content blockers; navigation only checks
+    // whether the destination can remain inside this WebView.
     contentBlockers: appSettings.adBlock ? adBlockRules() : [],
   );
   late final _scripts = UnmodifiableListView(_userScripts());
@@ -478,6 +478,11 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   }
 
   List<UserScript> _userScripts() => [
+    UserScript(
+      source: kKeepNavigationInAppScript,
+      injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+      forMainFrameOnly: false,
+    ),
     UserScript(
       source: kPageScript,
       injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
@@ -790,6 +795,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
           ? 'https://$text'
           : 'https://www.google.com/search?q=${Uri.encodeQueryComponent(text)}';
     }
+    if (!isInAppNavigation(Uri.tryParse(text))) return;
     FocusScope.of(context).unfocus();
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(text)));
   }
@@ -1746,6 +1752,24 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         : null,
     initialSettings: _settings,
     initialUserScripts: _scripts,
+    shouldOverrideUrlLoading: (controller, action) async {
+      final target = action.request.url;
+      if (!isInAppNavigation(target)) return NavigationActionPolicy.CANCEL;
+      // Loading a tapped HTTP link ourselves keeps iOS universal links in
+      // the WebView. Programmatic loads have a different navigation type.
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          action.isForMainFrame &&
+          action.navigationType == NavigationType.LINK_ACTIVATED &&
+          (target?.scheme == 'https' || target?.scheme == 'http')) {
+        unawaited(
+          Future<void>(() async {
+            if (mounted) await controller.loadUrl(urlRequest: action.request);
+          }),
+        );
+        return NavigationActionPolicy.CANCEL;
+      }
+      return NavigationActionPolicy.ALLOW;
+    },
     // Without this the web view loads every pop-up over the
     // page being watched.
     onCreateWindow: (_, action) async {

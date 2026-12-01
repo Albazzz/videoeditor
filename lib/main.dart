@@ -4,7 +4,6 @@ import 'screens/browser_screen.dart';
 import 'screens/saved_pages_screen.dart';
 import 'screens/lock_screen.dart';
 import 'screens/settings_screen.dart';
-import 'screens/subtitle_library_screen.dart';
 import 'screens/log_screen.dart';
 import 'services/active_work.dart';
 import 'services/background_subtitles.dart';
@@ -150,14 +149,13 @@ class _HomeScreenState extends State<HomeScreen> {
   void _toSubtitles() {
     if (mounted) {
       setState(() {
-        _subsVisit++;
-        _tab = 2;
+        _savedVisit++;
+        _tab = 1;
       });
     }
   }
 
   /// Bumped on every visit so the subtitle list reloads.
-  int _subsVisit = 0;
   int _savedVisit = 0;
 
   @override
@@ -166,7 +164,7 @@ class _HomeScreenState extends State<HomeScreen> {
     openPageRequest.addListener(_toBrowser);
     openPagesRequest.addListener(_toBrowser);
     openSubtitleLibrary.addListener(_toSubtitles);
-    if (openSubtitleLibrary.value > 0) _tab = 2;
+    if (openSubtitleLibrary.value > 0) _tab = 1;
     final crash = widget.crash;
     if (crash != null || AppLog.previousNativeCrash != null) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -229,7 +227,6 @@ class _HomeScreenState extends State<HomeScreen> {
           // Watching on the web works well now; saved pages are what is
           // reached for. The video library sits in Settings.
           SavedPagesScreen(visit: _savedVisit),
-          SubtitleLibraryScreen(visit: _subsVisit),
           const SettingsScreen(),
         ],
       ),
@@ -246,7 +243,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   height: 60,
                   selectedIndex: _tab,
                   onDestinationSelected: (i) => setState(() {
-                    if (i == 2 && _tab != 2) _subsVisit++;
                     if (i == 1 && _tab != 1) _savedVisit++;
                     _tab = i;
                   }),
@@ -254,10 +250,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     NavigationDestination(
                       icon: Icon(Icons.public),
                       label: 'Xem web',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.bookmarks_outlined),
-                      label: 'Trang lưu',
                     ),
                     NavigationDestination(
                       // How many films are having subtitles made right now.
@@ -268,11 +260,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           return Badge(
                             isLabelVisible: n > 0,
                             label: Text('$n'),
-                            child: const Icon(Icons.subtitles_outlined),
+                            child: const Icon(Icons.bookmarks_outlined),
                           );
                         },
                       ),
-                      label: 'Phụ đề',
+                      label: 'Trang lưu',
                     ),
                     NavigationDestination(
                       icon: Icon(Icons.settings_outlined),

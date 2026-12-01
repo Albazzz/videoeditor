@@ -1,0 +1,77 @@
+import 'bookmarks.dart';
+import 'subtitle_store.dart';
+
+/// A single page, with every subtitle set belonging to it kept separately.
+class SavedLibraryEntry {
+  SavedLibraryEntry({
+    required this.id,
+    this.bookmark,
+    required this.subtitles,
+    required this.folder,
+  });
+
+  final String id;
+  final Bookmark? bookmark;
+  final List<SubsInfo> subtitles;
+  final String folder;
+
+  String get page => bookmark?.url ?? subtitles.first.page;
+  String get title => bookmark?.title.isNotEmpty == true
+      ? bookmark!.title
+      : subtitles.isNotEmpty && subtitles.first.title.isNotEmpty
+      ? subtitles.first.title
+      : Uri.tryParse(page)?.host ?? page;
+  DateTime get updated {
+    final saved = bookmark?.added;
+    final sub = subtitles.isEmpty ? null : subtitles.first.updated;
+    return saved == null
+        ? sub!
+        : sub == null || saved.isAfter(sub)
+        ? saved
+        : sub;
+  }
+
+  bool matches(String query) {
+    final text =
+        '$title $page $folder ${subtitles.map((s) => s.title).join(' ')}'
+            .toLowerCase();
+    return query.toLowerCase().split(RegExp(r'\s+')).every(text.contains);
+  }
+
+  static String subtitleId(SubsInfo s) =>
+      s.page.startsWith('https://') || s.page.startsWith('http://')
+      ? pageId(s.page)
+      : 'subtitle:${s.id}';
+  static String pageId(String page) => 'page:${SubtitleStore.pageKey(page)}';
+}
+
+List<SavedLibraryEntry> mergeSavedLibrary(
+  List<Bookmark> bookmarks,
+  List<SubsInfo> subtitles,
+  Map<String, String> subtitleFolders,
+) {
+  final pages = {for (final b in bookmarks) SavedLibraryEntry.pageId(b.url): b};
+  final grouped = <String, List<SubsInfo>>{};
+  for (final sub in subtitles) {
+    grouped.putIfAbsent(SavedLibraryEntry.subtitleId(sub), () => []).add(sub);
+  }
+  final result = <SavedLibraryEntry>[];
+  for (final id in {...pages.keys, ...grouped.keys}) {
+    final sets = [...?grouped[id]]
+      ..sort((a, b) => b.updated.compareTo(a.updated));
+    final bookmark = pages[id];
+    result.add(
+      SavedLibraryEntry(
+        id: id,
+        bookmark: bookmark,
+        subtitles: sets,
+        folder: bookmark?.folder ?? subtitleFolders[sets.first.id] ?? '',
+      ),
+    );
+  }
+  result.sort((a, b) {
+    final byDate = b.updated.compareTo(a.updated);
+    return byDate == 0 ? a.id.compareTo(b.id) : byDate;
+  });
+  return result;
+}

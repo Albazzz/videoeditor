@@ -37,6 +37,7 @@ void main() {
     InAppWebViewPlatform.instance = FakeBrowserPlatform();
     openPageRequest.value = null;
     openPagesRequest.value = null;
+    openSubtitleLibrary.value = 0;
     dir = await Directory.systemTemp.createTemp('folder_navigation');
     SubtitleStore.overrideDir = dir;
     PageTranslations.overrideDir = dir;
@@ -80,6 +81,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
+  Future<void> waitFor(WidgetTester tester, Finder target) async {
+    for (var i = 0; i < 20 && target.evaluate().isEmpty; i++) {
+      await settleFiles(tester);
+    }
+    expect(target, findsWidgets);
+  }
+
   Future<void> openHome(WidgetTester tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -106,6 +114,221 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  Future<void> seedSubtitles(WidgetTester tester, {int sets = 1}) async {
+    await tester.runAsync(() async {
+      for (var i = 1; i <= sets; i++) {
+        await SubtitleStore.save(
+          SavedSubs(
+            id: 'merged-$i',
+            title: 'Bộ phụ đề $i',
+            page: 'https://example.org/1',
+            language: 'ja',
+            updated: DateTime(2026, 12, i),
+            cues: [Cue(start: 0, end: 1, text: 'Nội dung bộ $i')],
+            covered: const [(0, 1)],
+            complete: true,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> openMergedMenu(WidgetTester tester) async {
+    final card = find
+        .ancestor(
+          of: find.text('Tập trong thư mục'),
+          matching: find.byType(SavedThumbnailCard),
+        )
+        .first;
+    final menu = find.descendant(of: card, matching: find.byTooltip('Thêm'));
+    await tester.ensureVisible(menu);
+    await tester.tap(menu);
+    await settleFiles(tester);
+  }
+
+  testWidgets('one shared tab joins a bookmark with all its subtitle sets', (
+    tester,
+  ) async {
+    await seedSubtitles(tester, sets: 2);
+    await openHome(tester);
+    await tester.tap(find.text('Trang lưu'));
+    await settleFiles(tester);
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).destinations,
+      hasLength(3),
+    );
+    expect(find.text('Phụ đề'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, 'Tập trong');
+    await settleFiles(tester);
+    expect(find.text('Tập trong thư mục'), findsOneWidget);
+    expect(find.text('Có phụ đề · 2 bộ · Đã lưu trang'), findsOneWidget);
+    await openMergedMenu(tester);
+    expect(find.text('Bỏ lưu trang'), findsOneWidget);
+    expect(find.text('Xem / sửa phụ đề'), findsOneWidget);
+    await tester.tap(find.text('Xem / sửa phụ đề'));
+    await settleFiles(tester);
+    expect(find.text('Chọn bộ phụ đề'), findsOneWidget);
+    await tester.tap(find.text('Bộ phụ đề 1'));
+    await settleFiles(tester);
+    expect(find.text('Nội dung bộ 1'), findsOneWidget);
+    expect(find.text('Nội dung bộ 2'), findsNothing);
+    expect(
+      (await tester.runAsync(
+        () => SubtitleStore.load('merged-2'),
+      ))!.cues.single.text,
+      'Nội dung bộ 2',
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'moving a shared page moves all subtitles and deleting subs keeps the bookmark',
+    (tester) async {
+      await seedSubtitles(tester);
+      await Bookmarks.createFolder('Khác');
+      await openHome(tester);
+      await tester.tap(find.text('Trang lưu'));
+      await settleFiles(tester);
+      await tester.enterText(find.byType(TextField).first, 'Tập trong');
+      await settleFiles(tester);
+      await openMergedMenu(tester);
+      await tester.tap(find.text('Chuyển vào thư mục…'));
+      await settleFiles(tester);
+      await tester.tap(find.widgetWithText(RadioListTile<String>, 'Khác'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Chuyển'));
+      await settleFiles(tester);
+      expect(
+        (await Bookmarks.load())
+            .singleWhere((b) => b.url.endsWith('/1'))
+            .folder,
+        'Khác',
+      );
+      expect((await Bookmarks.subtitleFolders())['merged-1'], 'Khác');
+      await openMergedMenu(tester);
+      await tester.tap(find.text('Xoá phụ đề'));
+      await settleFiles(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'Xoá'));
+      await settleFiles(tester);
+      expect(await Bookmarks.contains('https://example.org/1'), isTrue);
+      expect(
+        await tester.runAsync(() => SubtitleStore.load('merged-1')),
+        isNull,
+      );
+      await settleFiles(tester);
+      final list = find.byKey(const PageStorageKey('bookmark-list'));
+      tester
+          .state<ScrollableState>(
+            find.descendant(of: list, matching: find.byType(Scrollable)).first,
+          )
+          .position
+          .jumpTo(0);
+      await waitFor(tester, find.text('Đã lưu trang · Chưa có phụ đề'));
+      expect(find.text('Đã lưu trang · Chưa có phụ đề'), findsOneWidget);
+      await openMergedMenu(tester);
+      expect(find.text('Xem / sửa phụ đề'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'bulk moving shared entries moves bookmarks and each subtitle set',
+    (tester) async {
+      await seedSubtitles(tester, sets: 2);
+      await Bookmarks.add(
+        'https://example.org/2',
+        'Tập thứ hai',
+        folder: 'Phim',
+      );
+      await Bookmarks.createFolder('Khác');
+      await openHome(tester);
+      openSubtitleLibrary.value++;
+      await settleFiles(tester);
+      expect(
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        1,
+      );
+      await tester.enterText(find.byType(TextField).first, 'Tập');
+      await settleFiles(tester);
+      await reveal(tester, find.text('Tập trong thư mục'));
+      await tester.longPress(find.text('Tập trong thư mục'));
+      await settleFiles(tester);
+      await reveal(tester, find.text('Tập thứ hai'));
+      await tester.tap(find.text('Tập thứ hai'));
+      await settleFiles(tester);
+      expect(find.text('Đã chọn 2'), findsOneWidget);
+      final menu = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byTooltip('Thêm'),
+      );
+      await tester.tap(menu);
+      await settleFiles(tester);
+      await tester.tap(find.text('Chuyển vào thư mục…'));
+      await settleFiles(tester);
+      await tester.tap(find.widgetWithText(RadioListTile<String>, 'Khác'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Chuyển'));
+      await settleFiles(tester);
+      final saved = await Bookmarks.load();
+      expect(
+        saved
+            .where((b) => b.title.startsWith('Tập'))
+            .every((b) => b.folder == 'Khác'),
+        isTrue,
+      );
+      expect(
+        await Bookmarks.subtitleFolders(),
+        containsPair('merged-1', 'Khác'),
+      );
+      expect(
+        await Bookmarks.subtitleFolders(),
+        containsPair('merged-2', 'Khác'),
+      );
+      expect(openPageRequest.value, isNull);
+      expect(find.text('Đã chọn 2'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'removing a bookmark keeps its subtitles in the displayed folder',
+    (tester) async {
+      await seedSubtitles(tester, sets: 2);
+      await openHome(tester);
+      await tester.tap(find.text('Trang lưu'));
+      await settleFiles(tester);
+      await tester.enterText(find.byType(TextField).first, 'Tập trong');
+      await settleFiles(tester);
+      await openMergedMenu(tester);
+      await tester.tap(find.text('Bỏ lưu trang'));
+      await settleFiles(tester);
+      expect(await Bookmarks.contains('https://example.org/1'), isFalse);
+      expect(
+        await Bookmarks.subtitleFolders(),
+        containsPair('merged-1', 'Phim'),
+      );
+      expect(
+        await Bookmarks.subtitleFolders(),
+        containsPair('merged-2', 'Phim'),
+      );
+      expect(
+        await tester.runAsync(() => SubtitleStore.load('merged-1')),
+        isNotNull,
+      );
+      expect(
+        await tester.runAsync(() => SubtitleStore.load('merged-2')),
+        isNotNull,
+      );
+      await tester.enterText(find.byType(TextField).first, 'Bộ phụ đề');
+      await settleFiles(tester);
+      expect(find.text('Có phụ đề · 2 bộ'), findsOneWidget);
+      expect(find.text('Bộ phụ đề 2'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('saved page round trip keeps folder, search and refreshes data', (
     tester,
@@ -212,11 +435,10 @@ void main() {
       await Bookmarks.moveSubtitles(['inside'], 'Phim');
     });
     await openHome(tester);
-    await tester.tap(find.text('Phụ đề'));
+    await tester.tap(find.text('Trang lưu'));
     await settleFiles(tester);
     await tester.tap(find.text('Phim'));
     await settleFiles(tester);
-    expect(find.text('Chưa phân loại'), findsOneWidget);
     expect(
       find.ancestor(
         of: find.text('Phụ đề trong thư mục'),
@@ -224,15 +446,15 @@ void main() {
       ),
       findsOneWidget,
     );
-    await reveal(tester, find.text('Phụ đề trong thư mục'), subtitles: true);
+    await reveal(tester, find.text('Phụ đề trong thư mục'));
     await tester.tap(find.text('Phụ đề trong thư mục'));
     await settleFiles(tester);
     expect(openPageRequest.value, 'https://example.org/inside');
     expect(find.byType(SubtitleLibraryScreen), findsNothing);
-    await tester.tap(find.text('Phụ đề'));
+    await tester.tap(find.text('Trang lưu'));
     await settleFiles(tester);
     expect(find.text('Phụ đề trong thư mục'), findsOneWidget);
-    await reveal(tester, find.text('Phụ đề chưa xếp'), subtitles: true);
+    await reveal(tester, find.text('Phụ đề chưa xếp'));
     expect(find.text('Phụ đề chưa xếp'), findsOneWidget);
     expect((await Bookmarks.subtitleFolders())['inside'], 'Phim');
     expect(tester.takeException(), isNull);

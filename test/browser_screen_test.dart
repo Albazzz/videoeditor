@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:video/models/cue.dart';
 import 'package:video/services/subtitle_store.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/screens/browser_screen.dart';
 import 'package:video/services/app_settings.dart';
 import 'package:video/services/active_work.dart';
+import 'package:video/services/open_page.dart';
 import 'package:video/services/subtitle_session.dart';
 import 'package:video/services/retained_audio.dart';
 import 'package:video/services/bookmarks.dart';
@@ -186,6 +188,113 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('app schemes are blocked in navigation and popups with ads off', (
+    tester,
+  ) async {
+    final previous = appSettings.adBlock;
+    appSettings.setAdBlock(false);
+    addTearDown(() => appSettings.setAdBlock(previous));
+    await open(tester);
+    final view = platform.views.single;
+    expect(view.params.initialSettings?.useShouldOverrideUrlLoading, isTrue);
+    expect(
+      view.params.initialSettings?.regexToCancelSubFramesLoading,
+      isNotEmpty,
+    );
+    expect(
+      view.params.initialUserScripts!.any(
+        (s) => s.source.contains('__vsubInApp'),
+      ),
+      isTrue,
+    );
+    for (final url in [
+      'intent://watch#Intent;scheme=test;end',
+      'market://app',
+      'youtube://watch',
+    ]) {
+      for (final mainFrame in [true, false]) {
+        expect(
+          await view.params.shouldOverrideUrlLoading!(
+            view.controller.facade,
+            NavigationAction(
+              request: URLRequest(url: WebUri(url)),
+              isForMainFrame: mainFrame,
+            ),
+          ),
+          NavigationActionPolicy.CANCEL,
+        );
+      }
+      expect(
+        await view.params.onCreateWindow!(
+          view.controller.facade,
+          CreateWindowAction(
+            windowId: 10,
+            request: URLRequest(url: WebUri(url)),
+            isForMainFrame: true,
+            hasGesture: true,
+          ),
+        ),
+        isFalse,
+      );
+    }
+    expect(
+      await view.params.shouldOverrideUrlLoading!(
+        view.controller.facade,
+        NavigationAction(
+          request: URLRequest(url: WebUri('https://example.org/watch')),
+          isForMainFrame: true,
+        ),
+      ),
+      NavigationActionPolicy.ALLOW,
+    );
+    expect(platform.views, hasLength(1));
+    expect(view.controller.entries, hasLength(1));
+    requestOpenPage('intent://watch#Intent;scheme=test;end');
+    await tester.pumpAndSettle();
+    expect(platform.views, hasLength(1));
+    openPageRequest.value = null;
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('iOS tapped web links load inside the existing view', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await open(tester);
+    final view = platform.views.single;
+    final request = URLRequest(
+      url: WebUri('https://example.org/universal-link'),
+    );
+    expect(
+      await view.params.shouldOverrideUrlLoading!(
+        view.controller.facade,
+        NavigationAction(
+          request: request,
+          isForMainFrame: true,
+          navigationType: NavigationType.LINK_ACTIVATED,
+        ),
+      ),
+      NavigationActionPolicy.CANCEL,
+    );
+    await tester.pumpAndSettle();
+    expect(view.controller.entries.last.url.toString(), request.url.toString());
+    expect(
+      await view.params.shouldOverrideUrlLoading!(
+        view.controller.facade,
+        NavigationAction(
+          request: request,
+          isForMainFrame: true,
+          navigationType: NavigationType.OTHER,
+        ),
+      ),
+      NavigationActionPolicy.ALLOW,
+    );
+    expect(platform.views, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets(
     'switching tabs preserves WebViews; closing one disposes only that tab',
