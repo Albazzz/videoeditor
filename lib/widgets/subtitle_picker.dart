@@ -89,7 +89,7 @@ Future<(SavedSubs, PickedUse)?> pickSavedSubtitles(
     builder: (context) => AlertDialog(
       title: Text(picked.title.isEmpty ? 'Phụ đề đã chọn' : picked.title),
       content: Text(
-        'Phụ đề này mới ${subtitleProgressLabel(covered: picked.covered, duration: picked.duration).toLowerCase()}. '
+        'Phụ đề này mới ${subtitleProgressLabel(covered: picked.covered, duration: picked.duration, whole: picked.isWholeVideo).toLowerCase()}. '
         'Xem với những dòng đã có, hay để app làm tiếp phần còn thiếu '
         'trên trang này?',
       ),
@@ -179,7 +179,7 @@ class _PickerSheetState extends State<_PickerSheet> {
                     : subtitleProgressLabel(
                         covered: s.covered,
                         duration: s.duration,
-                        reachedEnd: s.complete,
+                        whole: s.isWholeVideo,
                       );
                 // Another cut of the film (or another episode) runs longer
                 // or shorter; the lines would not line up.

@@ -28,6 +28,12 @@ class SubtitlePipelineProgress extends StatelessWidget {
             value: audio.fraction ?? (session.downloadingAudio ? null : 0),
             semanticsLabel: 'Âm thanh đã lưu',
           ),
+          if (session.canTranslateSavedAudio)
+            TextButton.icon(
+              onPressed: session.translateSavedAudio,
+              icon: const Icon(Icons.translate),
+              label: const Text('Dừng tải và dịch phần đã lưu'),
+            ),
           const SizedBox(height: 6),
           Text(
             'Đã nhận dạng: ${fraction == null ? AudioAvailability.clock(heard) : '${(fraction * 100).floor()}% · ${AudioAvailability.clock(heard)} / ${AudioAvailability.clock(session.duration)}'}',
@@ -44,13 +50,11 @@ class SubtitlePipelineProgress extends StatelessWidget {
             '${session.waitingTranslation > 0 ? ' · chờ ${session.waitingTranslation}' : ''}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
-          if (session.needsAudioSource)
+          if (session.canFetchMissingAudio)
             Text(
-              'Âm thanh chưa đủ, thiếu từ ${AudioAvailability.clock(audio.firstMissing)}. '
-              'Cần mở lại nguồn để lấy phần thiếu; phần đã làm vẫn được giữ.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.error,
-              ),
+              'Đã xử lý phần có sẵn. Có thể tải tiếp âm thanh còn thiếu từ '
+              '${AudioAvailability.clock(audio.firstMissing)}.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           if (session.activity == SessionActivity.stuck)
             Text(

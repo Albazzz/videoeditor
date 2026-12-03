@@ -12,12 +12,15 @@ import 'subtitle_session.dart';
 import 'app_log.dart';
 
 /// Joins overlapping or touching ranges and sorts them.
-List<(double, double)> mergeRanges(List<(double, double)> ranges) {
+List<(double, double)> mergeRanges(
+  List<(double, double)> ranges, {
+  double gapTolerance = 1,
+}) {
   final sorted = ranges.where((r) => r.$2 > r.$1).toList()
     ..sort((a, b) => a.$1.compareTo(b.$1));
   final out = <(double, double)>[];
   for (final r in sorted) {
-    if (out.isNotEmpty && r.$1 <= out.last.$2 + 1) {
+    if (out.isNotEmpty && r.$1 <= out.last.$2 + gapTolerance) {
       final last = out.removeLast();
       out.add((last.$1, r.$2 > last.$2 ? r.$2 : last.$2));
     } else {
@@ -37,10 +40,11 @@ bool coversWholeVideo(
   List<(double, double)> ranges,
   double duration, {
   bool reachedEnd = false,
+  bool strict = false,
 }) {
-  final merged = mergeRanges(ranges);
-  if (merged.length != 1 || merged.first.$1 > 3) return false;
-  if (duration > 0) return merged.first.$2 >= duration - 15;
+  final merged = mergeRanges(ranges, gapTolerance: strict ? .06 : 1);
+  if (merged.length != 1 || merged.first.$1 > (strict ? .06 : 3)) return false;
+  if (duration > 0) return merged.first.$2 >= duration - (strict ? .06 : 15);
   return reachedEnd;
 }
 
@@ -133,7 +137,13 @@ class SubsInfo implements SubsHeader {
   final bool complete, imported;
 
   bool get isWholeVideo =>
-      imported || coversWholeVideo(covered, duration, reachedEnd: complete);
+      imported ||
+      coversWholeVideo(
+        covered,
+        duration,
+        reachedEnd: complete,
+        strict: !complete,
+      );
   double? get progress => isWholeVideo
       ? 1
       : duration <= 0
@@ -302,7 +312,13 @@ class SavedSubs implements SubsHeader {
   );
 
   bool get isWholeVideo =>
-      imported || coversWholeVideo(covered, duration, reachedEnd: complete);
+      imported ||
+      coversWholeVideo(
+        covered,
+        duration,
+        reachedEnd: complete,
+        strict: !complete,
+      );
 
   /// Share of the video listened to, 0..1, or null when the length is
   /// unknown.
@@ -860,14 +876,13 @@ class SessionSaver {
   }
 
   Future<void> _save() async {
-    if (session.cues.isEmpty && !session.finished) return;
+    if (session.cues.isEmpty && session.covered.isEmpty) return;
     final previous = await SubtitleStore.load(id);
     // Snapshot after the disk lookup so a user revision accepted during that
     // lookup cannot be overwritten by an older background snapshot.
     final cues = List.of(session.cues);
     final covered = session.covered;
     final finished = session.finished;
-    final reachedEnd = session.reachedEnd;
     final length = duration?.call() ?? 0;
     final language = session.language;
     _savedRevision = session.cueRevision;
@@ -887,11 +902,7 @@ class SessionSaver {
           cues: cues,
           covered: covered,
           duration: length > 0 ? length : (previous?.duration ?? 0),
-          // "Finished" in follow mode only means nothing is left ahead of
-          // the viewer, so it counts only when the whole film is covered.
-          complete:
-              coversWholeVideo(covered, length, reachedEnd: reachedEnd) ||
-              (previous?.complete ?? false),
+          complete: session.hasWholeVideo || (previous?.complete ?? false),
           pageTitle: pageTitle.isNotEmpty
               ? pageTitle
               : (previous?.pageTitle ?? ''),

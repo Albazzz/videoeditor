@@ -218,6 +218,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   final bool retainedOnly;
   final bool _usesDefaultWorker;
   bool _recognitionReady = false;
+  // This session started a download but will finish using its saved chunks.
+  bool _useSavedAudio = false;
   FullAudioDownload? _download;
   Future<void>? _audioTask;
   RetainedAudioLease? _retainedInput;
@@ -370,6 +372,24 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   AudioAvailability get audioAvailability =>
       _availableAudio.withDuration(duration);
   bool get downloadingAudio => _download?.downloading ?? false;
+  bool get canTranslateSavedAudio =>
+      !_disposed &&
+      !stopped &&
+      !retrying &&
+      !_recognitionReady &&
+      !_useSavedAudio &&
+      _download != null &&
+      (audioAvailability.seconds > 0 || translatedCount < cues.length);
+
+  void translateSavedAudio() {
+    if (!canTranslateSavedAudio) return;
+    _useSavedAudio = true;
+    _download!.cancel();
+    error = null;
+    _set('Đang dừng tải để dịch phần âm thanh đã lưu…');
+    _schedule();
+  }
+
   int get translatedCount =>
       cues.where((c) => c.source.isEmpty || c.text != c.source).length;
   Future<String>? _resolving;
@@ -386,7 +406,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     ..._covered,
     for (final r in _runs.values)
       if (r.processedUntil > r.base) (r.base, r.processedUntil),
-  ]);
+  ], gapTolerance: .06);
   int get _slots =>
       _mode == SubtitleMode.whole && _parallel && !_lowMemory ? 2 : 1;
   bool _owns(_Run r) => !_disposed && !stopped && identical(_runs[r.slot], r);
@@ -396,7 +416,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (!_recognitionReady && _audioTask != null) {
       return SessionActivity.working;
     }
-    if (finished &&
+    if ((finished || needsAudioSource) &&
         waitingTranslation == 0 &&
         (_prepareError != null || _failedTranslations.isNotEmpty)) {
       return SessionActivity.failed;
@@ -406,6 +426,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         (_translatorReady ||
             _translator.status.state == TranslationState.disabled)) {
       return SessionActivity.done;
+    }
+    if (needsAudioSource &&
+        (waitingTranslation > 0 ||
+            !_translatorReady &&
+                _translator.status.state != TranslationState.disabled)) {
+      return SessionActivity.working;
     }
     if (paused) return SessionActivity.paused;
     if (waitingTranslation > 0 ||
@@ -417,6 +443,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         : SessionActivity.working;
   }
 
+  bool get canFetchMissingAudio =>
+      !_disposed &&
+      !stopped &&
+      needsAudioSource &&
+      activity == SessionActivity.paused;
+
+  bool get hasWholeVideo => coversWholeVideo(
+    covered,
+    _retainedInput?.endOfAudio ?? duration,
+    reachedEnd: reachedEnd,
+    strict: true,
+  );
+
   /// No completion while a translation, failed line or final audio range remains.
   bool get readyToFinish =>
       !_disposed &&
@@ -425,7 +464,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       activity == SessionActivity.done &&
       _prepareError == null &&
       _failedTranslations.isEmpty &&
-      coversWholeVideo(covered, duration, reachedEnd: reachedEnd);
+      hasWholeVideo;
 
   double get progressFraction {
     final recognized = duration > 0
@@ -594,7 +633,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _downloadThenRecognize() async {
+  Future<RetainedAudioLease?> _downloadAudio() {
     final download = _download = FullAudioDownload(
       videoId: videoId,
       store: audioStore,
@@ -615,7 +654,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
       },
       onStatus: (message) {
-        if (!_disposed && !stopped) _set(message);
+        if (!_disposed && !stopped && !_useSavedAudio) _set(message);
       },
       onRetry: (failure) {
         _resolving = null;
@@ -631,22 +670,47 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         }
       },
     );
+    return download.run();
+  }
+
+  Future<void> _prepareAudio() async {
+    RetainedAudioLease? lease;
     try {
-      final lease = await download.run();
-      if (_disposed || stopped || lease == null) {
+      if (!_useSavedAudio) lease = await _downloadAudio();
+      if (_useSavedAudio && !_disposed && !stopped) {
+        await Future.wait([
+          if (_proxy case final proxy?) proxy.close(),
+          for (final proxy in _oldProxies) proxy.close(),
+        ]);
+        lease ??= await audioStore.acquire(videoId, includeHidden: audioHidden);
+      }
+      if (_disposed || stopped) {
         await lease?.close();
         return;
       }
-      await _retainedInput?.close();
       _retainedInput = lease;
-      _availableAudio = lease.availability(duration: duration);
+      _availableAudio =
+          lease?.availability(duration: duration) ??
+          AudioAvailability(duration: duration);
       _recognitionReady = true;
       needsAudioSource = false;
-      _set('Đã tải đủ âm thanh · bắt đầu nhận dạng và dịch');
+      _set(
+        audioAvailability.complete
+            ? 'Đã tải đủ âm thanh · bắt đầu nhận dạng và dịch'
+            : 'Đang xử lý phần âm thanh đã lưu',
+      );
       _prepareTranslator();
       _schedule();
     } catch (e, st) {
-      if (!_disposed && !stopped) _fail('Chưa tải đủ âm thanh: $e', st);
+      if (!identical(_retainedInput, lease)) await lease?.close();
+      if (!_disposed && !stopped) {
+        _fail(
+          _useSavedAudio
+              ? 'Chưa đọc được âm thanh đã lưu: $e'
+              : 'Chưa tải đủ âm thanh: $e',
+          st,
+        );
+      }
     } finally {
       _audioTask = null;
     }
@@ -666,10 +730,17 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       _root = root;
     }
     if (retainedOnly) {
-      _retainedInput ??= await audioStore.acquire(
-        videoId,
-        includeHidden: audioHidden,
-      );
+      if (_retainedInput == null) {
+        final lease = await audioStore.acquire(
+          videoId,
+          includeHidden: audioHidden,
+        );
+        if (_disposed || stopped) {
+          await lease?.close();
+          return;
+        }
+        _retainedInput = lease;
+      }
       _availableAudio =
           _retainedInput?.availability(duration: duration) ??
           AudioAvailability(duration: duration);
@@ -854,7 +925,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       headers,
       language: language == 'auto' ? '' : language,
     );
-    if (_disposed || stopped) throw const TranslationCancelled();
+    if (_disposed || stopped || _useSavedAudio) {
+      throw const TranslationCancelled();
+    }
     _hls = '$resolved $input'.contains('m3u8');
     if (_noRelay) return _source = resolved;
     // A plain file is read by ffmpeg directly (one fast stream); the relay
@@ -863,7 +936,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (!_hls && !_fileRelay) return _source = resolved;
     // HLS goes through the relay, which strips fake picture headers.
     final proxy = _proxy ??= await HlsProxy.start(headers);
-    if (_disposed || stopped) {
+    if (_disposed || stopped || _useSavedAudio) {
       await proxy.close();
       throw const TranslationCancelled();
     }
@@ -886,21 +959,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (!_recognitionReady) {
-      final ranges = covered;
-      final textOnly =
-          ranges.length == 1 &&
-          ranges.single.$1 <= .001 &&
-          (duration > 0 ? ranges.single.$2 >= duration - .001 : reachedEnd);
-      if (textOnly || retainedOnly && audioAvailability.complete) {
+      if (hasWholeVideo || retainedOnly) {
         _recognitionReady = true;
         _prepareTranslator();
-      } else if (retainedOnly) {
-        needsAudioSource = true;
-        paused = true;
-        _set('Cần tải đủ âm thanh trước khi nhận dạng và dịch');
-        return;
       } else {
-        _audioTask ??= _downloadThenRecognize();
+        _audioTask ??= _prepareAudio();
         return;
       }
     }
@@ -920,16 +983,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       position: _position,
     );
     if (plans.isEmpty && _runs.isEmpty) {
-      final ranges = covered;
-      final audioEnd = _retainedInput?.endOfAudio;
-      final target = audioEnd ?? duration;
-      final whole =
-          ranges.length == 1 &&
-          ranges.single.$1 < 0.06 &&
-          (target > 0 ? ranges.single.$2 >= target - 0.06 : reachedEnd);
-      if (whole) {
+      if (hasWholeVideo) {
         finished = true;
-        if (audioEnd != null) reachedEnd = true;
+        reachedEnd = true;
         needsAudioSource = false;
         _retranslate();
         _set('Đã nhận dạng xong từ âm thanh đã lưu');
@@ -938,7 +994,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         paused = true;
         _retranslate();
         _set(
-          'Đã xử lý hết âm thanh đã lưu. Còn thiếu âm thanh của một số đoạn.',
+          'Đã nhận dạng hết phần âm thanh đã lưu. '
+          'Có thể tải tiếp để dịch những đoạn còn thiếu.',
         );
       }
       return;
@@ -1001,8 +1058,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_usesDefaultWorker && !await ModelStore.isReady()) {
       await ModelStore.download((progress) {
         if (_owns(r)) {
-          r.phase =
-              'Đang tải bộ nhận dạng: ${(progress * 100).floor()}% · âm thanh đã tải đủ';
+          r.phase = 'Đang tải bộ nhận dạng: ${(progress * 100).floor()}%';
           lastActivity = DateTime.now();
           _set(r.phase);
         }
@@ -1095,6 +1151,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           return;
         }
         if (_mode == SubtitleMode.follow &&
+            !retainedOnly &&
+            !_useSavedAudio &&
             r.processedUntil - _position >= kFollowAhead) {
           final at = r.processedUntil;
           _retire(r);
@@ -1116,8 +1174,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       );
       return;
     }
-    final target = _retainedInput?.endOfAudio ?? duration;
-    if (target > 0 && r.processedUntil >= target - .001) reachedEnd = true;
     _retire(r);
     _schedule();
     if (!_disposed) notifyListeners();
@@ -1313,6 +1369,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_replan());
       return;
     }
+    if (needsAudioSource) return;
     if (paused &&
         _resumeAt != null &&
         t >= _resumeAt! - kFollowResume &&
@@ -1375,7 +1432,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       else if (_runs.values.every((r) => r.worker == null))
         _runs.values.first.phase
       else if (_chunksFed == 0)
-        retainedOnly
+        retainedOnly || _useSavedAudio
             ? 'Đang đọc âm thanh đã lưu'
             : 'Đang chờ đoạn âm thanh đầu tiên'
       else
@@ -1432,8 +1489,13 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     );
     final connectingAudio = _download?.connecting ?? false;
     final readLocal =
-        retainedOnly || _recognitionReady && _retainedInput != null;
-    final textOnly = retainedOnly && _retainedInput?.chunks.isEmpty == true;
+        retainedOnly ||
+        _useSavedAudio ||
+        _recognitionReady && _retainedInput != null;
+    final textOnly =
+        _recognitionReady &&
+        readLocal &&
+        _retainedInput?.chunks.isNotEmpty != true;
     final failed = error != null;
     StageState progress(bool ready, bool active) => ready
         ? StageState.done
@@ -1501,18 +1563,18 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         'Tải và lưu âm thanh',
         audioAvailability.complete
             ? StageState.done
-            : needsAudioSource || failed
+            : failed
             ? StageState.failed
             : downloadingAudio
             ? StageState.active
-            : retainedOnly
+            : retainedOnly || _useSavedAudio
             ? StageState.skipped
             : StageState.waiting,
         '${audioAvailability.label}${needsAudioSource ? ' · còn thiếu từ ${AudioAvailability.clock(audioAvailability.firstMissing)}' : ''}',
       ),
       SessionStep(
         'Nhận dạng giọng nói',
-        progress(finished, _chunksFed > 0 && !paused),
+        progress(finished || needsAudioSource, _chunksFed > 0 && !paused),
         '$_linesHeard câu · ${_chunksFed == 0 ? 'chờ đoạn âm thanh' : _runSummary}',
       ),
       SessionStep(
@@ -1522,10 +1584,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
             : unavailable
             ? StageState.failed
             : translating ||
-                  _linesHeard > 0 && !finished ||
+                  _linesHeard > 0 && !finished && !needsAudioSource ||
                   tr.state == TranslationState.gathering
             ? StageState.active
-            : finished
+            : finished || needsAudioSource
             ? StageState.done
             : StageState.waiting,
         translationDetail,

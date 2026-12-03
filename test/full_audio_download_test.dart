@@ -53,13 +53,27 @@ class _Feed extends AudioFeed {
 }
 
 class _Worker implements AsrWorker {
+  _Worker({this.emitSegments = false});
+  final bool emitSegments;
   final controller = StreamController<AsrEvent>.broadcast();
+  final starts = <double>[];
+  double _position = 0;
   @override
   Stream<AsrEvent> get events => controller.stream;
   @override
-  void reset(int gen, double baseSec) {}
+  void reset(int gen, double baseSec) => _position = baseSec;
   @override
-  void feed(int gen, String path, {bool last = false}) {}
+  void feed(int gen, String path, {bool last = false}) {
+    if (!emitSegments) return;
+    final start = _position;
+    starts.add(start);
+    _position += readPcm16Wav(File(path).readAsBytesSync()).length / 16000;
+    controller.add(
+      AsrSegment(gen, start + .2, start + 1, 'Voice $start', 'en'),
+    );
+    controller.add(AsrProgress(gen, _position, last));
+  }
+
   @override
   Future<void> dispose() => controller.close();
 }
@@ -210,6 +224,48 @@ void main() {
       await _until(() => workers == 1 && translator.preparations == 1);
       expect(session.audioAvailability.percent, 100);
       expect(starts, 1);
+    },
+  );
+
+  test(
+    'switching to saved audio waits for the writer and translates its finalized chunks',
+    () async {
+      final feed = _Feed()..closeGate = Completer<void>();
+      feeds.add(feed);
+      final translator = _Translator();
+      final worker = _Worker(emitSegments: true);
+      final session = SubtitleSession(
+        input: 'original.mp4',
+        videoId: 'A',
+        language: 'en',
+        parallel: false,
+        translator: translator,
+        retainedAudio: store,
+        temporaryDirectory: () async => root,
+        createFeed: () => feed,
+        createWorker: (_) async => worker,
+      )..duration = 20;
+      sessions.add(session);
+      await session.start(0);
+      await _until(() => feed.directory != null);
+      expect(session.canTranslateSavedAudio, false);
+      await feed.write(3);
+      await _until(() => session.canTranslateSavedAudio);
+
+      session.translateSavedAudio();
+      await _until(() => feed.stopped);
+      expect(session.canTranslateSavedAudio, false);
+      expect(translator.preparations, 0);
+      await File('${feed.directory}/${chunkName(1)}').writeAsBytes(pcmWav(5));
+      feed.closeGate!.complete();
+
+      await _until(() => session.canFetchMissingAudio);
+      expect(worker.starts, [0.0, 3.0]);
+      expect(session.covered, [(0.0, 8.0)]);
+      expect(session.cues.map((c) => c.text), ['VI Voice 0.0', 'VI Voice 3.0']);
+      expect(session.readyToFinish, false);
+      expect(feed.starts, 1);
+      expect((await store.list()).single.availability.seconds, 8);
     },
   );
 

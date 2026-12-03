@@ -61,8 +61,7 @@ class SubtitleResume {
     if (onSave == null) saved = await SubtitleStore.load(saved.id) ?? saved;
     final running = ActiveWork.find(saved.id);
     if (running != null) {
-      if (running.session.needsAudioSource &&
-          running.session.waitingTranslation == 0) {
+      if (running.session.canFetchMissingAudio) {
         await ActiveWork.stop(running.session);
         return SubtitleResumeResult.needsSource;
       }
@@ -73,14 +72,10 @@ class SubtitleResume {
     try {
       final hasChunks = planRetainedAudio(
         lease?.chunks ?? const [],
-        mergeRanges(saved.covered),
+        mergeRanges(saved.covered, gapTolerance: .06),
         const [],
         1,
       ).isNotEmpty;
-      if ((!saved.isWholeVideo || hasChunks) &&
-          lease?.availability(duration: saved.duration).complete != true) {
-        return SubtitleResumeResult.needsSource;
-      }
       if (!hasChunks && saved.untranslated == 0) {
         return saved.isWholeVideo
             ? SubtitleResumeResult.complete

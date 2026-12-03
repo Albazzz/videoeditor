@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/active_work.dart';
 import '../services/retained_audio.dart';
+import '../services/subtitle_resume.dart';
 import '../services/subtitle_session.dart';
 import '../widgets/common.dart';
 import '../widgets/subtitle_resume.dart';
@@ -161,10 +162,12 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
 
   Future<void> _resume(RetainedAudio audio) async {
     setState(() => _busy.add(audio.videoId));
+    SubtitleResumeResult? result;
     try {
-      await resumeStoredSubtitles(
+      result = await resumeStoredSubtitles(
         context,
         audio.videoId,
+        openSource: false,
         audioStore: widget.store,
         includeHidden: widget.includeHidden,
       );
@@ -172,6 +175,12 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
       if (mounted) setState(() => _busy.remove(audio.videoId));
     }
     if (!mounted) return;
+    if (result == SubtitleResumeResult.needsSource) {
+      toast(
+        context,
+        'Phần âm thanh có sẵn đã được xử lý. Hãy mở video để tải tiếp.',
+      );
+    }
     final work = ActiveWork.find(audio.videoId);
     if (work != null) {
       await showSessionProgress(context, work.session, title: work.title);
@@ -215,12 +224,13 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
                       LinearProgressIndicator(
                         value: availability.fraction ?? 0,
                       ),
-                      if (!availability.complete)
-                        Text(
-                          availability.total > 0
-                              ? 'Chưa tải đủ âm thanh. Nếu trang bị chặn, phần chưa tải sẽ không làm tiếp được.'
-                              : 'Chưa xác nhận đã tải đủ âm thanh vì chưa rõ tổng thời lượng.',
-                          style: Theme.of(context).textTheme.bodySmall,
+                      if (!_picking && availability.seconds > 0)
+                        TextButton.icon(
+                          onPressed: _busy.contains(audio.videoId)
+                              ? null
+                              : () => _resume(audio),
+                          icon: const Icon(Icons.translate),
+                          label: const Text('Dịch âm thanh đã lưu'),
                         ),
                     ],
                   ),
@@ -257,19 +267,9 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
             )
           : _picking
           ? null
-          : Wrap(
-              spacing: 4,
-              children: [
-                IconButton(
-                  tooltip: 'Làm tiếp từ âm thanh đã lưu',
-                  onPressed: () => _resume(audio),
-                  icon: const Icon(Icons.play_circle_outline),
-                ),
-                TextButton(
-                  onPressed: () => _confirm(audio),
-                  child: const Text('Xác nhận…'),
-                ),
-              ],
+          : TextButton(
+              onPressed: () => _confirm(audio),
+              child: const Text('Xác nhận…'),
             ),
     );
   }

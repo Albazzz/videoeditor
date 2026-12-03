@@ -20,10 +20,10 @@ import '../services/bookmarks.dart';
 import '../services/browser_tabs.dart';
 import '../services/open_page.dart';
 import '../services/page_translation.dart';
+import '../services/subtitle_resume.dart';
 import '../services/subtitle_session.dart';
 import '../services/keep_awake.dart';
 import '../services/subtitle_store.dart';
-import '../services/retained_audio.dart';
 import '../services/watch_position.dart';
 import '../services/web_video.dart';
 import '../services/web_navigation.dart';
@@ -40,6 +40,7 @@ import '../widgets/crop_picture.dart';
 import '../widgets/subtitle_picker.dart';
 import '../widgets/session_progress.dart';
 import '../widgets/subtitle_pipeline_progress.dart';
+import '../widgets/subtitle_resume.dart';
 import '../widgets/subtitle_style.dart';
 import '../widgets/subtitle_revision.dart';
 import '../widgets/video_language.dart';
@@ -1012,7 +1013,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         toast(
           context,
           _canCarryOn
-              ? 'Đã hiện phụ đề làm dở (${subtitleProgressLabel(covered: saved.covered, duration: saved.duration).toLowerCase()}). Bấm "Làm tiếp" để làm nốt'
+              ? 'Đã hiện phụ đề làm dở (${subtitleProgressLabel(covered: saved.covered, duration: saved.duration, whole: false).toLowerCase()}). Bấm "Làm tiếp" để làm nốt'
               : 'Đã bật phụ đề đã làm trước cho phim này',
         );
       }
@@ -1258,18 +1259,22 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       return;
     }
     if (!video.playable) {
-      final audio = await RetainedAudioStore.instance.availability(
+      final result = await resumeStoredSubtitles(
+        context,
         id,
-        duration: saved?.duration ?? video.duration,
+        openSource: false,
       );
       if (!mounted || _video?.src != video.src || page != _pageUrl) return;
-      if (!audio.complete) {
+      final work = ActiveWork.find(id);
+      if (work != null) {
+        _attachWork(work, video);
+      } else if (result == SubtitleResumeResult.needsSource) {
         toast(
           context,
-          'Chưa có đủ âm thanh đã lưu và trang này đang giấu luồng video',
+          'Chưa có thêm âm thanh để dịch và trang đang giấu luồng video',
         );
-        return;
       }
+      return;
     }
     // An advert before the film is often what plays when CC is pressed.
     if (video.duration > 0 && video.duration < 90) {
@@ -1548,11 +1553,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     final session = _session;
     if (session == null) return;
     final cues = List.of(session.cues);
-    final whole = coversWholeVideo(
-      session.covered,
-      session.duration,
-      reachedEnd: session.reachedEnd,
-    );
+    final whole = session.hasWholeVideo;
     final language = session.language;
     final (page, _) = await _pageInfo();
     if (!mounted || _session != session) return;
@@ -1560,6 +1561,16 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     await _stopSubtitles();
     _showFileCues(cues, page, language, imported: false);
     _canCarryOn = !whole && (_video?.playable ?? false);
+  }
+
+  Future<void> _fetchMissingAudio(SubtitleSession session) async {
+    final page = _pageUrl;
+    final source = _video?.src;
+    await ActiveWork.stop(session);
+    await ActiveWork.waitForAudio(session.videoId);
+    if (mounted && _pageUrl == page && _video?.src == source) {
+      await _startSubtitles();
+    }
   }
 
   void _onSession() {
@@ -2465,17 +2476,13 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   /// How much of the video has subtitles, and what the translator does.
   List<Widget> _progress(SubtitleSession session, WebVideo video) {
     final theme = Theme.of(context);
-    final whole = coversWholeVideo(
-      session.covered,
-      video.duration,
-      reachedEnd: session.reachedEnd,
-    );
+    final whole = session.hasWholeVideo;
     final style = theme.textTheme.labelSmall;
     return [
       const SizedBox(height: 4),
       SubtitlePipelineProgress(session: session),
       Text(
-        '${subtitleProgressLabel(covered: session.covered, duration: video.duration, reachedEnd: whole)}'
+        '${subtitleProgressLabel(covered: session.covered, duration: video.duration, whole: whole)}'
         ' · ${session.cues.length} dòng',
         style: style?.copyWith(
           color: whole ? Colors.green : theme.colorScheme.primary,
@@ -2514,10 +2521,10 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
                 '${kSubtitleLanguages[_fileLanguage] ?? _fileLanguage}'
                 ' · ${fileCues.length} dòng$offset'
           : 'Phụ đề đã làm trước · ${fileCues.length} dòng$offset';
-    } else if (!video.playable) {
+    } else if (!video.playable && session == null) {
       status =
-          'Trang này giấu luồng video nên không tự tạo được phụ đề. '
-          'Nhập phụ đề từ file ở nút ⋮';
+          'Trang này giấu luồng video. Bấm CC để dùng âm thanh đã lưu '
+          'hoặc nhập phụ đề ở nút ⋮';
     } else if (session == null) {
       status = 'Đã thấy video · ${kLanguages[appSettings.language]} → Việt';
     } else if (_otherVideo) {
@@ -2574,6 +2581,11 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (session != null) SessionRetryButton(session: session),
+                  if (session?.canFetchMissingAudio == true && video.playable)
+                    TextButton(
+                      onPressed: () => _fetchMissingAudio(session!),
+                      child: const Text('Tải phần còn thiếu'),
+                    ),
                   IconButton(
                     tooltip: 'Lùi 10 giây',
                     icon: const Icon(Icons.replay_10, size: 22),

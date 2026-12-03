@@ -28,7 +28,7 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
     if (!context.mounted) return result;
     switch (result) {
       case SubtitleResumeResult.started:
-        toast(context, 'Đang làm tiếp trong app từ dữ liệu đã lưu');
+        toast(context, 'Đang dịch phần đã lưu');
       case SubtitleResumeResult.alreadyRunning:
         toast(context, 'Phụ đề này đang được xử lý trong app');
       case SubtitleResumeResult.needsSource:
@@ -125,11 +125,7 @@ Future<SubtitleResumeResult?> resumeStoredSubtitles(
               language: s.language,
               covered: s.covered,
               duration: s.duration,
-              complete: coversWholeVideo(
-                s.covered,
-                s.duration,
-                reachedEnd: s.reachedEnd,
-              ),
+              complete: s.hasWholeVideo,
               imported: false,
             ),
     );

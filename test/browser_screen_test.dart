@@ -736,6 +736,8 @@ void main() {
       );
       ActiveWork.begin(saved.id, saved.title, session, saver: saver);
       addTearDown(() async {
+        await ActiveWork.stop(session);
+        await session.closeAudio();
         SubtitleStore.overrideDir = null;
         Bookmarks.overrideThumbDir = null;
         await root.delete(recursive: true);
@@ -761,7 +763,15 @@ void main() {
       await tester.tap(find.text(saved.title));
       await files();
       await tester.tap(find.widgetWithText(FilledButton, 'Làm tiếp'));
-      await files();
+      final attached = find.byTooltip('Dừng làm phụ đề (giữ các dòng đã có)');
+      for (
+        var attempt = 0;
+        attempt < 6 && attached.evaluate().isEmpty;
+        attempt++
+      ) {
+        await files();
+      }
+      expect(attached, findsOneWidget);
       expect(ActiveWork.all.value.length, 1);
       expect(ActiveWork.find(saved.id)!.session, same(session));
       expect((await tester.runAsync(SubtitleStore.list))!.map((s) => s.id), [

@@ -305,11 +305,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               language: s.language,
               covered: s.covered,
               duration: s.duration,
-              complete: coversWholeVideo(
-                s.covered,
-                s.duration,
-                reachedEnd: s.reachedEnd,
-              ),
+              complete: s.hasWholeVideo,
               imported: false,
             ),
     );
@@ -347,11 +343,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         language: session.language,
         covered: session.covered,
         duration: session.duration,
-        complete: coversWholeVideo(
-          session.covered,
-          session.duration,
-          reachedEnd: session.reachedEnd,
-        ),
+        complete: session.hasWholeVideo,
         imported: false,
       );
     }
@@ -391,6 +383,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _canResume = true;
     });
     await ActiveWork.stop(session);
+  }
+
+  Future<void> _fetchMissingAudio(SubtitleSession session) async {
+    await _stopMaking();
+    await ActiveWork.waitForAudio(session.videoId);
+    if (mounted) await _startSubtitles();
   }
 
   Future<void> _revise() async {
@@ -687,11 +685,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         covered: session.covered,
                         duration: _duration,
                         position: _position,
-                        done: coversWholeVideo(
-                          session.covered,
-                          _duration,
-                          reachedEnd: session.reachedEnd,
-                        ),
+                        done: session.hasWholeVideo,
                         height: 4,
                       ),
                     ),
@@ -715,6 +709,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 'language' => _changeLanguage(),
                 'revise' => _revise(),
                 'stop' => _stopMaking(),
+                'translateSaved' when session != null =>
+                  session.translateSavedAudio(),
+                'fetchMissing' when session != null => _fetchMissingAudio(
+                  session,
+                ),
                 'resume' => _startSubtitles(),
                 'import' => _importFile(),
                 'style' => showSubtitleStyle(context),
@@ -742,6 +741,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
                 if (session != null)
                   const PopupMenuItem(value: 'stop', child: Text('Dừng dịch')),
+                if (session?.canTranslateSavedAudio == true)
+                  const PopupMenuItem(
+                    value: 'translateSaved',
+                    child: Text('Dừng tải và dịch phần đã lưu'),
+                  ),
+                if (session?.canFetchMissingAudio == true)
+                  const PopupMenuItem(
+                    value: 'fetchMissing',
+                    child: Text('Tải phần còn thiếu'),
+                  ),
                 if (_canResume)
                   const PopupMenuItem(value: 'resume', child: Text('Làm tiếp')),
                 const PopupMenuItem(

@@ -318,8 +318,9 @@ String subtitleProgressLabel({
   required List<(double, double)> covered,
   required double duration,
   bool reachedEnd = false,
+  bool? whole,
 }) {
-  if (coversWholeVideo(covered, duration, reachedEnd: reachedEnd)) {
+  if (whole ?? coversWholeVideo(covered, duration, reachedEnd: reachedEnd)) {
     return 'Đủ cả phim';
   }
   final done = coveredSeconds(covered);

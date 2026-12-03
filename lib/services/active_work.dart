@@ -41,10 +41,10 @@ class ActiveWork {
       active:
           session.activity != SessionActivity.failed &&
           !session.stopped &&
-          (!session.needsAudioSource || session.waitingTranslation > 0),
+          !session.canFetchMissingAudio,
       fraction: session.progressFraction,
     );
-    if (session.needsAudioSource && !_savedWaitingForAudio) {
+    if (session.canFetchMissingAudio && !_savedWaitingForAudio) {
       _savedWaitingForAudio = true;
       unawaited(_persist(force: true));
     }

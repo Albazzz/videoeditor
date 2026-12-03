@@ -220,7 +220,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       : subtitleProgressLabel(
           covered: s.covered,
           duration: s.duration,
-          reachedEnd: s.complete,
+          whole: s.isWholeVideo,
         );
 
   static String _size(int bytes) => bytes < 1024 * 1024
@@ -1861,7 +1861,7 @@ class _WorkCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (session.needsAudioSource &&
+              if (session.canFetchMissingAudio &&
                   (work.saver?.page.startsWith('http') ?? false))
                 TextButton.icon(
                   icon: const Icon(Icons.open_in_browser),
