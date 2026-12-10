@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../services/app_settings.dart';
 import '../services/model_store.dart';
+import '../services/pc_link.dart';
 import '../widgets/common.dart';
+import '../widgets/pc_link_ui.dart';
 import 'downloads_screen.dart';
 import 'library_screen.dart';
 import 'log_screen.dart';
@@ -241,6 +243,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 for (final s in ListenSensitivity.values)
                   DropdownMenuItem(value: s, child: Text(s.label)),
               ],
+            ),
+          ),
+          const _Header('Máy tính làm phụ đề'),
+          ListenableBuilder(
+            listenable: PcLink.instance.problem,
+            builder: (context, _) => ListTile(
+              leading: const Icon(Icons.computer),
+              title: Text(
+                PcLink.instance.paired
+                    ? 'Đã ghép đôi · ${PcLink.instance.address}'
+                    : 'Ghép đôi với máy tính',
+              ),
+              subtitle: const Text(
+                'Gửi phim còn dở sang máy tính cùng Wi-Fi: máy tính tải, '
+                'nghe, dịch rồi gửi phụ đề về',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await pairWithPc(context);
+                if (mounted) setState(() {});
+              },
             ),
           ),
           const _Header('Trình duyệt'),

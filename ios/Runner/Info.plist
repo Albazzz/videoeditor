@@ -41,6 +41,8 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gửi phim cần làm phụ đề sang máy tính trong cùng mạng Wi-Fi và nhận phụ đề về.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Chọn ảnh đại diện hoặc video để thêm vào app.</string>
 	<key>NSCameraUsageDescription</key>

@@ -66,9 +66,15 @@ class WebVideo {
     return best;
   }
 
+  /// The browser's user agent as pages last reported it: films sent to the
+  /// computer are fetched with it, like the phone fetches them.
+  static String lastUserAgent = '';
+
   static WebVideo? fromMessage(Object? message) {
     if (message is! Map) return null;
     double num0(Object? v) => v is num && v.isFinite ? v.toDouble() : 0;
+    final ua = '${message['ua'] ?? ''}';
+    if (ua.isNotEmpty) lastUserAgent = ua;
     return WebVideo(
       src: '${message['src'] ?? ''}',
       time: num0(message['t']),

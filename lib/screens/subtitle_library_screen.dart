@@ -21,6 +21,7 @@ import '../services/translator.dart';
 import '../services/video_library.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/common.dart';
+import '../widgets/pc_link_ui.dart';
 import '../widgets/picture_picker.dart';
 import '../widgets/saved_thumbnail_card.dart';
 import '../widgets/asset_marks.dart';
@@ -302,6 +303,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (mounted) setState(() {});
       case 'view':
         await _view(s);
+      case 'pc':
+        await sendToPc(context, [s]);
       case 'open':
         requestOpenPage(s.page);
       case 'resume':
@@ -381,6 +384,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final saved = _pickedBookmarks;
     if (chosen.isEmpty && saved.isEmpty) return;
     switch (action) {
+      case 'pc':
+        final films = [
+          for (final s in chosen)
+            if (s.page.startsWith('http') && !s.imported) s,
+        ];
+        if (films.isEmpty) {
+          toast(context, 'Chỉ gửi được phim xem trên web');
+          return;
+        }
+        if (!await sendToPc(context, films)) return;
       case 'resume':
         final eligible = chosen
             .where((s) => s.canResume && ActiveWork.find(s.id) == null)
@@ -769,6 +782,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   ),
                   if (web)
                     const PopupMenuItem(value: 'open', child: Text('Mở trang')),
+                  if (web && !s.imported)
+                    const PopupMenuItem(
+                      value: 'pc',
+                      child: Text('Gửi sang máy tính'),
+                    ),
                   if (resume)
                     const PopupMenuItem(
                       value: 'resume',
@@ -1089,6 +1107,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final shown = _visibleEntries;
     final rows = <Widget Function()>[
       _filters,
+      () => const PcWorkCard(),
       () => const _ActiveCard(),
       () => const _StoppedCards(),
     ];
@@ -1195,6 +1214,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         .toList();
     final rows = <Widget Function()>[
       _filters,
+      () => const PcWorkCard(),
       () => const _ActiveCard(),
       () => const _StoppedCards(),
     ];
@@ -1307,6 +1327,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             tooltip: 'Thêm',
             onSelected: _manyAction,
             itemBuilder: (_) => [
+              if (chosen.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'pc',
+                  child: Text('Gửi sang máy tính'),
+                ),
               const PopupMenuItem(value: 'open', child: Text('Mở các trang')),
               const PopupMenuItem(
                 value: 'folder',

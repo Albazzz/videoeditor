@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'screens/browser_screen.dart';
@@ -12,6 +14,7 @@ import 'services/app_log.dart';
 import 'services/app_settings.dart';
 import 'services/open_page.dart';
 import 'services/page_translation.dart';
+import 'services/pc_link.dart';
 import 'services/crash_trail.dart';
 import 'services/subtitle_session.dart';
 
@@ -62,6 +65,11 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     appSettings.load();
     SubtitleSession.cleanLeftovers();
+    // Films sent to the computer come home by themselves.
+    PcLink.instance.load().then((_) {
+      PcLink.instance.watch();
+      unawaited(PcLink.instance.refresh());
+    });
     keyStore.hasKey(KeySlot.app).then((v) => setState(() => _hasKey = v));
   }
 

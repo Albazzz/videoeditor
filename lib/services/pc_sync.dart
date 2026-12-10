@@ -1,0 +1,421 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:http/http.dart' as http;
+
+import '../models/cue.dart';
+import 'subtitle_store.dart';
+
+/// Phone and computer talk over the home Wi-Fi: the phone sends films to
+/// make subtitles for, the computer (faster, plugged in) does the long
+/// part and sends the subtitles back.
+///
+/// The computer listens on [kSyncPort]. Everything travels sealed with
+/// AES-GCM under a key made from the pairing code the computer shows, so
+/// nobody else on the network can read the jobs (they carry the sites'
+/// cookies) or use the computer's AI key.
+const kSyncPort = 8765;
+
+/// Letters that cannot be mistaken for one another when typed.
+const _codeLetters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+/// A new pairing code: 12 letters (about 59 bits) shown as XXXX-XXXX-XXXX.
+String newPairingCode([Random? random]) {
+  final r = random ?? Random.secure();
+  final raw = List.generate(
+    12,
+    (_) => _codeLetters[r.nextInt(_codeLetters.length)],
+  ).join();
+  return '${raw.substring(0, 4)}-${raw.substring(4, 8)}-${raw.substring(8)}';
+}
+
+/// The code as typed ("k7q2 m9xd-4pwa") in its one written form.
+String normalizeCode(String code) {
+  final letters = code.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '');
+  if (letters.length != 12) return letters;
+  return '${letters.substring(0, 4)}-${letters.substring(4, 8)}-'
+      '${letters.substring(8)}';
+}
+
+/// Seals and opens messages with the key made from a pairing code.
+class SyncCipher {
+  SyncCipher._(this._key);
+  final SecretKey _key;
+  static final _aes = AesGcm.with256bits();
+  static final _cache = <String, Future<SyncCipher>>{};
+
+  /// Making the key is deliberately slow (so a captured message cannot be
+  /// tried against every code); it is done once per code.
+  static Future<SyncCipher> forCode(String code) =>
+      _cache[normalizeCode(code)] ??= () async {
+        final key =
+            await Pbkdf2(
+              macAlgorithm: Hmac.sha256(),
+              iterations: 60000,
+              bits: 256,
+            ).deriveKeyFromPassword(
+              password: normalizeCode(code),
+              nonce: utf8.encode('vsub-pc-sync-v1'),
+            );
+        return SyncCipher._(key);
+      }();
+
+  Future<Uint8List> seal(Map<String, Object?> message) async {
+    final box = await _aes.encrypt(
+      utf8.encode(jsonEncode({...message, 'sentAt': _now()})),
+      secretKey: _key,
+    );
+    return Uint8List.fromList(box.concatenation());
+  }
+
+  /// The message, or null when it was not sealed with this code (or was
+  /// tampered with).
+  Future<Map<String, Object?>?> open(List<int> bytes) async {
+    try {
+      final box = SecretBox.fromConcatenation(
+        bytes,
+        nonceLength: _aes.nonceLength,
+        macLength: _aes.macAlgorithm.macLength,
+      );
+      final clear = await _aes.decrypt(box, secretKey: _key);
+      final data = jsonDecode(utf8.decode(clear));
+      return data is Map<String, Object?> ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static int _now() => DateTime.now().millisecondsSinceEpoch;
+}
+
+/// One film for the computer: where to fetch it and what is already done.
+class PcJob {
+  const PcJob({
+    required this.id,
+    required this.page,
+    required this.source,
+    this.title = '',
+    this.pageTitle = '',
+    this.headers = const {},
+    this.duration = 0,
+    this.language = 'auto',
+    this.covered = const [],
+  });
+
+  /// The subtitle store's id on the phone; results come back under it.
+  final String id;
+  final String page, source, title, pageTitle, language;
+
+  /// What the phone's browser sent for this video (user agent, referer,
+  /// cookies): signed links often only answer with them.
+  final Map<String, String> headers;
+  final double duration;
+
+  /// Stretches the phone already has: the computer does the rest.
+  final List<(double, double)> covered;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'page': page,
+    'source': source,
+    'title': title,
+    'pageTitle': pageTitle,
+    'headers': headers,
+    'duration': duration,
+    'language': language,
+    'covered': [
+      for (final r in covered) [r.$1, r.$2],
+    ],
+  };
+
+  static PcJob fromJson(Map<String, Object?> j) => PcJob(
+    id: '${j['id']}',
+    page: '${j['page'] ?? ''}',
+    source: '${j['source'] ?? ''}',
+    title: '${j['title'] ?? ''}',
+    pageTitle: '${j['pageTitle'] ?? ''}',
+    headers: {
+      for (final e in ((j['headers'] as Map?) ?? const {}).entries)
+        '${e.key}': '${e.value}',
+    },
+    duration: (j['duration'] as num?)?.toDouble() ?? 0,
+    language: '${j['language'] ?? 'auto'}',
+    covered: [
+      for (final r in (j['covered'] as List? ?? const []))
+        (((r as List)[0] as num).toDouble(), (r[1] as num).toDouble()),
+    ],
+  );
+}
+
+enum PcJobState { queued, working, done, failed }
+
+/// How a job is going on the computer.
+class PcJobStatus {
+  const PcJobStatus({
+    required this.id,
+    required this.state,
+    this.title = '',
+    this.progress,
+    this.lines = 0,
+    this.detail = '',
+  });
+  final String id, title, detail;
+  final PcJobState state;
+
+  /// Share of the film heard, 0..1, when its length is known.
+  final double? progress;
+  final int lines;
+
+  bool get hasResult => state == PcJobState.done || lines > 0;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'state': state.name,
+    'title': title,
+    'progress': progress,
+    'lines': lines,
+    'detail': detail,
+  };
+
+  static PcJobStatus fromJson(Map<String, Object?> j) => PcJobStatus(
+    id: '${j['id']}',
+    state: PcJobState.values.firstWhere(
+      (s) => s.name == j['state'],
+      orElse: () => PcJobState.queued,
+    ),
+    title: '${j['title'] ?? ''}',
+    progress: (j['progress'] as num?)?.toDouble(),
+    lines: (j['lines'] as num?)?.toInt() ?? 0,
+    detail: '${j['detail'] ?? ''}',
+  );
+}
+
+class PcSyncError implements Exception {
+  const PcSyncError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// What the computer does with each request; the server only carries them.
+abstract class PcSyncHandler {
+  String get name;
+  Future<int> addJobs(List<PcJob> jobs);
+  Future<List<PcJobStatus>> status(List<String> ids);
+  Future<SavedSubs?> result(String id);
+  Future<void> forget(List<String> ids);
+}
+
+/// The computer's side: answers sealed requests from paired phones.
+class PcSyncServer {
+  PcSyncServer._(this._server, this._cipher, this._handler);
+  final HttpServer _server;
+  final SyncCipher _cipher;
+  final PcSyncHandler _handler;
+
+  int get port => _server.port;
+
+  static Future<PcSyncServer> start(
+    String code,
+    PcSyncHandler handler, {
+    int port = kSyncPort,
+    InternetAddress? address,
+  }) async {
+    final cipher = await SyncCipher.forCode(code);
+    final server = await HttpServer.bind(
+      address ?? InternetAddress.anyIPv4,
+      port,
+    );
+    final sync = PcSyncServer._(server, cipher, handler);
+    server.listen(sync._handle);
+    return sync;
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    try {
+      if (req.method != 'POST') {
+        req.response.statusCode = HttpStatus.methodNotAllowed;
+        await req.response.close();
+        return;
+      }
+      final body = await req.fold<List<int>>([], (a, b) => a..addAll(b));
+      final message = await _cipher.open(body);
+      if (message == null) {
+        // Wrong code: say nothing more.
+        req.response.statusCode = HttpStatus.unauthorized;
+        await req.response.close();
+        return;
+      }
+      final answer = await _answer(req.uri.path, message);
+      final sealed = await _cipher.seal(answer);
+      req.response.headers.contentType = ContentType.binary;
+      req.response.add(sealed);
+      await req.response.close();
+    } catch (e) {
+      try {
+        req.response.statusCode = HttpStatus.internalServerError;
+        req.response.add(await _cipher.seal({'error': '$e'}));
+        await req.response.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<Map<String, Object?>> _answer(
+    String path,
+    Map<String, Object?> m,
+  ) async {
+    List<String> ids() => [
+      for (final id in (m['ids'] as List? ?? const [])) '$id',
+    ];
+    switch (path) {
+      case '/hello':
+        return {'name': _handler.name, 'version': 1};
+      case '/jobs':
+        final jobs = [
+          for (final j in (m['jobs'] as List? ?? const []))
+            PcJob.fromJson(j as Map<String, Object?>),
+        ];
+        return {'accepted': await _handler.addJobs(jobs)};
+      case '/status':
+        return {
+          'jobs': [for (final s in await _handler.status(ids())) s.toJson()],
+        };
+      case '/result':
+        final subs = await _handler.result('${m['id']}');
+        return {'subs': subs?.toJson()};
+      case '/forget':
+        await _handler.forget(ids());
+        return {'ok': true};
+    }
+    return {'error': 'Không hiểu yêu cầu $path'};
+  }
+
+  Future<void> close() => _server.close(force: true);
+}
+
+/// The phone's side: talks to the computer at [address] ("192.168.1.5" or
+/// "192.168.1.5:8765").
+class PcSyncClient {
+  PcSyncClient(this.address, this.code, {http.Client? client})
+    : _client = client ?? http.Client();
+  final String address, code;
+  final http.Client _client;
+
+  Uri _uri(String path) {
+    final a = address.trim();
+    final withPort = a.contains(':') ? a : '$a:$kSyncPort';
+    return Uri.parse('http://$withPort$path');
+  }
+
+  Future<Map<String, Object?>> _call(
+    String path,
+    Map<String, Object?> body, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final cipher = await SyncCipher.forCode(code);
+    final http.Response res;
+    try {
+      res = await _client
+          .post(
+            _uri(path),
+            headers: {'Content-Type': 'application/octet-stream'},
+            body: await cipher.seal(body),
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const PcSyncError(
+        'Máy tính không trả lời. App máy tính có đang mở và cùng Wi-Fi không?',
+      );
+    } on SocketException {
+      throw const PcSyncError(
+        'Không kết nối được máy tính. Kiểm tra địa chỉ và cùng mạng Wi-Fi.',
+      );
+    }
+    if (res.statusCode == HttpStatus.unauthorized) {
+      throw const PcSyncError('Sai mã ghép đôi: xem lại mã trên máy tính.');
+    }
+    final answer = await cipher.open(res.bodyBytes);
+    if (answer == null) throw const PcSyncError('Máy tính trả lời lạ');
+    if (answer['error'] != null) throw PcSyncError('${answer['error']}');
+    return answer;
+  }
+
+  /// The computer's name, to show that pairing works.
+  Future<String> hello() async => '${(await _call('/hello', {}))['name']}';
+
+  Future<int> send(List<PcJob> jobs) async =>
+      ((await _call('/jobs', {
+                'jobs': [for (final j in jobs) j.toJson()],
+              }, timeout: const Duration(seconds: 40)))['accepted']
+              as num?)
+          ?.toInt() ??
+      0;
+
+  Future<List<PcJobStatus>> status(List<String> ids) async => [
+    for (final j
+        in ((await _call('/status', {'ids': ids}))['jobs'] as List? ??
+            const []))
+      PcJobStatus.fromJson(j as Map<String, Object?>),
+  ];
+
+  Future<SavedSubs?> result(String id) async {
+    final subs = (await _call('/result', {
+      'id': id,
+    }, timeout: const Duration(seconds: 60)))['subs'];
+    return subs is Map<String, Object?> ? SavedSubs.fromJson(subs) : null;
+  }
+
+  Future<void> forget(List<String> ids) => _call('/forget', {'ids': ids});
+
+  void close() => _client.close();
+}
+
+/// The computer's subtitles merged into what the phone has: the phone's
+/// lines (including ones the user corrected) stay; the computer's fill
+/// the stretches the phone did not have.
+SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
+  if (mine == null) return theirs;
+  final cues = List<Cue>.of(mine.cues);
+  for (final c in theirs.cues) {
+    final clash = cues.any((m) {
+      final overlap =
+          (c.end < m.end ? c.end : m.end) -
+          (c.start > m.start ? c.start : m.start);
+      return overlap > 0.5 * (c.end - c.start);
+    });
+    if (!clash) cues.add(c);
+  }
+  cues.sort((a, b) => a.start.compareTo(b.start));
+  final covered = <(double, double)>[...mine.covered, ...theirs.covered]
+    ..sort((a, b) => a.$1.compareTo(b.$1));
+  final merged = <(double, double)>[];
+  for (final r in covered) {
+    if (merged.isNotEmpty && r.$1 <= merged.last.$2 + 0.5) {
+      final last = merged.removeLast();
+      merged.add((last.$1, r.$2 > last.$2 ? r.$2 : last.$2));
+    } else {
+      merged.add(r);
+    }
+  }
+  final language = mine.language.isNotEmpty && mine.language != 'auto'
+      ? mine.language
+      : theirs.language;
+  return SavedSubs(
+    id: mine.id,
+    title: mine.title.isNotEmpty ? mine.title : theirs.title,
+    page: mine.page.isNotEmpty ? mine.page : theirs.page,
+    source: mine.source.isNotEmpty ? mine.source : theirs.source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: merged,
+    duration: mine.duration > 0 ? mine.duration : theirs.duration,
+    complete: mine.complete || theirs.complete,
+    imported: mine.imported,
+    pageTitle: mine.pageTitle.isNotEmpty ? mine.pageTitle : theirs.pageTitle,
+  );
+}
