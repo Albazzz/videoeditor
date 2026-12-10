@@ -15,11 +15,17 @@ class AsrConfig {
     required this.asrModel,
     required this.tokens,
     required this.language,
+    this.vadThreshold = 0.5,
   });
 
   final String vadModel;
   final String asrModel;
   final String tokens;
+
+  /// How sure the voice detector must be that a sound is speech (0..1).
+  /// Lower hears speech under music and noise, at the cost of a few
+  /// stray pieces (which mostly come back as nothing and are dropped).
+  final double vadThreshold;
 
   /// 'ja', 'zh', 'yue', 'ko', 'en' or 'auto'.
   final String language;
@@ -135,6 +141,7 @@ class AsrWorker {
       config.language,
       CrashTrail.path,
       _nextWorker++,
+      config.vadThreshold,
     ], onExit: exits.sendPort);
     try {
       final port = await ready.future;
@@ -209,6 +216,7 @@ void _entry(List<Object?> args) {
   final language = args[4] as String;
   final trail = args[5] as String?;
   final workerId = args[6] as int;
+  final vadThreshold = args.length > 7 ? args[7] as double : 0.5;
   var step = 0;
   int begin(String label) {
     final id = step++;
@@ -223,6 +231,7 @@ void _entry(List<Object?> args) {
     config: sherpa.VadModelConfig(
       sileroVad: sherpa.SileroVadModelConfig(
         model: vadModel,
+        threshold: vadThreshold,
         minSilenceDuration: 0.35,
         minSpeechDuration: 0.25,
         // Keeps each subtitle short enough to read.
@@ -263,6 +272,13 @@ void _entry(List<Object?> args) {
   var gen = 0;
   var base = 0.0;
   var fed = 0;
+  // Samples (since the last reset) up to which nothing is held back: the
+  // detector was quiet there, or a piece ending there was sent. Progress
+  // is reported up to this point, not up to [fed]: a sentence still being
+  // spoken lives inside the detector, and if the run stopped now (a more
+  // urgent film, a seek, stop) it would be lost while counted as heard.
+  // The next run starts here and hears it whole.
+  var safe = 0;
   const window = 512;
   // Samples that did not fill a whole VAD window, carried to the next chunk.
   var carry = Float32List(0);
@@ -277,6 +293,8 @@ void _entry(List<Object?> args) {
       recognizer.decode(stream);
       final result = recognizer.getResult(stream);
       stream.free();
+      final segEnd = seg.start + seg.samples.length;
+      if (segEnd > safe) safe = segEnd;
       final text = result.text.trim();
       if (text.isEmpty) continue;
       final start = base + seg.start / kSampleRate;
@@ -304,6 +322,7 @@ void _entry(List<Object?> args) {
       gen = m['gen'] as int;
       base = m['base'] as double;
       fed = 0;
+      safe = 0;
       carry = Float32List(0);
       vad.free();
       vad = newVad();
@@ -332,17 +351,19 @@ void _entry(List<Object?> args) {
       for (; i + window <= samples.length; i += window) {
         vad.acceptWaveform(Float32List.sublistView(samples, i, i + window));
         drain();
+        if (!vad.isDetected()) safe = fed + i + window;
       }
       carry = Float32List.fromList(samples.sublist(i));
       fed += i;
       if (last) {
         vad.flush();
         drain();
+        safe = fed;
       }
       out.send({
         'type': 'progress',
         'gen': gen,
-        'until': base + fed / kSampleRate,
+        'until': base + (safe < fed ? safe : fed) / kSampleRate,
         'last': last,
       });
     } catch (e) {

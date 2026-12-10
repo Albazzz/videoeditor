@@ -225,6 +225,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
             value: appSettings.parallelSubtitles,
             onChanged: appSettings.setParallelSubtitles,
           ),
+          ListTile(
+            title: const Text('Độ nhạy nghe'),
+            subtitle: Text(
+              '${appSettings.listenSensitivity.note}. Áp dụng cho phụ đề '
+              'bắt đầu sau khi đổi.',
+            ),
+            trailing: DropdownButton<ListenSensitivity>(
+              value: appSettings.listenSensitivity,
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() => appSettings.setListenSensitivity(v));
+              },
+              items: [
+                for (final s in ListenSensitivity.values)
+                  DropdownMenuItem(value: s, child: Text(s.label)),
+              ],
+            ),
+          ),
           const _Header('Trình duyệt'),
           ListTile(
             title: const Text('Liên kết mở cửa sổ mới'),

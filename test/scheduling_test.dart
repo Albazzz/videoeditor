@@ -74,6 +74,29 @@ void main() {
       expect(holder.asked, isTrue);
     });
 
+    test('a holder keeps its recogniser a while before giving way', () async {
+      final slots = PrioritySlots(
+        1,
+        minHold: const Duration(milliseconds: 200),
+      );
+      final background = _Job(slots, 'film B', 2)..granted;
+      await settle();
+      _Job(slots, 'film A, ahead', 0).granted.ignore();
+      await settle();
+      // Films do not trade the recogniser every few seconds.
+      expect(background.asked, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(background.asked, isTrue);
+      // Low memory does not wait.
+      final tight = PrioritySlots(2, minHold: const Duration(hours: 1));
+      final a = _Job(tight, 'a', 0)..granted;
+      final b = _Job(tight, 'b', 2)..granted;
+      await settle();
+      tight.capacity = 1;
+      expect(b.asked, isTrue);
+      expect(a.asked, isFalse);
+    });
+
     test('memory pressure leaves one recogniser', () async {
       final slots = PrioritySlots(2);
       final a = _Job(slots, 'a', 0)..granted;

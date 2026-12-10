@@ -18,6 +18,17 @@ const kLanguages = {
 
 const kDefaultSubLift = 0.07;
 
+/// How readily speech is picked out of a film's sound.
+enum ListenSensitivity {
+  normal(0.5, 'Thường', 'Ít câu rác, có thể sót lời lẫn trong nhạc'),
+  high(0.4, 'Cao', 'Nghe được lời lẫn nhạc nền; nên dùng'),
+  max(0.3, 'Rất cao', 'Sót ít nhất, đôi khi có câu rác');
+
+  const ListenSensitivity(this.threshold, this.label, this.note);
+  final double threshold;
+  final String label, note;
+}
+
 /// User preferences that are not secret.
 class AppSettings extends ChangeNotifier {
   SharedPreferences? _prefs;
@@ -32,6 +43,9 @@ class AppSettings extends ChangeNotifier {
   bool adBlock = true;
   bool backgroundLinks = false;
   bool parallelSubtitles = true;
+
+  /// Applies to subtitles started after the change.
+  ListenSensitivity listenSensitivity = ListenSensitivity.high;
 
   /// Translate recognised speech into Vietnamese. Off shows the
   /// original language.
@@ -88,6 +102,10 @@ class AppSettings extends ChangeNotifier {
     showSource = prefs.getBool('showSource') ?? false;
     backgroundLinks = prefs.getBool('backgroundLinks') ?? false;
     parallelSubtitles = prefs.getBool('parallelSubtitles') ?? true;
+    listenSensitivity = ListenSensitivity.values.firstWhere(
+      (s) => s.name == prefs.getString('listenSensitivity'),
+      orElse: () => ListenSensitivity.high,
+    );
     adBlock = prefs.getBool('adBlock') ?? true;
     translate = prefs.getBool('translate') ?? true;
     subScale = prefs.getDouble('subScale') ?? 1;
@@ -141,6 +159,12 @@ class AppSettings extends ChangeNotifier {
   void setParallelSubtitles(bool value) {
     parallelSubtitles = value;
     _prefs?.setBool('parallelSubtitles', value);
+    notifyListeners();
+  }
+
+  void setListenSensitivity(ListenSensitivity value) {
+    listenSensitivity = value;
+    _prefs?.setString('listenSensitivity', value.name);
     notifyListeners();
   }
 

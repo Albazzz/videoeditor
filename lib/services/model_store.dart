@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'app_settings.dart';
 import 'asr_worker.dart';
 
 class _ModelFile {
@@ -58,6 +59,7 @@ class ModelStore {
       tokens: p.join(dir.path, 'tokens.txt'),
       asrModel: p.join(dir.path, 'sense_voice.int8.onnx'),
       language: language,
+      vadThreshold: appSettings.listenSensitivity.threshold,
     );
   }
 

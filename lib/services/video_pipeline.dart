@@ -63,7 +63,10 @@ class VideoPipeline {
   static final extraction = PipelineStage(1);
 
   /// Recognisers by priority (see [PrioritySlots]); 1 under memory pressure.
-  static final recognizers = PrioritySlots(2);
+  static final recognizers = PrioritySlots(
+    2,
+    minHold: const Duration(seconds: 20),
+  );
   static final translation = PipelineStage(3);
 }
 
@@ -80,8 +83,15 @@ class VideoPipeline {
 /// interrupted. Priorities are read when deciding, so a seek or a switch
 /// of tab takes effect at the next [reprioritize].
 class PrioritySlots {
-  PrioritySlots(this._capacity);
+  PrioritySlots(this._capacity, {this.minHold = Duration.zero});
   int _capacity;
+
+  /// A holder keeps its slot at least this long before a more urgent one
+  /// may ask for it, unless there are too many holders (low memory).
+  /// Each give-way costs reloading a model and can cut a sentence, so
+  /// films do not trade the recogniser every few seconds.
+  final Duration minHold;
+  Timer? _recheck;
   int _seq = 0;
   final _holders = <_SlotTicket>[];
   final _waiting = <_SlotTicket>[];
@@ -129,17 +139,34 @@ class PrioritySlots {
     final candidates = _holders.where((h) => !h.preempting).toList()
       ..sort((a, b) => _order(b, a));
     if (candidates.isEmpty) return;
-    final worst = candidates.first;
     final over = _holders.length > _capacity;
-    final outranked =
-        _waiting.isNotEmpty && worst.priority() > _waiting.first.priority();
-    if (over || outranked) {
-      worst.preempting = true;
-      worst.onPreempt();
+    if (over) {
+      candidates.first
+        ..preempting = true
+        ..onPreempt();
+      return;
+    }
+    if (_waiting.isEmpty) return;
+    final now = DateTime.now();
+    final urgent = _waiting.first.priority();
+    for (final worst in candidates) {
+      if (worst.priority() <= urgent) return;
+      final held = now.difference(worst.since);
+      if (held >= minHold) {
+        worst
+          ..preempting = true
+          ..onPreempt();
+        return;
+      }
+      // Not yet: decide again once it has held its slot long enough.
+      _recheck?.cancel();
+      _recheck = Timer(minHold - held, reprioritize);
+      return;
     }
   }
 
   void _grant(_SlotTicket t) {
+    t.since = DateTime.now();
     _holders.add(t);
     var released = false;
     t.granted.complete(() {
@@ -158,4 +185,5 @@ class _SlotTicket {
   final void Function() onPreempt;
   final granted = Completer<void Function()>();
   bool preempting = false;
+  DateTime since = DateTime(0);
 }
