@@ -6,26 +6,55 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
+import 'pc_link_refresh.dart';
 import 'pc_sync.dart';
 import 'retained_audio.dart';
 import 'subtitle_session.dart';
 import 'subtitle_store.dart';
+import 'translator.dart';
+
+/// What the computer does with a film.
+enum PcRunMode {
+  /// Fetch what is missing, hear it, translate it.
+  make,
+
+  /// Throw the lines away and hear the film again (from the audio kept,
+  /// fetching only what is missing).
+  redo,
+
+  /// Keep the lines heard; translate them all again.
+  retranslate,
+}
 
 /// One film in the computer's queue.
 class PcQueued {
-  PcQueued(this.job, {this.state = PcJobState.queued, this.detail = ''});
-  final PcJob job;
+  PcQueued(
+    this.job, {
+    this.state = PcJobState.queued,
+    this.detail = '',
+    this.mode = PcRunMode.make,
+  });
+  PcJob job;
   PcJobState state;
   String detail;
+  PcRunMode mode;
   SubtitleSession? session;
+
+  /// While translating again: lines done of all.
+  int translated = 0, toTranslate = 0;
+
+  /// A fresh address was already tried for this run.
+  bool refreshed = false;
 
   Map<String, Object?> toJson() => {
     'job': job.toJson(),
     // A film interrupted by closing the app starts again when it reopens.
     'state': state == PcJobState.working ? PcJobState.queued.name : state.name,
     'detail': detail,
+    'mode': mode.name,
   };
 
   static PcQueued fromJson(Map<String, Object?> j) => PcQueued(
@@ -35,11 +64,38 @@ class PcQueued {
       orElse: () => PcJobState.queued,
     ),
     detail: '${j['detail'] ?? ''}',
+    mode: PcRunMode.values.firstWhere(
+      (m) => m.name == j['mode'],
+      orElse: () => PcRunMode.make,
+    ),
   );
 }
 
+/// A failure in words the user can act on.
+String friendlyFailure(String raw) {
+  final r = raw.toLowerCase();
+  const again =
+      'Mở phim đó trên điện thoại cho chạy vài giây rồi gửi lại để có link mới.';
+  if (r.contains('không tải thêm được âm thanh') ||
+      r.contains('invalid data found') ||
+      r.contains('timeoutexception')) {
+    return 'Không tải được âm thanh từ link: link đã hết hạn hoặc trang chặn '
+        'máy tính. $again';
+  }
+  if (r.contains('403') || r.contains('401')) {
+    return 'Trang từ chối máy tính (403). $again';
+  }
+  if (r.contains('404') || r.contains('410')) {
+    return 'Link không còn (404). $again';
+  }
+  if (r.contains('chưa đủ âm thanh') || r.contains('thiếu âm thanh')) {
+    return raw;
+  }
+  return raw.length > 300 ? '${raw.substring(0, 300)}…' : raw;
+}
+
 /// The computer's side of the work: films sent by the phone wait here and
-/// are made one or two at a time with the same pipeline as on the phone
+/// are made one or a few at a time with the same pipeline as on the phone
 /// (fetch the audio, hear it, translate). Results stay until the phone
 /// has taken them.
 class PcQueue extends ChangeNotifier implements PcSyncHandler {
@@ -56,9 +112,23 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   List<PcQueued> get items => List.unmodifiable(_items.values);
   bool _loaded = false;
 
+  /// Films whose audio is still kept on the computer.
+  Set<String> _withAudio = {};
+  bool hasAudio(String id) => _withAudio.contains(id);
+
   /// Builds the session for a job; tests put a fake pipeline here.
   @visibleForTesting
   SubtitleSession Function(PcJob job)? makeSession;
+
+  /// Finds a film's address again by opening its page; tests replace it.
+  @visibleForTesting
+  Future<FreshVideo?> Function(PcJob job) refreshLink = (job) =>
+      findFreshVideo(job.page, expectedDuration: job.duration);
+
+  /// The film's length from its address; tests replace it.
+  @visibleForTesting
+  Future<double> Function(PcJob job) measure = (job) =>
+      probeDuration(job.source, job.headers);
 
   Future<File> _file() async {
     final f = _fileOverride;
@@ -81,8 +151,19 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     } catch (e) {
       AppLog.e('máy tính', 'Không đọc được hàng chờ: $e');
     }
+    await _checkAudio();
     notifyListeners();
     _pump();
+  }
+
+  Future<void> _checkAudio() async {
+    try {
+      final all = await RetainedAudioStore.instance.list();
+      _withAudio = {
+        for (final a in all)
+          if (a.bytes > 0) a.videoId,
+      };
+    } catch (_) {}
   }
 
   Future<void> _save() async {
@@ -126,17 +207,53 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
 
   PcJobStatus _statusOf(PcQueued q) {
     final s = q.session;
-    final length = s != null && s.duration > 0 ? s.duration : q.job.duration;
-    final covered = s?.covered ?? q.job.covered;
+    if (q.mode == PcRunMode.retranslate && q.state == PcJobState.working) {
+      return PcJobStatus(
+        id: q.job.id,
+        title: q.job.title,
+        state: q.state,
+        progress: q.toTranslate > 0 ? q.translated / q.toTranslate : null,
+        lines: q.toTranslate,
+        detail: 'Đang dịch lại ${q.translated}/${q.toTranslate} câu',
+      );
+    }
+    if (s == null) {
+      final length = q.job.duration;
+      return PcJobStatus(
+        id: q.job.id,
+        title: q.job.title,
+        state: q.state,
+        progress: q.state == PcJobState.done
+            ? 1
+            : length > 0
+            ? (coveredSeconds(q.job.covered) / length).clamp(0.0, 1.0)
+            : null,
+        lines: _lines[q.job.id] ?? 0,
+        detail: q.detail,
+      );
+    }
+    // The fetching counts too: it is the longest part.
+    final audio = s.audioAvailability;
+    final String detail;
+    if (s.downloadingAudio) {
+      final share = audio.fraction;
+      final minutes = (audio.seconds / 60).floor();
+      detail =
+          'Đang tải âm thanh'
+          '${share == null ? '' : ' ${(share * 100).round()}%'}'
+          ' (đã có $minutes phút)';
+    } else {
+      detail = s.stage;
+    }
     return PcJobStatus(
       id: q.job.id,
       title: q.job.title,
       state: q.state,
-      progress: length > 0
-          ? (coveredSeconds(covered) / length).clamp(0.0, 1.0)
+      progress: s.duration > 0 || audio.fraction != null
+          ? s.progressFraction
           : null,
-      lines: s?.cues.length ?? _lines[q.job.id] ?? 0,
-      detail: s != null ? s.stage : q.detail,
+      lines: s.cues.length,
+      detail: detail,
     );
   }
 
@@ -162,22 +279,43 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         await RetainedAudioStore.instance.deleteConfirmed(id);
       } catch (_) {}
     }
+    await _checkAudio();
+    await _save();
+    notifyListeners();
+    _pump();
+  }
+
+  /// Puts a film back in line: as before, from the start (lines thrown
+  /// away, audio kept), or only to translate again.
+  Future<void> again(String id, {PcRunMode mode = PcRunMode.make}) async {
+    final q = _items[id];
+    if (q == null || q.session != null) return;
+    if (mode == PcRunMode.redo) {
+      await SubtitleStore.delete(id);
+      _lines.remove(id);
+      q.job = PcJob(
+        id: q.job.id,
+        page: q.job.page,
+        source: q.job.source,
+        title: q.job.title,
+        pageTitle: q.job.pageTitle,
+        headers: q.job.headers,
+        duration: q.job.duration,
+        language: q.job.language,
+      );
+    }
+    q
+      ..state = PcJobState.queued
+      ..detail = ''
+      ..mode = mode
+      ..refreshed = false;
     await _save();
     notifyListeners();
     _pump();
   }
 
   /// Puts a failed film back in line.
-  Future<void> retry(String id) async {
-    final q = _items[id];
-    if (q == null || q.session != null) return;
-    q
-      ..state = PcJobState.queued
-      ..detail = '';
-    await _save();
-    notifyListeners();
-    _pump();
-  }
+  Future<void> retry(String id) => again(id);
 
   Future<void> _stop(PcQueued q) async {
     final s = q.session;
@@ -186,28 +324,115 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   }
 
   void _pump() {
-    final running = _items.values.where((q) => q.session != null).length;
+    final running = _items.values
+        .where((q) => q.state == PcJobState.working)
+        .length;
     var free = atOnce - running;
     for (final q in _items.values) {
       if (free <= 0) break;
-      if (q.state != PcJobState.queued || q.session != null) continue;
+      if (q.state != PcJobState.queued) continue;
       free--;
-      unawaited(_run(q));
+      q.state = PcJobState.working;
+      unawaited(q.mode == PcRunMode.retranslate ? _retranslate(q) : _run(q));
+    }
+  }
+
+  Future<void> _finishRun(PcQueued q) async {
+    await _checkAudio();
+    await _save();
+    notifyListeners();
+    _pump();
+  }
+
+  /// Translates every heard line again; the lines themselves stay.
+  Future<void> _retranslate(PcQueued q) async {
+    q.detail = '';
+    notifyListeners();
+    final saved = await SubtitleStore.load(q.job.id);
+    if (saved == null || saved.cues.isEmpty) {
+      q
+        ..state = PcJobState.failed
+        ..detail = 'Chưa có câu nào để dịch lại';
+      await _finishRun(q);
+      return;
+    }
+    final translator = Translator.create(force: true, videoId: q.job.id);
+    try {
+      final sources = [
+        for (final c in saved.cues) c.source.isEmpty ? c.text : c.source,
+      ];
+      q
+        ..toTranslate = sources.length
+        ..translated = 0;
+      notifyListeners();
+      final out = await translator.translateBatch(
+        sources,
+        saved.language.isEmpty ? 'auto' : saved.language,
+        onProgress: (done) {
+          q.translated = done;
+          notifyListeners();
+        },
+      );
+      final cues = [
+        for (var i = 0; i < saved.cues.length; i++)
+          Cue(
+            start: saved.cues[i].start,
+            end: saved.cues[i].end,
+            text: (i < out.length ? out[i] : null) ?? saved.cues[i].text,
+            source: sources[i],
+          ),
+      ];
+      await SubtitleStore.save(saved.withCues(cues));
+      final missing = out.where((t) => t == null).length;
+      _lines[q.job.id] = cues.length;
+      q
+        ..state = PcJobState.done
+        ..detail = missing == 0
+            ? 'Đã dịch lại ${cues.length} câu'
+            : 'Đã dịch lại, $missing câu chưa dịch được';
+      AppLog.i('máy tính', 'Dịch lại ${q.job.title}: ${cues.length} câu');
+    } catch (e) {
+      q
+        ..state = PcJobState.failed
+        ..detail = 'Dịch lại lỗi: $e';
+    } finally {
+      await translator.dispose();
+      q.mode = PcRunMode.make;
+      await _finishRun(q);
     }
   }
 
   Future<void> _run(PcQueued q) async {
-    final job = q.job;
-    q.state = PcJobState.working;
+    var job = q.job;
     q.detail = '';
+    notifyListeners();
+    // Without the length a stream cut short looks finished.
+    if (job.duration <= 0 && job.source.startsWith('http')) {
+      q.detail = 'Đang đọc độ dài phim…';
+      notifyListeners();
+      final length = await measure(job);
+      if (length > 0) job = q.job = _withSource(job, duration: length);
+    }
+    // Carrying on: what the computer already made is kept (the audio is
+    // reused by the session itself; only gaps are fetched).
+    final before = q.mode == PcRunMode.redo
+        ? null
+        : await SubtitleStore.load(job.id);
     final session =
         makeSession?.call(job) ??
         SubtitleSession(
           input: job.source,
-          language: job.language.isEmpty ? 'auto' : job.language,
+          language: (before?.language.isNotEmpty ?? false)
+              ? before!.language
+              : job.language.isEmpty
+              ? 'auto'
+              : job.language,
           videoId: job.id,
           headers: job.headers,
-          initialCovered: job.covered,
+          initialCues: before?.cues ?? const [],
+          initialCovered: q.mode == PcRunMode.redo
+              ? const []
+              : mergeRanges([...job.covered, ...?before?.covered]),
           parallel: true,
         );
     q.session = session;
@@ -224,6 +449,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     void changed() => notifyListeners();
     session.addListener(changed);
     notifyListeners();
+    var retryWithFreshLink = false;
     try {
       ActiveWork.begin(
         job.id,
@@ -242,10 +468,33 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       await saver.save();
       _lines[job.id] = session.cues.length;
       final failed = session.activity == SessionActivity.failed;
-      q.state = failed && session.cues.isEmpty
-          ? PcJobState.failed
-          : PcJobState.done;
-      q.detail = failed ? (session.error ?? session.stage) : 'Xong';
+      final audio = session.audioAvailability;
+      // A stream that ended early is not a finished film.
+      final short =
+          !failed &&
+          session.duration > 0 &&
+          audio.fraction != null &&
+          !audio.complete &&
+          audio.seconds < session.duration - 30;
+      if (failed && session.cues.isEmpty && !q.refreshed) {
+        retryWithFreshLink = true;
+      }
+      if (failed && session.cues.isEmpty) {
+        q.state = PcJobState.failed;
+        q.detail = friendlyFailure(session.error ?? session.stage);
+      } else if (short) {
+        q.state = PcJobState.failed;
+        q.detail =
+            'Chưa đủ âm thanh: tải được ${(audio.seconds / 60).floor()} / '
+            '${(session.duration / 60).floor()} phút, ${session.cues.length} câu. '
+            'Bấm Làm tiếp để tải phần còn thiếu.';
+        retryWithFreshLink = !q.refreshed;
+      } else {
+        q.state = PcJobState.done;
+        q.detail = failed
+            ? friendlyFailure(session.error ?? session.stage)
+            : 'Xong';
+      }
       AppLog.i(
         'máy tính',
         '${q.state == PcJobState.done ? 'Xong' : 'Lỗi'} '
@@ -254,7 +503,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       );
     } catch (e) {
       q.state = PcJobState.failed;
-      q.detail = '$e';
+      q.detail = friendlyFailure('$e');
       AppLog.e('máy tính', 'Lỗi khi làm ${job.id}: $e');
     } finally {
       session.removeListener(changed);
@@ -265,9 +514,53 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         session.dispose();
         unawaited(session.closeAudio().catchError((Object _) {}));
       }
-      await _save();
-      notifyListeners();
-      _pump();
     }
+    if (retryWithFreshLink &&
+        _items[job.id] == q &&
+        job.page.startsWith('http')) {
+      q
+        ..refreshed = true
+        ..state = PcJobState.working
+        ..detail = 'Link hỏng, đang mở trang để lấy link mới…';
+      notifyListeners();
+      final fresh = await refreshLink(job);
+      if (fresh != null && _items[job.id] == q) {
+        q.job = _withSource(
+          job,
+          source: fresh.src,
+          headers: fresh.headers,
+          duration: job.duration > 0 ? job.duration : fresh.duration,
+        );
+        q
+          ..state = PcJobState.queued
+          ..detail = '';
+        await _finishRun(q);
+        return;
+      }
+      q
+        ..state = PcJobState.failed
+        ..detail =
+            '${friendlyFailure('không tải thêm được âm thanh')} '
+            '(Máy tính đã thử mở trang để lấy link mới nhưng không thấy phim.)';
+    }
+    if (q.mode == PcRunMode.redo) q.mode = PcRunMode.make;
+    await _finishRun(q);
   }
+
+  static PcJob _withSource(
+    PcJob job, {
+    String? source,
+    Map<String, String>? headers,
+    double? duration,
+  }) => PcJob(
+    id: job.id,
+    page: job.page,
+    source: source ?? job.source,
+    title: job.title,
+    pageTitle: job.pageTitle,
+    headers: headers ?? job.headers,
+    duration: duration ?? job.duration,
+    language: job.language,
+    covered: job.covered,
+  );
 }

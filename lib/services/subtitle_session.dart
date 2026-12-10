@@ -920,7 +920,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     final input = _liveInput ?? this.input;
     final headers = _liveHeaders ?? this.headers;
     if (!input.startsWith('http')) return _source = input;
-    final resolved = await resolveAudioSource(
+    final (resolved, isHls) = await resolveAudioStream(
       input,
       headers,
       language: language == 'auto' ? '' : language,
@@ -928,7 +928,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed || stopped || _useSavedAudio) {
       throw const TranslationCancelled();
     }
-    _hls = '$resolved $input'.contains('m3u8');
+    // Recognised by content: some sites name the playlist master.txt.
+    _hls = isHls || '$resolved $input'.contains('m3u8');
     if (_noRelay) return _source = resolved;
     // A plain file is read by ffmpeg directly (one fast stream); the relay
     // (small ranged reads through iOS networking) only once the server has

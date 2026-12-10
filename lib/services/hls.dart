@@ -70,24 +70,55 @@ Future<String> resolveAudioSource(
   String url,
   Map<String, String> headers, {
   String language = '',
+}) async => (await resolveAudioStream(url, headers, language: language)).$1;
+
+const _mediaExtensions = [
+  '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.flv', '.ts', //
+  '.mp3', '.m4a', '.aac', '.wav',
+];
+
+/// Whether [url] may be a playlist under another name: some sites serve
+/// HLS as master.txt, .json or with no extension at all.
+bool mayBePlaylist(String url) {
+  final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  if (path.contains('.m3u8')) return true;
+  return !_mediaExtensions.any(path.endsWith);
+}
+
+/// The address to fetch audio from, and whether it is HLS. A playlist is
+/// recognised by what it holds (#EXTM3U), not by its name.
+Future<(String, bool)> resolveAudioStream(
+  String url,
+  Map<String, String> headers, {
+  String language = '',
 }) async {
   final uri = Uri.tryParse(url);
-  if (uri == null || !uri.path.toLowerCase().contains('.m3u8')) return url;
+  if (uri == null || !mayBePlaylist(url)) return (url, false);
+  final named = uri.path.toLowerCase().contains('.m3u8');
   try {
+    if (!named) {
+      // Look at the first bytes only: this may well be a whole film.
+      final head = await Net.fetch(
+        uri,
+        {...headers, 'Range': 'bytes=0-4095'},
+        timeout: const Duration(seconds: 10),
+        maxBytes: 4 * 1024 * 1024,
+      );
+      final start = utf8
+          .decode(head.bytes.take(4096).toList(), allowMalformed: true)
+          .trimLeft();
+      if (!start.startsWith('#EXTM3U')) return (url, false);
+    }
     final res = await Net.fetch(
       uri,
       headers,
       timeout: const Duration(seconds: 10),
     );
     final body = utf8.decode(res.bytes, allowMalformed: true);
-    if (res.status != 200 || !body.contains('#EXTM3U')) return url;
-    return pickAudioPlaylist(
-          body,
-          res.url ?? uri,
-          language: language,
-        )?.toString() ??
-        url;
+    if (res.status != 200 || !body.contains('#EXTM3U')) return (url, named);
+    final audio = pickAudioPlaylist(body, res.url ?? uri, language: language);
+    return (audio?.toString() ?? url, true);
   } catch (_) {
-    return url;
+    return (url, named);
   }
 }

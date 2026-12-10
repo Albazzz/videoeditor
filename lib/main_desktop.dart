@@ -367,13 +367,29 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   }
 
   String _stateText(PcJobStatus s) => switch (s.state) {
-    PcJobState.queued => 'Đang chờ',
+    PcJobState.queued => 'Đang chờ đến lượt',
     PcJobState.working =>
       '${s.progress == null ? '' : '${(s.progress! * 100).round()}% · '}'
           '${s.lines} câu · ${s.detail}',
-    PcJobState.done => 'Xong · ${s.lines} câu · chờ điện thoại lấy về',
+    PcJobState.done =>
+      '${s.detail.isEmpty || s.detail == 'Xong' ? 'Xong' : s.detail} · '
+          '${s.lines} câu · chờ điện thoại lấy về',
     PcJobState.failed => 'Lỗi: ${s.detail}',
   };
+
+  Future<void> _again(PcQueued q, PcRunMode mode) async {
+    if (mode == PcRunMode.redo &&
+        !await confirmMany(
+          context,
+          'Làm lại từ đầu?',
+          'Bỏ ${_queue.statusOf(q).lines} câu đã có của phim này và nghe lại '
+              'từ đầu.${_queue.hasAudio(q.job.id) ? ' Âm thanh đã tải được dùng lại, không tải lại.' : ' Máy tính sẽ tải lại âm thanh.'}',
+          action: 'Làm lại',
+        )) {
+      return;
+    }
+    await _queue.again(q.job.id, mode: mode);
+  }
 
   Widget _queueCard(ThemeData theme) {
     final items = _queue.items;
@@ -429,12 +445,22 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                       children: [
                         Text(
                           _stateText(s),
-                          maxLines: 2,
+                          maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (s.state == PcJobState.working && s.progress != null)
+                        if (_queue.hasAudio(q.job.id) &&
+                            s.state != PcJobState.working)
+                          Text(
+                            'Còn âm thanh trên máy tính',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                        if (s.state == PcJobState.working)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
+                            // Moving even before the length is known.
                             child: LinearProgressIndicator(value: s.progress),
                           ),
                       ],
@@ -444,10 +470,24 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                       children: [
                         if (s.state == PcJobState.failed)
                           IconButton(
-                            tooltip: 'Làm lại',
-                            icon: const Icon(Icons.replay),
-                            onPressed: () => _queue.retry(q.job.id),
+                            tooltip: 'Làm tiếp (giữ phần đã có)',
+                            icon: const Icon(Icons.play_arrow),
+                            onPressed: () => _again(q, PcRunMode.make),
                           ),
+                        if (s.state == PcJobState.done ||
+                            s.state == PcJobState.failed) ...[
+                          IconButton(
+                            tooltip: 'Làm lại từ đầu',
+                            icon: const Icon(Icons.restart_alt),
+                            onPressed: () => _again(q, PcRunMode.redo),
+                          ),
+                          if (s.lines > 0)
+                            IconButton(
+                              tooltip: 'Chỉ dịch lại (giữ câu gốc)',
+                              icon: const Icon(Icons.translate),
+                              onPressed: () => _again(q, PcRunMode.retranslate),
+                            ),
+                        ],
                         IconButton(
                           tooltip: 'Bỏ phim này',
                           icon: const Icon(Icons.close),
