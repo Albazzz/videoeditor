@@ -11,6 +11,9 @@ class BrowserTab {
   String title = '';
   bool canGoBack = false;
 
+  /// Opened again from last time: its first load is not a new visit.
+  bool restored = false;
+
   String get label => title.isNotEmpty ? title : Uri.tryParse(url)?.host ?? url;
 }
 
@@ -42,7 +45,11 @@ class BrowserTabs extends ChangeNotifier {
     if (saved.isEmpty) return;
     _tabs.clear();
     for (final (url, title) in saved) {
-      _tabs.add(BrowserTab(_nextId++, url)..title = title);
+      _tabs.add(
+        BrowserTab(_nextId++, url)
+          ..title = title
+          ..restored = true,
+      );
     }
     _selectedId = _tabs[selected.clamp(0, _tabs.length - 1)].id;
     notifyListeners();

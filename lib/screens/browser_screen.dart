@@ -287,6 +287,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
 
   /// The page's title as the web view last reported it.
   String _titleNow = '';
+  bool _restoreLoadSeen = false;
   DateTime _lastResend = DateTime(0);
 
   /// Lines read from a subtitle file for this page, shown instead of a
@@ -1867,7 +1868,14 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     onLoadStop: (_, url) {
       if (_speed != 1) _send({'__vsub': 'rate', 'v': _speed});
       _onLoadStop('${url ?? ''}');
-      unawaited(BrowsingHistory.instance.add('${url ?? ''}', title: _titleNow));
+      // A tab opened again from last time reloads its page: not a visit.
+      if (widget.tab.restored && !_restoreLoadSeen) {
+        _restoreLoadSeen = true;
+      } else {
+        unawaited(
+          BrowsingHistory.instance.add('${url ?? ''}', title: _titleNow),
+        );
+      }
       unawaited(_translateIfWanted('${url ?? ''}'));
       _refreshHistory();
       if (!widget.active) _pauseBackground();
@@ -1926,7 +1934,9 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         _address.text = url.toString();
         _pageUrl = url.toString();
         // Sites that change page without loading (one-page apps).
-        unawaited(BrowsingHistory.instance.add(_pageUrl, title: _titleNow));
+        if (!widget.tab.restored || _restoreLoadSeen) {
+          unawaited(BrowsingHistory.instance.add(_pageUrl, title: _titleNow));
+        }
         _checkBookmark();
         widget.onPage(url: url.toString());
       }

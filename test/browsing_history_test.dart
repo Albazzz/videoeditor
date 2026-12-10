@@ -34,6 +34,29 @@ void main() {
     expect(BrowsingHistory(file: file).entries.value, isEmpty);
   });
 
+  test(
+    'going back to a page or a search moves it up, never twice a day',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('history2');
+      addTearDown(() => dir.delete(recursive: true));
+      final history = BrowsingHistory(file: File('${dir.path}/h.json'));
+      await history.add('https://www.google.com/', title: 'Google');
+      await history.add(
+        'https://www.google.com/search?q=ab&ei=111&ved=x',
+        title: 'ab - Google',
+      );
+      await history.add('https://phim.example/1', title: 'Phim 1');
+      // Reopened later: Google again and the same search with new numbers.
+      await history.add('https://www.google.com/');
+      await history.add('https://www.google.com/search?q=AB&ei=222&sa=y');
+      expect(history.entries.value.map((e) => e.title), [
+        'ab - Google',
+        'Google',
+        'Phim 1',
+      ]);
+    },
+  );
+
   test('the tabs open last time come back', () {
     final raw = SavedTabs.encode([
       ('https://www.google.com/', 'Google'),

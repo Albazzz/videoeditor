@@ -185,6 +185,7 @@ class ActiveWork {
     BackgroundSubtitles.instance.begin(session);
     forgetStopped(id);
     _noteUnfinished(work);
+    if (!hidden) unawaited(saver?.keepPlace());
     session.addListener(work._listener);
     work._saveTimer = Timer.periodic(
       const Duration(seconds: 5),
@@ -396,14 +397,19 @@ class StoppedWork {
     required this.title,
     required this.page,
     required this.label,
+    this.waiting = false,
   });
   final String id, title, page, label;
+
+  /// Left unfinished when the app was closed (not stopped by the user).
+  final bool waiting;
 
   Map<String, Object?> toJson() => {
     'id': id,
     'title': title,
     'page': page,
     'label': label,
+    if (waiting) 'waiting': true,
   };
 
   static StoppedWork fromJson(Map<String, Object?> j) => StoppedWork(
@@ -411,5 +417,6 @@ class StoppedWork {
     title: '${j['title'] ?? ''}',
     page: '${j['page'] ?? ''}',
     label: '${j['label'] ?? ''}',
+    waiting: j['waiting'] == true,
   );
 }

@@ -130,6 +130,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       if (mounted && dir != null) setState(() => _thumbs = dir.path);
     });
     SubtitleStore.changes.addListener(_changedSoon);
+    ActiveWork.stopped.addListener(_restate);
     RetainedAudioStore.changes.addListener(_changedSoon);
     Bookmarks.pictureChanges.addListener(_changedSoon);
     ActiveWork.all.addListener(_changedSoon);
@@ -138,6 +139,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   @override
   void dispose() {
     SubtitleStore.changes.removeListener(_changedSoon);
+    ActiveWork.stopped.removeListener(_restate);
     RetainedAudioStore.changes.removeListener(_changedSoon);
     Bookmarks.pictureChanges.removeListener(_changedSoon);
     ActiveWork.all.removeListener(_changedSoon);
@@ -216,7 +218,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       '${d.hour.toString().padLeft(2, '0')}:'
       '${d.minute.toString().padLeft(2, '0')}';
 
-  String _label(SubsInfo s) => s.imported
+  void _restate() {
+    if (mounted) setState(() {});
+  }
+
+  String _label(SubsInfo s) {
+    // Left unfinished (the app was closed, or stopped): say so first.
+    final waiting = ActiveWork.stopped.value
+        .where((w) => w.id == s.id)
+        .firstOrNull;
+    final base = _baseLabel(s);
+    if (waiting == null) return base;
+    return '${waiting.waiting ? 'Đang chờ làm tiếp' : 'Đã dừng'} · '
+        '${waiting.label}';
+  }
+
+  String _baseLabel(SubsInfo s) => s.imported
       ? 'Từ file · ${kSubtitleLanguages[s.language] ?? s.language} → Việt'
       : subtitleProgressLabel(
           covered: s.covered,
@@ -1950,13 +1967,48 @@ class _StoppedCards extends StatelessWidget {
     valueListenable: ActiveWork.stopped,
     builder: (context, works, _) => Column(
       children: [
+        if (works.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${works.length} phim chờ làm tiếp',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Làm tiếp tất cả'),
+                  onPressed: () {
+                    final pages = [
+                      for (final w in works)
+                        if (w.page.startsWith('http')) w.page,
+                    ];
+                    for (final w in List.of(works)) {
+                      ActiveWork.forgetStopped(w.id);
+                    }
+                    requestResumeAll(pages);
+                    toast(
+                      context,
+                      'Mở ${pages.length} trang, mỗi phim làm tiếp khi chạy '
+                      'trong tab của nó',
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
         for (final w in works)
           Card(
             margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: ListTile(
-              leading: const Icon(Icons.pause_circle_outline),
+              leading: Icon(
+                w.waiting ? Icons.hourglass_top : Icons.pause_circle_outline,
+              ),
               title: Text(
-                'Đã dừng: ${w.title}',
+                '${w.waiting ? 'Đang chờ' : 'Đã dừng'}: ${w.title}',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),

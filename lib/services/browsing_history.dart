@@ -98,18 +98,41 @@ class BrowsingHistory {
     await load();
     final list = List.of(entries.value);
     final now = DateTime.now();
-    if (list.isNotEmpty && list.first.url == url) {
-      // Reloads and title changes are the same visit.
-      list[0] = list.first.copyWith(
-        title: title.isEmpty ? null : title,
+    // One line per page per day: going back to it (or reloading it) moves
+    // its line to the top instead of adding another.
+    final key = visitKey(url);
+    final i = list.indexWhere(
+      (e) => sameDay(e.time, now) && visitKey(e.url) == key,
+    );
+    var keepTitle = '';
+    if (i >= 0) keepTitle = list.removeAt(i).title;
+    list.insert(
+      0,
+      HistoryEntry(
+        url: url,
+        title: title.isNotEmpty ? title : keepTitle,
         time: now,
-      );
-    } else {
-      list.insert(0, HistoryEntry(url: url, title: title, time: now));
-      if (list.length > limit) list.removeRange(limit, list.length);
-    }
+      ),
+    );
+    if (list.length > limit) list.removeRange(limit, list.length);
     entries.value = List.unmodifiable(list);
     _saveSoon();
+  }
+
+  static bool sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// What makes two addresses the same page for the history: the part
+  /// after # never does, and a Google search is its words (Google adds
+  /// different tracking numbers each time).
+  static String visitKey(String url) {
+    final u = Uri.tryParse(url);
+    if (u == null) return url;
+    if (u.host.contains('google.') && u.path == '/search') {
+      final q = u.queryParameters['q'] ?? '';
+      return 'google-search:${q.trim().toLowerCase()}';
+    }
+    return u.removeFragment().toString();
   }
 
   /// The page at [url] got its title.
@@ -117,7 +140,8 @@ class BrowsingHistory {
     if (title.isEmpty || !_worthKeeping(url)) return;
     await load();
     final list = List.of(entries.value);
-    final i = list.indexWhere((e) => e.url == url);
+    final key = visitKey(url);
+    final i = list.indexWhere((e) => visitKey(e.url) == key);
     if (i < 0 || i > 20 || list[i].title == title) return;
     list[i] = list[i].copyWith(title: title);
     entries.value = List.unmodifiable(list);

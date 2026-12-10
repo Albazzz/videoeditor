@@ -402,7 +402,7 @@ class SubtitleStore {
     final all = await summaries();
     final seen = <String>{};
     for (final s in all) {
-      if (!s.page.startsWith('http') || s.lines == 0) continue;
+      if (!s.page.startsWith('http')) continue;
       final key = pageKey(s.page);
       seen.add('${s.id}\n$key');
       out[key] = PageSubs.of(s, out[key]);
@@ -875,6 +875,33 @@ class SessionSaver {
     return saving;
   }
 
+  /// A film waiting in line or still fetching its audio has no lines yet.
+  /// Its entry is made at once, so closing the app does not forget it.
+  Future<void> keepPlace() {
+    _pending = _pending
+        .then((_) async {
+          if (await SubtitleStore.load(id) != null) return;
+          final length = duration?.call() ?? 0;
+          await SubtitleStore.save(
+            ifEpoch: _epoch,
+            SavedSubs(
+              id: id,
+              title: title,
+              page: page,
+              source: source,
+              language: session.language,
+              updated: DateTime.now(),
+              cues: const [],
+              covered: session.covered,
+              duration: length > 0 ? length : session.duration,
+              pageTitle: pageTitle,
+            ),
+          );
+        })
+        .catchError((Object _) {});
+    return _pending;
+  }
+
   Future<void> _save() async {
     if (session.cues.isEmpty && session.covered.isEmpty) return;
     final previous = await SubtitleStore.load(id);
@@ -953,7 +980,9 @@ class PageSubs {
   final bool canResume;
 
   /// "CC · đủ", "CC · 45%" or "CC · 120 dòng".
-  String get label => whole
+  String get label => lines == 0
+      ? 'Phụ đề đang chờ'
+      : whole
       ? 'Có phụ đề · đủ phim'
       : progress != null
       ? 'Có phụ đề · ${(progress! * 100).round()}%'
