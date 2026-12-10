@@ -1,0 +1,431 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'screens/log_screen.dart';
+import 'screens/translation_settings_screen.dart';
+import 'services/app_log.dart';
+import 'services/app_settings.dart';
+import 'services/crash_trail.dart';
+import 'services/model_store.dart';
+import 'services/pc_queue.dart';
+import 'services/pc_sync.dart';
+import 'services/translator.dart';
+import 'widgets/common.dart';
+
+/// Video Sub for the computer: makes subtitles for films the phone sends
+/// over Wi-Fi and sends them back. Built with
+/// `flutter build windows -t lib/main_desktop.dart`.
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AppLog.init();
+  await CrashTrail.init();
+  await appSettings.load();
+  runApp(const DesktopApp());
+}
+
+class DesktopApp extends StatelessWidget {
+  const DesktopApp({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Video Sub - Máy tính',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
+    darkTheme: ThemeData(
+      colorSchemeSeed: Colors.indigo,
+      brightness: Brightness.dark,
+      useMaterial3: true,
+    ),
+    home: const PcHomeScreen(),
+  );
+}
+
+class PcHomeScreen extends StatefulWidget {
+  const PcHomeScreen({super.key});
+
+  @override
+  State<PcHomeScreen> createState() => _PcHomeScreenState();
+}
+
+class _PcHomeScreenState extends State<PcHomeScreen> {
+  final _queue = PcQueue(name: Platform.localHostname);
+  PcSyncServer? _server;
+  String _code = '';
+  List<String> _addresses = [];
+  String _serverError = '';
+  bool? _modelReady;
+  double? _modelProgress;
+
+  @override
+  void initState() {
+    super.initState();
+    _queue.addListener(_changed);
+    appSettings.addListener(_changed);
+    unawaited(_start());
+  }
+
+  @override
+  void dispose() {
+    _queue.removeListener(_changed);
+    appSettings.removeListener(_changed);
+    unawaited(_server?.close());
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _start() async {
+    final prefs = await SharedPreferences.getInstance();
+    var code = prefs.getString('pcPairCode') ?? '';
+    if (code.isEmpty) {
+      code = newPairingCode();
+      await prefs.setString('pcPairCode', code);
+    }
+    _queue.atOnce = prefs.getInt('pcAtOnce') ?? 1;
+    final ready = await ModelStore.isReady();
+    if (!mounted) return;
+    setState(() {
+      _code = code;
+      _modelReady = ready;
+    });
+    await _listen();
+    await _queue.load();
+    await _findAddresses();
+  }
+
+  Future<void> _listen() async {
+    await _server?.close();
+    try {
+      _server = await PcSyncServer.start(_code, _queue);
+      _serverError = '';
+      AppLog.i('máy tính', 'Đang chờ điện thoại ở cổng $kSyncPort');
+    } catch (e) {
+      _serverError =
+          'Không mở được cổng $kSyncPort (có app khác đang dùng?): $e';
+      AppLog.e('máy tính', _serverError);
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _findAddresses() async {
+    final out = <String>[];
+    try {
+      for (final ni in await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      )) {
+        for (final a in ni.addresses) {
+          if (!a.isLoopback && !a.isLinkLocal) out.add(a.address);
+        }
+      }
+    } catch (_) {}
+    // Home networks first.
+    out.sort((a, b) {
+      int rank(String x) => x.startsWith('192.168.')
+          ? 0
+          : x.startsWith('10.')
+          ? 1
+          : 2;
+      return rank(a).compareTo(rank(b));
+    });
+    if (mounted) setState(() => _addresses = out);
+  }
+
+  Future<void> _newCode() async {
+    final ok = await confirmMany(
+      context,
+      'Đổi mã ghép đôi?',
+      'Điện thoại sẽ phải nhập mã mới. Phim đang làm vẫn tiếp tục.',
+      action: 'Đổi mã',
+    );
+    if (!ok) return;
+    final code = newPairingCode();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pcPairCode', code);
+    setState(() => _code = code);
+    await _listen();
+  }
+
+  Future<void> _downloadModel() async {
+    setState(() => _modelProgress = 0);
+    try {
+      await ModelStore.download((v) {
+        if (mounted) setState(() => _modelProgress = v);
+      });
+      final ready = await ModelStore.isReady();
+      if (mounted) setState(() => _modelReady = ready);
+    } catch (e) {
+      if (mounted) toast(context, 'Tải mô hình lỗi: $e');
+    } finally {
+      if (mounted) setState(() => _modelProgress = null);
+    }
+  }
+
+  Widget _pairingCard(ThemeData theme) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Ghép đôi điện thoại', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 4),
+          const Text(
+            'Trên điện thoại: Cài đặt → Máy tính làm phụ đề, nhập địa chỉ và '
+            'mã dưới đây. Hai máy phải cùng mạng Wi-Fi. Lần đầu Windows hỏi '
+            'tường lửa: chọn cho phép ở mạng riêng (Private).',
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 32,
+            runSpacing: 12,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Địa chỉ', style: theme.textTheme.labelMedium),
+                  if (_addresses.isEmpty)
+                    const Text('Chưa thấy mạng nào')
+                  else
+                    for (final a in _addresses)
+                      SelectableText(a, style: theme.textTheme.headlineSmall),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Mã ghép đôi', style: theme.textTheme.labelMedium),
+                  SelectableText(
+                    _code,
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontFamily: 'Consolas',
+                      letterSpacing: 2,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (_serverError.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              _serverError,
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ],
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _newCode,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Đổi mã'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _readyCard(ThemeData theme) {
+    final translating = appSettings.useCloud
+        ? Translator.label
+        : 'Chưa chọn AI: phụ đề sẽ chỉ có câu gốc';
+    return Card(
+      child: Column(
+        children: [
+          ListTile(
+            leading: Icon(
+              _modelReady == true ? Icons.check_circle : Icons.download,
+              color: _modelReady == true ? Colors.green : null,
+            ),
+            title: const Text('Mô hình nghe (SenseVoice)'),
+            subtitle: _modelProgress != null
+                ? LinearProgressIndicator(value: _modelProgress)
+                : Text(
+                    _modelReady == null
+                        ? 'Đang kiểm tra…'
+                        : _modelReady!
+                        ? 'Đã có'
+                        : 'Chưa tải: cần tải một lần (khoảng 230 MB)',
+                  ),
+            trailing: _modelReady == false && _modelProgress == null
+                ? FilledButton(
+                    onPressed: _downloadModel,
+                    child: const Text('Tải'),
+                  )
+                : null,
+          ),
+          ListTile(
+            leading: Icon(
+              appSettings.useCloud ? Icons.check_circle : Icons.translate,
+              color: appSettings.useCloud ? Colors.green : null,
+            ),
+            title: const Text('Dịch sang tiếng Việt'),
+            subtitle: Text(translating),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const TranslationSettingsScreen(),
+              ),
+            ).then((_) => setState(() {})),
+          ),
+          ListTile(
+            leading: const Icon(Icons.hearing),
+            title: const Text('Độ nhạy nghe'),
+            subtitle: Text(appSettings.listenSensitivity.note),
+            trailing: DropdownButton<ListenSensitivity>(
+              value: appSettings.listenSensitivity,
+              onChanged: (v) {
+                if (v != null) appSettings.setListenSensitivity(v);
+              },
+              items: [
+                for (final s in ListenSensitivity.values)
+                  DropdownMenuItem(value: s, child: Text(s.label)),
+              ],
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.layers),
+            title: const Text('Số phim làm cùng lúc'),
+            subtitle: const Text('Mỗi phim đã chạy 2 lượt nghe song song'),
+            trailing: DropdownButton<int>(
+              value: _queue.atOnce,
+              onChanged: (v) async {
+                if (v == null) return;
+                setState(() => _queue.atOnce = v);
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setInt('pcAtOnce', v);
+              },
+              items: const [
+                DropdownMenuItem(value: 1, child: Text('1')),
+                DropdownMenuItem(value: 2, child: Text('2')),
+                DropdownMenuItem(value: 3, child: Text('3')),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _stateText(PcJobStatus s) => switch (s.state) {
+    PcJobState.queued => 'Đang chờ',
+    PcJobState.working =>
+      '${s.progress == null ? '' : '${(s.progress! * 100).round()}% · '}'
+          '${s.lines} câu · ${s.detail}',
+    PcJobState.done => 'Xong · ${s.lines} câu · chờ điện thoại lấy về',
+    PcJobState.failed => 'Lỗi: ${s.detail}',
+  };
+
+  Widget _queueCard(ThemeData theme) {
+    final items = _queue.items;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Text(
+                items.isEmpty
+                    ? 'Chưa có phim nào từ điện thoại'
+                    : 'Phim từ điện thoại (${items.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+            ),
+            for (final q in items)
+              Builder(
+                builder: (context) {
+                  final s = _queue.statusOf(q);
+                  return ListTile(
+                    leading: Icon(switch (s.state) {
+                      PcJobState.queued => Icons.schedule,
+                      PcJobState.working => Icons.graphic_eq,
+                      PcJobState.done => Icons.check_circle,
+                      PcJobState.failed => Icons.error_outline,
+                    }),
+                    title: Text(
+                      q.job.title.isEmpty ? q.job.page : q.job.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _stateText(s),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (s.state == PcJobState.working && s.progress != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: LinearProgressIndicator(value: s.progress),
+                          ),
+                      ],
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (s.state == PcJobState.failed)
+                          IconButton(
+                            tooltip: 'Làm lại',
+                            icon: const Icon(Icons.replay),
+                            onPressed: () => _queue.retry(q.job.id),
+                          ),
+                        IconButton(
+                          tooltip: 'Bỏ phim này',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => _queue.forget([q.job.id]),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Video Sub · Máy tính làm phụ đề'),
+        actions: [
+          IconButton(
+            tooltip: 'Nhật ký',
+            icon: const Icon(Icons.receipt_long),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const LogScreen()),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Tìm lại địa chỉ mạng',
+            icon: const Icon(Icons.wifi_find),
+            onPressed: _findAddresses,
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _pairingCard(theme),
+          const SizedBox(height: 8),
+          _readyCard(theme),
+          const SizedBox(height: 8),
+          _queueCard(theme),
+        ],
+      ),
+    );
+  }
+}
