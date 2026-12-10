@@ -411,6 +411,20 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
+                  if (items.any(
+                    (q) => _queue.statusOf(q).state == PcJobState.failed,
+                  ))
+                    TextButton.icon(
+                      onPressed: () async {
+                        for (final q in List.of(_queue.items)) {
+                          if (_queue.statusOf(q).state == PcJobState.failed) {
+                            await _queue.again(q.job.id);
+                          }
+                        }
+                      },
+                      icon: const Icon(Icons.replay),
+                      label: const Text('Làm tiếp các phim lỗi'),
+                    ),
                   TextButton.icon(
                     onPressed: _openJobsFile,
                     icon: const Icon(Icons.file_open_outlined),
