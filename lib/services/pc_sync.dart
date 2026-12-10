@@ -419,3 +419,71 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
     pageTitle: mine.pageTitle.isNotEmpty ? mine.pageTitle : theirs.pageTitle,
   );
 }
+
+// ---- the same work by file (when Wi-Fi is not handy) ----
+//
+// The phone saves the films as a JSON file (Tệp, Drive, Zalo, USB…); the
+// computer app opens it, makes them, and saves the subtitles as another
+// JSON file for the phone to open. The jobs file carries the sites'
+// cookies, as the Wi-Fi way does: it is for your own devices only.
+
+const kJobsFileFormat = 'vsub-jobs';
+const kResultsFileFormat = 'vsub-results';
+
+String encodeJobsFile(List<PcJob> jobs) =>
+    const JsonEncoder.withIndent(' ').convert({
+      'format': kJobsFileFormat,
+      'version': 1,
+      'created': DateTime.now().toIso8601String(),
+      'jobs': [for (final j in jobs) j.toJson()],
+    });
+
+String encodeResultsFile(List<SavedSubs> subs) =>
+    const JsonEncoder.withIndent(' ').convert({
+      'format': kResultsFileFormat,
+      'version': 1,
+      'created': DateTime.now().toIso8601String(),
+      'subs': [for (final s in subs) s.toJson()],
+    });
+
+Map<String, Object?> _readFile(String text, String format, String what) {
+  Object? data;
+  try {
+    data = jsonDecode(text);
+  } catch (_) {
+    throw PcSyncError('File không phải JSON của Video Sub ($what)');
+  }
+  if (data is! Map<String, Object?> || data['format'] != format) {
+    final other = data is Map ? data['format'] : null;
+    throw PcSyncError(
+      other == kJobsFileFormat
+          ? 'Đây là file việc gửi cho máy tính, không phải file phụ đề'
+          : other == kResultsFileFormat
+          ? 'Đây là file phụ đề trả về, không phải file việc'
+          : 'File không phải $what của Video Sub',
+    );
+  }
+  return data;
+}
+
+List<PcJob> decodeJobsFile(String text) => [
+  for (final j
+      in (_readFile(text, kJobsFileFormat, 'file việc')['jobs'] as List? ??
+          const []))
+    PcJob.fromJson(j as Map<String, Object?>),
+];
+
+List<SavedSubs> decodeResultsFile(String text) => [
+  for (final j
+      in (_readFile(text, kResultsFileFormat, 'file phụ đề')['subs'] as List? ??
+          const []))
+    SavedSubs.fromJson(j as Map<String, Object?>),
+];
+
+/// A file name with the date: vsub-viec-20261210-1530.json.
+String datedFileName(String kind) {
+  final n = DateTime.now();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return 'vsub-$kind-${n.year}${two(n.month)}${two(n.day)}-'
+      '${two(n.hour)}${two(n.minute)}.json';
+}

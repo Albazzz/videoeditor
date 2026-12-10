@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../services/pc_link.dart';
@@ -246,4 +251,54 @@ class PcWorkCard extends StatelessWidget {
       },
     );
   }
+}
+
+/// Saves [films] as a JSON file for the computer app (Tệp, Drive, Zalo…).
+/// Work on them stops on the phone. True when saved.
+Future<bool> exportJobsFile(BuildContext context, List<SubsInfo> films) async {
+  try {
+    final text = await PcLink.exportJobs(films);
+    final saved = await FilePicker.saveFile(
+      fileName: datedFileName('viec'),
+      bytes: Uint8List.fromList(utf8.encode(text)),
+      mimeType: 'application/json',
+      dialogTitle: 'Lưu file việc cho máy tính',
+    );
+    if (saved == null) return false;
+    if (context.mounted) {
+      toast(
+        context,
+        'Đã lưu file ${films.length} phim. Mở file này trong app máy tính '
+        '(file có cookie đăng nhập: chỉ chuyển giữa máy của bạn)',
+      );
+    }
+    return true;
+  } on PcSyncError catch (e) {
+    if (context.mounted) toast(context, e.message);
+  } catch (e) {
+    if (context.mounted) toast(context, 'Chưa lưu được file: $e');
+  }
+  return false;
+}
+
+/// Opens the subtitles file the computer app saved and adds them to the
+/// store (the phone's own lines stay).
+Future<int> importResultsFile(BuildContext context) async {
+  final picked = await FilePicker.pickFiles(type: FileType.any);
+  final path = picked.isEmpty ? null : picked.first.path;
+  if (path == null) return 0;
+  try {
+    final file = File(path);
+    if (await file.length() > 200 * 1024 * 1024) {
+      throw const PcSyncError('File quá lớn, không phải file phụ đề');
+    }
+    final n = await PcLink.instance.importResults(await file.readAsString());
+    if (context.mounted) toast(context, 'Đã nhận $n phụ đề từ máy tính');
+    return n;
+  } on PcSyncError catch (e) {
+    if (context.mounted) toast(context, e.message);
+  } catch (e) {
+    if (context.mounted) toast(context, 'Không đọc được file: $e');
+  }
+  return 0;
 }

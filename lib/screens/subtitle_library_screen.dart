@@ -305,6 +305,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _view(s);
       case 'pc':
         await sendToPc(context, [s]);
+      case 'pcfile':
+        await exportJobsFile(context, [s]);
       case 'open':
         requestOpenPage(s.page);
       case 'resume':
@@ -394,6 +396,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           return;
         }
         if (!await sendToPc(context, films)) return;
+      case 'pcfile':
+        final films = [
+          for (final s in chosen)
+            if (s.page.startsWith('http') && !s.imported) s,
+        ];
+        if (films.isEmpty) {
+          toast(context, 'Chỉ gửi được phim xem trên web');
+          return;
+        }
+        if (!await exportJobsFile(context, films)) return;
       case 'resume':
         final eligible = chosen
             .where((s) => s.canResume && ActiveWork.find(s.id) == null)
@@ -782,11 +794,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   ),
                   if (web)
                     const PopupMenuItem(value: 'open', child: Text('Mở trang')),
-                  if (web && !s.imported)
+                  if (web && !s.imported) ...[
                     const PopupMenuItem(
                       value: 'pc',
-                      child: Text('Gửi sang máy tính'),
+                      child: Text('Gửi sang máy tính (Wi-Fi)'),
                     ),
+                    const PopupMenuItem(
+                      value: 'pcfile',
+                      child: Text('Xuất file cho máy tính'),
+                    ),
+                  ],
                   if (resume)
                     const PopupMenuItem(
                       value: 'resume',
@@ -1327,11 +1344,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             tooltip: 'Thêm',
             onSelected: _manyAction,
             itemBuilder: (_) => [
-              if (chosen.isNotEmpty)
+              if (chosen.isNotEmpty) ...[
                 const PopupMenuItem(
                   value: 'pc',
-                  child: Text('Gửi sang máy tính'),
+                  child: Text('Gửi sang máy tính (Wi-Fi)'),
                 ),
+                const PopupMenuItem(
+                  value: 'pcfile',
+                  child: Text('Xuất file cho máy tính'),
+                ),
+              ],
               const PopupMenuItem(value: 'open', child: Text('Mở các trang')),
               const PopupMenuItem(
                 value: 'folder',
@@ -1383,6 +1405,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               ),
             ),
           ),
+        IconButton(
+          tooltip: 'Nhập phụ đề từ máy tính (file .json)',
+          icon: const Icon(Icons.download_for_offline_outlined),
+          onPressed: () async {
+            if (await importResultsFile(context) > 0) await _reload();
+          },
+        ),
         IconButton(
           tooltip: 'Tình trạng tải về',
           icon: const Icon(Icons.download_done),

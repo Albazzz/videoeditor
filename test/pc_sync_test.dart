@@ -120,6 +120,58 @@ void main() {
     },
   );
 
+  test('the same work travels by JSON file, and a wrong file says so', () {
+    const job = PcJob(
+      id: 'film-2',
+      page: 'https://phim.example/2',
+      source: 'https://cdn.example/2.mp4',
+      title: 'Phim 2',
+      headers: {'Referer': 'https://phim.example/2'},
+      duration: 600,
+      covered: [(0, 120)],
+    );
+    final jobsText = encodeJobsFile([job]);
+    final back = decodeJobsFile(jobsText).single;
+    expect(back.id, 'film-2');
+    expect(back.covered, [(0.0, 120.0)]);
+    expect(back.headers['Referer'], 'https://phim.example/2');
+
+    final subs = SavedSubs(
+      id: 'film-2',
+      title: 'Phim 2',
+      page: job.page,
+      source: job.source,
+      language: 'ko',
+      updated: DateTime(2026, 12, 10),
+      cues: const [Cue(start: 1, end: 2, text: 'Xin chào', source: '안녕')],
+      covered: const [(0, 600)],
+      duration: 600,
+      complete: true,
+    );
+    final resultsText = encodeResultsFile([subs]);
+    expect(decodeResultsFile(resultsText).single.cues.single.text, 'Xin chào');
+
+    expect(
+      () => decodeResultsFile(jobsText),
+      throwsA(
+        isA<PcSyncError>().having(
+          (e) => e.message,
+          'message',
+          contains('file việc'),
+        ),
+      ),
+    );
+    expect(() => decodeJobsFile('{"a":1}'), throwsA(isA<PcSyncError>()));
+    expect(
+      () => decodeJobsFile('không phải json'),
+      throwsA(isA<PcSyncError>()),
+    );
+    expect(
+      datedFileName('viec'),
+      matches(RegExp(r'^vsub-viec-\d{8}-\d{4}\.json$')),
+    );
+  });
+
   test("the computer's lines fill gaps; the phone's own lines stay", () {
     final mine = SavedSubs(
       id: 'film-1',

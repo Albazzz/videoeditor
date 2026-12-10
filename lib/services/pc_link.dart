@@ -107,35 +107,7 @@ class PcLink {
     if (!paired) {
       throw const PcSyncError('Chưa ghép đôi với máy tính (Cài đặt)');
     }
-    final web = [
-      for (final f in films)
-        if (f.page.startsWith('http') && f.source.startsWith('http')) f,
-    ];
-    if (web.isEmpty) {
-      throw const PcSyncError('Chỉ gửi được phim xem trên web');
-    }
-    // Stop here first, so the latest lines are saved and counted as done.
-    await Future.wait([
-      for (final f in web) ActiveWork.stop(ActiveWork.find(f.id)?.session),
-    ]);
-    final latest = {for (final s in await SubtitleStore.summaries()) s.id: s};
-    final jobs = <PcJob>[];
-    for (final f in web) {
-      final info = latest[f.id] ?? f;
-      jobs.add(
-        PcJob(
-          id: info.id,
-          page: info.page,
-          source: info.source,
-          title: info.title,
-          pageTitle: info.pageTitle,
-          headers: await _headersFor(info.page, info.source),
-          duration: info.duration,
-          language: info.language.isEmpty ? 'auto' : info.language,
-          covered: info.covered,
-        ),
-      );
-    }
+    final jobs = await prepare(films);
     final client = _client();
     try {
       final accepted = await client.send(jobs);
@@ -153,6 +125,68 @@ class PcLink {
     } finally {
       client.close();
     }
+  }
+
+  /// The films as jobs for the computer. Work on them stops on the phone
+  /// first, so the latest lines are saved and counted as done (the
+  /// computer does only the rest).
+  static Future<List<PcJob>> prepare(List<SubsInfo> films) async {
+    final web = [
+      for (final f in films)
+        if (f.page.startsWith('http') && f.source.startsWith('http')) f,
+    ];
+    if (web.isEmpty) {
+      throw const PcSyncError('Chỉ gửi được phim xem trên web');
+    }
+    await Future.wait([
+      for (final f in web) ActiveWork.stop(ActiveWork.find(f.id)?.session),
+    ]);
+    final latest = {for (final s in await SubtitleStore.summaries()) s.id: s};
+    return [
+      for (final f in web)
+        await () async {
+          final info = latest[f.id] ?? f;
+          return PcJob(
+            id: info.id,
+            page: info.page,
+            source: info.source,
+            title: info.title,
+            pageTitle: info.pageTitle,
+            headers: await _headersFor(info.page, info.source),
+            duration: info.duration,
+            language: info.language.isEmpty ? 'auto' : info.language,
+            covered: info.covered,
+          );
+        }(),
+    ];
+  }
+
+  /// The films as a JSON file for the computer app (no Wi-Fi needed).
+  static Future<String> exportJobs(List<SubsInfo> films) async {
+    final jobs = await prepare(films);
+    for (final j in jobs) {
+      ActiveWork.forgetStopped(j.id);
+    }
+    AppLog.i('máy tính', 'Xuất ${jobs.length} phim ra file cho máy tính');
+    return encodeJobsFile(jobs);
+  }
+
+  /// Subtitles from the computer's JSON file go into the store. Returns how
+  /// many films came home.
+  Future<int> importResults(String text) async {
+    final subs = decodeResultsFile(text);
+    for (final s in subs) {
+      await importResult(s);
+    }
+    await load();
+    if (subs.any((s) => sent.value.containsKey(s.id))) {
+      await _saveSent({
+        for (final e in sent.value.entries)
+          if (!subs.any((s) => s.id == e.key)) e.key: e.value,
+      });
+    }
+    AppLog.i('máy tính', 'Nhập ${subs.length} phụ đề từ file của máy tính');
+    return subs.length;
   }
 
   /// What the phone's browser would send for this video.

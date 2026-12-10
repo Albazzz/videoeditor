@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,6 +15,7 @@ import 'services/crash_trail.dart';
 import 'services/model_store.dart';
 import 'services/pc_queue.dart';
 import 'services/pc_sync.dart';
+import 'services/subtitle_store.dart';
 import 'services/translator.dart';
 import 'widgets/common.dart';
 
@@ -312,6 +316,56 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
     );
   }
 
+  /// Films sent as a file from the phone (when Wi-Fi is not handy).
+  Future<void> _openJobsFile() async {
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    final path = picked.isEmpty ? null : picked.first.path;
+    if (path == null) return;
+    try {
+      final jobs = decodeJobsFile(await File(path).readAsString());
+      final n = await _queue.addJobs(jobs);
+      if (mounted) toast(context, 'Đã nhận $n phim từ file');
+    } on PcSyncError catch (e) {
+      if (mounted) toast(context, e.message);
+    } catch (e) {
+      if (mounted) toast(context, 'Không đọc được file: $e');
+    }
+  }
+
+  /// Subtitles of the films that are done, as a file for the phone.
+  Future<void> _saveResultsFile() async {
+    final ready = [
+      for (final q in _queue.items)
+        if (_queue.statusOf(q).hasResult && q.session == null) q,
+    ];
+    final subs = <SavedSubs>[];
+    for (final q in ready) {
+      if (await SubtitleStore.load(q.job.id) case final s?) subs.add(s);
+    }
+    if (subs.isEmpty) {
+      if (mounted) toast(context, 'Chưa có phim nào xong để lưu');
+      return;
+    }
+    final saved = await FilePicker.saveFile(
+      fileName: datedFileName('phude'),
+      bytes: Uint8List.fromList(utf8.encode(encodeResultsFile(subs))),
+      mimeType: 'application/json',
+      dialogTitle: 'Lưu file phụ đề cho điện thoại',
+    );
+    if (saved == null || !mounted) return;
+    final drop = await confirmMany(
+      context,
+      'Đã lưu ${subs.length} phim',
+      'Mở file này trên điện thoại: Kho phụ đề → nút nhập phụ đề từ máy '
+          'tính. Bỏ các phim đã lưu khỏi danh sách máy tính?',
+      action: 'Bỏ khỏi danh sách',
+    );
+    if (drop) await _queue.forget([for (final s in subs) s.id]);
+  }
+
   String _stateText(PcJobStatus s) => switch (s.state) {
     PcJobState.queued => 'Đang chờ',
     PcJobState.working =>
@@ -330,12 +384,28 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Text(
-                items.isEmpty
-                    ? 'Chưa có phim nào từ điện thoại'
-                    : 'Phim từ điện thoại (${items.length})',
-                style: theme.textTheme.titleMedium,
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      items.isEmpty
+                          ? 'Chưa có phim nào từ điện thoại'
+                          : 'Phim từ điện thoại (${items.length})',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _openJobsFile,
+                    icon: const Icon(Icons.file_open_outlined),
+                    label: const Text('Mở file việc'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _saveResultsFile,
+                    icon: const Icon(Icons.save_alt),
+                    label: const Text('Lưu file phụ đề'),
+                  ),
+                ],
               ),
             ),
             for (final q in items)
