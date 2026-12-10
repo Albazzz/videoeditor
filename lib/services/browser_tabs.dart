@@ -37,6 +37,17 @@ class BrowserTabs extends ChangeNotifier {
     return tab;
   }
 
+  /// Replaces the tabs with those open when the app was last closed.
+  void restore(List<(String, String)> saved, int selected) {
+    if (saved.isEmpty) return;
+    _tabs.clear();
+    for (final (url, title) in saved) {
+      _tabs.add(BrowserTab(_nextId++, url)..title = title);
+    }
+    _selectedId = _tabs[selected.clamp(0, _tabs.length - 1)].id;
+    notifyListeners();
+  }
+
   void select(int id) {
     if (id == _selectedId || !_tabs.any((t) => t.id == id)) return;
     _selectedId = id;

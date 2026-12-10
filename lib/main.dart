@@ -14,6 +14,7 @@ import 'services/app_log.dart';
 import 'services/app_settings.dart';
 import 'services/open_page.dart';
 import 'services/page_translation.dart';
+import 'services/carry_on.dart';
 import 'services/pc_link.dart';
 import 'services/crash_trail.dart';
 import 'services/subtitle_session.dart';
@@ -63,8 +64,17 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    appSettings.load();
-    SubtitleSession.cleanLeftovers();
+    // Old temporary audio goes first; then films left unfinished when the
+    // app was last closed carry on (settings are needed to translate).
+    final cleaning = SubtitleSession.cleanLeftovers();
+    appSettings
+        .load()
+        .then((_) => cleaning)
+        .then((_) => Future<void>.delayed(const Duration(seconds: 2)))
+        .then((_) => carryOnUnfinished())
+        .catchError((Object e) {
+          AppLog.e('phụ đề', 'Chưa làm tiếp được phim dở: $e');
+        });
     // Films sent to the computer come home by themselves.
     PcLink.instance.load().then((_) {
       PcLink.instance.watch();

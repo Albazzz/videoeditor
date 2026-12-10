@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'subtitle_session.dart';
 import 'subtitle_store.dart';
@@ -182,6 +184,7 @@ class ActiveWork {
     _running[session] = work;
     BackgroundSubtitles.instance.begin(session);
     forgetStopped(id);
+    _noteUnfinished(work);
     session.addListener(work._listener);
     work._saveTimer = Timer.periodic(
       const Duration(seconds: 5),
@@ -204,7 +207,85 @@ class ActiveWork {
       _stoppedSessions[session] == true;
 
   static void forgetStopped(String id) {
+    if (!stopped.value.any((w) => w.id == id)) return;
     stopped.value = List.unmodifiable(stopped.value.where((w) => w.id != id));
+    unawaited(_writeKept());
+  }
+
+  /// Shows [w] with "Làm tiếp" (also after the app was closed).
+  static void remember(StoppedWork w) {
+    stopped.value = List.unmodifiable([
+      w,
+      ...stopped.value.where((s) => s.id != w.id),
+    ]);
+    unawaited(_writeKept());
+  }
+
+  // ---- kept across closing the app ----
+  //
+  // iOS ends the app without warning. Work that was running then, and the
+  // "stopped" cards, are written down so nothing waits in vain: next time
+  // the films carry on (from the audio already fetched) or wait with
+  // "Làm tiếp".
+
+  static final _unfinished = <String, StoppedWork>{};
+
+  static void _noteUnfinished(ActiveWork work) {
+    final page = work.saver?.page ?? '';
+    if (work.hidden || !page.startsWith('http')) return;
+    _unfinished[work.id] = StoppedWork(
+      id: work.id,
+      title: work.title,
+      page: page,
+      label: 'Đang làm dở khi app tắt',
+    );
+    unawaited(_writeKept());
+  }
+
+  static Future<void> _kept = Future.value();
+  static Future<void> _writeKept() => _kept = _kept.then((_) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'unfinishedWork',
+        jsonEncode([for (final w in _unfinished.values) w.toJson()]),
+      );
+      await prefs.setString(
+        'stoppedWork',
+        jsonEncode([for (final w in stopped.value) w.toJson()]),
+      );
+    } catch (_) {}
+  });
+
+  /// At launch: puts back the "stopped" cards and returns the work that
+  /// was still running when the app was closed (to carry on).
+  static Future<List<StoppedWork>> restoreKept() async {
+    List<StoppedWork> read(SharedPreferences prefs, String key) {
+      try {
+        return [
+          for (final j in jsonDecode(prefs.getString(key) ?? '[]') as List)
+            if (j is Map<String, Object?>) StoppedWork.fromJson(j),
+        ];
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final kept = read(prefs, 'stoppedWork');
+    final left = read(
+      prefs,
+      'unfinishedWork',
+    ).where((w) => find(w.id) == null).toList();
+    stopped.value = List.unmodifiable([
+      ...stopped.value,
+      for (final w in kept)
+        if (!stopped.value.any((s) => s.id == w.id) && find(w.id) == null) w,
+    ]);
+    // Written again as each one starts.
+    _unfinished.removeWhere((id, _) => left.any((w) => w.id == id));
+    await _writeKept();
+    return left;
   }
 
   /// Screens detach without stopping. Only this explicit action disposes work.
@@ -289,11 +370,13 @@ class ActiveWork {
       ),
       ...stopped.value.where((w) => w.id != work.id),
     ]);
+    unawaited(_writeKept());
   }
 
   static void end(SubtitleSession? session) {
     final work = _running.remove(session);
     if (work != null) {
+      if (_unfinished.remove(work.id) != null) unawaited(_writeKept());
       work._saveTimer?.cancel();
       work.session.removeListener(work._listener);
       KeepAwake.hold(work, false);
@@ -315,4 +398,18 @@ class StoppedWork {
     required this.label,
   });
   final String id, title, page, label;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    'page': page,
+    'label': label,
+  };
+
+  static StoppedWork fromJson(Map<String, Object?> j) => StoppedWork(
+    id: '${j['id']}',
+    title: '${j['title'] ?? ''}',
+    page: '${j['page'] ?? ''}',
+    label: '${j['label'] ?? ''}',
+  );
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/services/active_work.dart';
 import 'package:video/services/open_page.dart';
 import 'package:video/services/subtitle_session.dart';
@@ -195,6 +196,42 @@ void main() {
     expect(takeRestart(page), isTrue);
     expect(takeRestart(page), isFalse);
   });
+
+  test(
+    'work running when the app is closed waits for next time, as do stopped cards',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      const page = 'https://phim.example/xem/9';
+      final session = SubtitleSession(
+        input: 'https://cdn.example/9.m3u8',
+        language: 'ja',
+      );
+      final saver = SessionSaver(session: session, page: page, title: 'Phim 9');
+      ActiveWork.begin('id-9', 'Phim 9', session, saver: saver);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('unfinishedWork'), contains('id-9'));
+
+      // iOS ends the app here: nothing is called. Next launch:
+      final raw = prefs.getString('unfinishedWork')!;
+      ActiveWork.end(session);
+      session.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(prefs.getString('unfinishedWork'), isNot(contains('id-9')));
+      await prefs.setString('unfinishedWork', raw);
+      await prefs.setString(
+        'stoppedWork',
+        '[{"id":"id-8","title":"Phim 8","page":"$page","label":"12 dòng"}]',
+      );
+      final left = await ActiveWork.restoreKept();
+      expect(left.single.id, 'id-9');
+      expect(left.single.page, page);
+      expect(ActiveWork.stopped.value.map((w) => w.id), contains('id-8'));
+      ActiveWork.forgetStopped('id-8');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(prefs.getString('stoppedWork'), isNot(contains('id-8')));
+    },
+  );
 
   test('saved subtitles keep their key helpers in step', () {
     expect(

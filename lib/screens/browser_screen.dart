@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/session_retry.dart';
 import '../models/cue.dart';
@@ -18,6 +19,7 @@ import '../services/app_log.dart';
 import '../services/app_settings.dart';
 import '../services/bookmarks.dart';
 import '../services/browser_tabs.dart';
+import '../services/browsing_history.dart';
 import '../services/open_page.dart';
 import '../services/page_translation.dart';
 import '../services/subtitle_resume.dart';
@@ -62,11 +64,42 @@ class _BrowserScreenState extends State<BrowserScreen> {
   final _tabs = BrowserTabs(homeUrl: kHomePage);
   final _pages = <int, GlobalKey<_BrowserTabViewState>>{};
   bool _disposing = false;
+  bool _restored = false;
+  Timer? _keepTabs;
+
+  /// The tabs open last time come back (the app may have been closed by
+  /// iOS at any moment); until then nothing is written over them.
+  Future<void> _restoreTabs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = SavedTabs.decode(prefs.getString(SavedTabs.key));
+    final untouched =
+        _tabs.tabs.length == 1 && _tabs.tabs.first.url == kHomePage;
+    if (saved != null && mounted && !_disposing && untouched) {
+      _tabs.restore(saved.$1, saved.$2);
+    }
+    _restored = true;
+  }
+
+  void _saveTabsSoon() {
+    if (!_restored || _disposing) return;
+    _keepTabs?.cancel();
+    _keepTabs = Timer(const Duration(seconds: 1), () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        SavedTabs.key,
+        SavedTabs.encode([
+          for (final t in _tabs.tabs) (t.url, t.title),
+        ], _tabs.selectedIndex),
+      );
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     _tabs.addListener(_changed);
+    _tabs.addListener(_saveTabsSoon);
+    unawaited(_restoreTabs());
     openPageRequest.addListener(_openRequested);
     openPagesRequest.addListener(_openManyRequested);
   }
@@ -146,6 +179,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   @override
   void dispose() {
     _disposing = true;
+    _keepTabs?.cancel();
     openPageRequest.removeListener(_openRequested);
     openPagesRequest.removeListener(_openManyRequested);
     _tabs.dispose();
@@ -733,9 +767,17 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     final web = _web;
     final history = await web?.getCopyBackForwardList();
     if (!mounted || !widget.active || web == null) return;
-    final item = await showBrowserHistory(context, history ?? WebHistory());
-    if (item == null || !mounted || !widget.active) return;
-    await web.goTo(historyItem: item);
+    final choice = await showBrowserHistory(context, history ?? WebHistory());
+    if (choice == null || !mounted || !widget.active) return;
+    if (choice.item case final WebHistoryItem item) {
+      await web.goTo(historyItem: item);
+    } else if (choice.url case final String url) {
+      if (choice.newTab) {
+        widget.onNewTab(url: url);
+      } else {
+        _go(url);
+      }
+    }
     await _refreshHistory();
   }
 
@@ -1825,12 +1867,14 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     onLoadStop: (_, url) {
       if (_speed != 1) _send({'__vsub': 'rate', 'v': _speed});
       _onLoadStop('${url ?? ''}');
+      unawaited(BrowsingHistory.instance.add('${url ?? ''}', title: _titleNow));
       unawaited(_translateIfWanted('${url ?? ''}'));
       _refreshHistory();
       if (!widget.active) _pauseBackground();
     },
     onTitleChanged: (_, title) {
       _titleNow = title ?? '';
+      unawaited(BrowsingHistory.instance.setTitle(_pageUrl, _titleNow));
       widget.onPage(title: title ?? '');
     },
     onReceivedError: (_, request, error) {
@@ -1881,6 +1925,8 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       if (url != null && url.toString() != 'about:blank') {
         _address.text = url.toString();
         _pageUrl = url.toString();
+        // Sites that change page without loading (one-page apps).
+        unawaited(BrowsingHistory.instance.add(_pageUrl, title: _titleNow));
         _checkBookmark();
         widget.onPage(url: url.toString());
       }
