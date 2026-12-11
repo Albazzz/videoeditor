@@ -88,10 +88,13 @@ class _CloudSettingsScreenState extends State<CloudSettingsScreen> {
     final client = R2Client(next);
     try {
       await client.listObjects(prefix: kCloudPrefix);
+      // Reading is not enough: uploads need to write.
+      await client.checkWrite();
       await _settings.saveConfig(next);
       await CloudLibrary.instance.refresh(force: true);
       _ok = true;
-      _result = 'Đã kết nối bucket "${next.bucket}" và lưu key';
+      _result =
+          'Đã kết nối bucket "${next.bucket}" (đọc và ghi được) và lưu key';
     } on R2Error catch (e) {
       _ok = false;
       _result = e.message;

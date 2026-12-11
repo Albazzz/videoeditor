@@ -182,7 +182,7 @@ class R2Client {
           .fold<BytesBuilder>(BytesBuilder(copy: false), (b, c) => b..add(c))
           .timeout(timeout);
       final out = _Response(res.statusCode, res.headers, bytes.takeBytes());
-      if (out.status >= 300) throw _error(out);
+      if (out.status >= 300) throw _error(out, method);
       return out;
     } on R2Error {
       rethrow;
@@ -200,14 +200,21 @@ class R2Client {
     }
   }
 
-  R2Error _error(_Response r) {
+  R2Error _error(_Response r, String method) {
     final code = _tag(r.text, 'Code');
     final message = _tag(r.text, 'Message');
+    final write = method == 'PUT' || method == 'POST';
     final friendly = switch (r.status) {
       401 || 403 when code == 'SignatureDoesNotMatch' =>
         'Sai Secret Access Key (chữ ký không khớp)',
       401 || 403 when code == 'InvalidAccessKeyId' => 'Sai Access Key ID',
-      401 || 403 => 'R2 từ chối: key không có quyền với bucket này',
+      401 || 403 when write =>
+        'R2 không cho ghi${code.isEmpty ? '' : ' ($code)'}: token chỉ có quyền '
+            'đọc. Tạo token mới với quyền "Object Read & Write" cho bucket '
+            '"${config.bucket}" rồi nhập lại',
+      401 || 403 =>
+        'R2 từ chối${code.isEmpty ? '' : ' ($code)'}: token không dùng được '
+            'cho bucket "${config.bucket}"',
       404 when code == 'NoSuchBucket' => 'Không có bucket "${config.bucket}"',
       404 when code == 'NoSuchUpload' => 'Lượt tải lên đã hết hạn trên R2',
       404 => 'Không có trên R2',
@@ -437,6 +444,14 @@ class R2Client {
         code: _tag(r.text, 'Code'),
       );
     }
+  }
+
+  /// Checks the key may write and delete, not only read: a tiny object
+  /// is written at the bucket root and removed at once.
+  Future<void> checkWrite() async {
+    const key = '.vsub-check';
+    await putBytes(key, utf8.encode('ok'), contentType: 'text/plain');
+    await delete(key);
   }
 
   Future<void> abortUpload(String key, String uploadId) async {
