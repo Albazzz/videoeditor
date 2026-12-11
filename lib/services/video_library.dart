@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/cue.dart';
 import 'subtitle_store.dart';
 import 'active_work.dart';
+import 'watch_position.dart';
 
 const _videoExt = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.ts'};
 
@@ -94,6 +95,42 @@ class VideoLibrary {
     if (await item.subtitleDataFile.exists()) {
       await _move(item.subtitleDataFile, '$target.subs.json');
     }
+  }
+
+  /// A file downloaded elsewhere (cloud, computer) joins the visible
+  /// videos under [name]. Returns its path.
+  static Future<String> adopt(File part, String name) async {
+    var clean = p.basename(name.replaceAll('\\', '/')).trim();
+    if (clean.isEmpty) clean = 'video.mp4';
+    if (!_videoExt.contains(p.extension(clean).toLowerCase())) {
+      clean = '$clean.mp4';
+    }
+    final target = await _freePath(await _dir(false), clean);
+    await _move(part, target);
+    return target;
+  }
+
+  /// Renames a video and its subtitles; the place you stopped follows.
+  static Future<VideoItem> rename(VideoItem item, String newName) async {
+    var clean = p.basename(newName.replaceAll('\\', '/')).trim();
+    if (clean.isEmpty) return item;
+    if (p.extension(clean).isEmpty) clean = '$clean${p.extension(item.name)}';
+    if (clean == item.name) return item;
+    await ActiveWork.stop(
+      ActiveWork.find('file:${item.file.absolute.path}')?.session,
+    );
+    final target = await _freePath(item.file.parent, clean);
+    final srt = item.srtFile;
+    final data = item.subtitleDataFile;
+    final oldKey = 'file:${item.file.absolute.path}';
+    await _move(item.file, target);
+    if (await srt.exists()) {
+      await _move(srt, '${p.withoutExtension(target)}.srt');
+    }
+    if (await data.exists()) await _move(data, '$target.subs.json');
+    final moved = VideoItem(File(target), item.hidden);
+    await WatchPosition.move(oldKey, 'file:${moved.file.absolute.path}');
+    return moved;
   }
 
   static Future<void> delete(VideoItem item) async {

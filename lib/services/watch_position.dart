@@ -38,6 +38,27 @@ class WatchPosition {
     }
   }
 
+  /// The video was renamed or moved: its place goes with it.
+  static Future<void> move(String from, String to) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('$_prefix$from');
+    if (raw == null) return;
+    await prefs.setString('$_prefix$to', raw);
+    await prefs.remove('$_prefix$from');
+  }
+
+  /// Where it stopped and how long it is, or null. Unlike [load], also
+  /// for a video nearly finished, for showing progress.
+  static Future<(double, double)?> peek(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('$_prefix$key');
+    if (raw == null) return null;
+    final parts = raw.split('|');
+    final t = double.tryParse(parts.first) ?? 0;
+    final d = parts.length > 1 ? double.tryParse(parts[1]) ?? 0 : 0.0;
+    return (t, d);
+  }
+
   /// Worth offering: past the opening and not at the credits.
   static bool resumable(double t, double duration) =>
       t >= 15 && (duration <= 0 || t < duration - 30);

@@ -4,11 +4,13 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/cue.dart';
 import 'subtitle_store.dart';
+import 'transfer/pc_media.dart';
 
 /// Phone and computer talk over the home Wi-Fi: the phone sends films to
 /// make subtitles for, the computer (faster, plugged in) does the long
@@ -63,6 +65,15 @@ class SyncCipher {
             );
         return SyncCipher._(key);
       }();
+
+  List<int>? _mediaKey;
+
+  /// A separate key for video links (derived, so the AES key itself never
+  /// signs anything that travels in clear).
+  Future<List<int>> mediaKey() async => _mediaKey ??= crypto.Hmac(
+    crypto.sha256,
+    await _key.extractBytes(),
+  ).convert(utf8.encode('vsub-media-v1')).bytes;
 
   Future<Uint8List> seal(Map<String, Object?> message) async {
     final box = await _aes.encrypt(
@@ -212,10 +223,13 @@ abstract class PcSyncHandler {
 
 /// The computer's side: answers sealed requests from paired phones.
 class PcSyncServer {
-  PcSyncServer._(this._server, this._cipher, this._handler);
+  PcSyncServer._(this._server, this._cipher, this._handler, this._media);
   final HttpServer _server;
   final SyncCipher _cipher;
   final PcSyncHandler _handler;
+
+  /// Videos for the phone (shared folders, offers, files it sends).
+  final PcMediaHandler? _media;
 
   int get port => _server.port;
 
@@ -224,19 +238,24 @@ class PcSyncServer {
     PcSyncHandler handler, {
     int port = kSyncPort,
     InternetAddress? address,
+    PcMediaHandler? media,
   }) async {
     final cipher = await SyncCipher.forCode(code);
     final server = await HttpServer.bind(
       address ?? InternetAddress.anyIPv4,
       port,
     );
-    final sync = PcSyncServer._(server, cipher, handler);
+    final sync = PcSyncServer._(server, cipher, handler, media);
     server.listen(sync._handle);
     return sync;
   }
 
   Future<void> _handle(HttpRequest req) async {
     try {
+      if (req.method != 'POST' && req.uri.path.startsWith('/media/')) {
+        await _plainMedia(req);
+        return;
+      }
       if (req.method != 'POST') {
         req.response.statusCode = HttpStatus.methodNotAllowed;
         await req.response.close();
@@ -264,10 +283,81 @@ class PcSyncServer {
     }
   }
 
+  /// Video bytes go in clear (the player cannot open sealed messages),
+  /// each link signed for one file and a limited time.
+  Future<void> _plainMedia(HttpRequest req) async {
+    final res = req.response;
+    Future<void> refuse(int status) async {
+      res.statusCode = status;
+      res.contentLength = 0;
+      await res.close();
+    }
+
+    final media = _media;
+    if (media == null) return refuse(HttpStatus.notFound);
+    final q = req.uri.queryParameters;
+    final expires = int.tryParse(q['e'] ?? '') ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final segments = req.uri.pathSegments;
+    final String what;
+    if (segments.length == 3 &&
+        segments[1] == 'file' &&
+        (req.method == 'GET' || req.method == 'HEAD')) {
+      what = segments[2];
+    } else if (segments.length == 2 &&
+        segments[1] == 'upload' &&
+        req.method == 'PUT') {
+      what = 'upload:${q['n'] ?? ''}';
+    } else {
+      return refuse(HttpStatus.notFound);
+    }
+    final key = await _cipher.mediaKey();
+    if (expires < now ||
+        !sameToken(q['t'] ?? '', mediaToken(key, what, expires))) {
+      return refuse(HttpStatus.unauthorized);
+    }
+    if (what.startsWith('upload:')) {
+      final info = await media.receive(req, q['n'] ?? '');
+      res.headers.contentType = ContentType.json;
+      res.write(jsonEncode(info));
+      await res.close();
+      return;
+    }
+    final file = await media.fileFor(what);
+    if (file == null) return refuse(HttpStatus.notFound);
+    await serveFile(
+      req,
+      file,
+      onServed: (end, total) => media.served(what, end, total),
+    );
+  }
+
   Future<Map<String, Object?>> _answer(
     String path,
     Map<String, Object?> m,
   ) async {
+    if (path.startsWith('/media/')) {
+      final media = _media;
+      if (media == null) {
+        return {'error': 'App máy tính chưa bật chia sẻ video'};
+      }
+      switch (path) {
+        case '/media/list':
+          return {
+            'files': [for (final f in await media.list()) f.toJson()],
+          };
+        case '/media/offers':
+          return {
+            'offers': [for (final o in await media.offers()) o.toWire()],
+          };
+        case '/media/answer':
+          await media.answer('${m['id']}', '${m['answer']}');
+          return {'ok': true};
+        case '/media/received':
+          await media.confirmReceived('${m['id']}', m['ok'] == true);
+          return {'ok': true};
+      }
+    }
     List<String> ids() => [
       for (final id in (m['ids'] as List? ?? const [])) '$id',
     ];
@@ -371,7 +461,128 @@ class PcSyncClient {
 
   Future<void> forget(List<String> ids) => _call('/forget', {'ids': ids});
 
+  /// Videos in the computer's shared folders.
+  Future<List<PcMediaFile>> mediaList() async => [
+    for (final f
+        in ((await _call(
+                  '/media/list',
+                  {},
+                  timeout: const Duration(seconds: 40),
+                ))['files']
+                as List? ??
+            const []))
+      PcMediaFile.fromJson((f as Map).cast<String, Object?>()),
+  ];
+
+  /// Videos the computer is asking the phone to take.
+  Future<List<PcOffer>> offers() async => [
+    for (final o
+        in ((await _call('/media/offers', {}))['offers'] as List? ?? const []))
+      PcOffer.fromJson({
+        ...(o as Map).cast<String, Object?>(),
+        'state': 'ready',
+      }),
+  ];
+
+  /// 'accept', 'decline' or 'done'.
+  Future<void> answerOffer(String id, String answer) =>
+      _call('/media/answer', {'id': id, 'answer': answer});
+
+  Future<void> confirmReceived(String id, bool ok) =>
+      _call('/media/received', {'id': id, 'ok': ok});
+
+  String _base() {
+    final a = address.trim();
+    return 'http://${a.contains(':') ? a : '$a:$kSyncPort'}';
+  }
+
+  Future<String> _signed(String what, Duration valid) async {
+    final key = await (await SyncCipher.forCode(code)).mediaKey();
+    final e = DateTime.now().add(valid).millisecondsSinceEpoch ~/ 1000;
+    return 'e=$e&t=${mediaToken(key, what, e)}';
+  }
+
+  /// A link the player or a download reads with Range requests.
+  Future<Uri> fileUri(
+    String id, {
+    Duration valid = const Duration(hours: 12),
+  }) async => Uri.parse(
+    '${_base()}/media/file/${Uri.encodeComponent(id)}?${await _signed(id, valid)}',
+  );
+
+  /// Sends a file to the computer (streamed, never whole in memory) and
+  /// checks the computer got exactly the same bytes.
+  Future<void> upload(
+    File file,
+    String name, {
+    void Function(int sent, int total)? onSent,
+    bool Function()? cancelled,
+  }) async {
+    final total = await file.length();
+    final query = await _signed('upload:$name', const Duration(hours: 6));
+    final uri = Uri.parse(
+      '${_base()}/media/upload?n=${Uri.encodeQueryComponent(name)}&$query',
+    );
+    final io = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    final digest = _DigestSink();
+    final hasher = crypto.sha256.startChunkedConversion(digest);
+    try {
+      final req = await io.putUrl(uri);
+      req.contentLength = total;
+      var sent = 0;
+      await req.addStream(
+        file.openRead().map((chunk) {
+          if (cancelled?.call() == true) {
+            req.abort();
+            throw const PcSyncError('Đã huỷ');
+          }
+          hasher.add(chunk);
+          sent += chunk.length;
+          onSent?.call(sent, total);
+          return chunk;
+        }),
+      );
+      final res = await req.close().timeout(const Duration(minutes: 2));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == HttpStatus.unauthorized) {
+        throw const PcSyncError('Sai mã ghép đôi: xem lại mã trên máy tính.');
+      }
+      if (res.statusCode != 200) {
+        throw PcSyncError(
+          'Máy tính không nhận được file (lỗi ${res.statusCode})',
+        );
+      }
+      hasher.close();
+      final info = jsonDecode(body) as Map<String, Object?>;
+      final ok =
+          info['sha256'] == digest.value?.toString() && info['size'] == total;
+      await confirmReceived('${info['id']}', ok);
+      if (!ok) {
+        throw const PcSyncError(
+          'File đến máy tính bị lỗi (mã kiểm tra không khớp). Thử lại.',
+        );
+      }
+    } on SocketException {
+      throw const PcSyncError(
+        'Không kết nối được máy tính. Kiểm tra địa chỉ và cùng mạng Wi-Fi.',
+      );
+    } on HttpException {
+      if (cancelled?.call() == true) throw const PcSyncError('Đã huỷ');
+      throw const PcSyncError('Mất kết nối với máy tính giữa chừng');
+    } finally {
+      io.close(force: true);
+    }
+  }
+
   void close() => _client.close();
+}
+
+class _DigestSink implements Sink<crypto.Digest> {
+  crypto.Digest? value;
+  @override
+  void add(crypto.Digest data) => value = data;
+  @override
+  void close() {}
 }
 
 /// The computer's subtitles merged into what the phone has: the phone's

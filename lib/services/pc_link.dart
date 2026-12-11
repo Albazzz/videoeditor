@@ -74,6 +74,25 @@ class PcLink {
 
   PcSyncClient _client() => PcSyncClient(address, _code);
 
+  /// A client for the media requests; the caller closes it.
+  PcSyncClient client() {
+    if (!paired) {
+      throw const PcSyncError('Chưa ghép đôi với máy tính (Cài đặt)');
+    }
+    return _client();
+  }
+
+  /// A signed link to one of the computer's videos.
+  Future<Uri> fileUri(String id) async {
+    await load();
+    final c = client();
+    try {
+      return await c.fileUri(id);
+    } finally {
+      c.close();
+    }
+  }
+
   /// Checks the computer answers with this code, then keeps both.
   Future<String> pair(String newAddress, String code) async {
     final client = PcSyncClient(newAddress, normalizeCode(code));
