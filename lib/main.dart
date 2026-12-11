@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'screens/browser_screen.dart';
+import 'screens/media_player.dart';
 import 'screens/saved_pages_screen.dart';
 import 'screens/lock_screen.dart';
 import 'screens/settings_screen.dart';
@@ -18,6 +19,7 @@ import 'services/carry_on.dart';
 import 'services/pc_link.dart';
 import 'services/crash_trail.dart';
 import 'services/subtitle_session.dart';
+import 'services/transfer/pc_wifi.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -42,6 +44,7 @@ Future<void> main() async {
     },
     onOpen: () => openSubtitleLibrary.value++,
   );
+  setupTransfers();
   runApp(VideoSubApp(crash: crash));
 }
 
@@ -183,6 +186,9 @@ class _HomeScreenState extends State<HomeScreen> {
     openPagesRequest.addListener(_toBrowser);
     openSubtitleLibrary.addListener(_toSubtitles);
     if (openSubtitleLibrary.value > 0) _tab = 1;
+    mediaPageOpener = (page, {resume = false}) {
+      if (mounted) openMediaPage(context, page, resume: resume);
+    };
     final crash = widget.crash;
     if (crash != null || AppLog.previousNativeCrash != null) {
       WidgetsBinding.instance.addPostFrameCallback(

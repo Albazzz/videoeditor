@@ -16,11 +16,14 @@ import 'services/model_store.dart';
 import 'services/pc_queue.dart';
 import 'services/pc_sync.dart';
 import 'services/subtitle_store.dart';
+import 'services/transfer/pc_media.dart';
 import 'services/translator.dart';
 import 'widgets/common.dart';
+import 'widgets/desktop_media.dart';
 
 /// Video Sub for the computer: makes subtitles for films the phone sends
-/// over Wi-Fi and sends them back. Built with
+/// over Wi-Fi and sends them back; shares video folders with the phone,
+/// sends videos to it and uploads videos to Cloudflare R2. Built with
 /// `flutter build windows -t lib/main_desktop.dart`.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -56,6 +59,7 @@ class PcHomeScreen extends StatefulWidget {
 
 class _PcHomeScreenState extends State<PcHomeScreen> {
   final _queue = PcQueue(name: Platform.localHostname);
+  final _share = PcMediaShare();
   PcSyncServer? _server;
   String _code = '';
   List<String> _addresses = [];
@@ -91,6 +95,8 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
       await prefs.setString('pcPairCode', code);
     }
     _queue.atOnce = prefs.getInt('pcAtOnce') ?? 1;
+    await _share.load();
+    setupDesktopTransfers(_share);
     final ready = await ModelStore.isReady();
     if (!mounted) return;
     setState(() {
@@ -105,7 +111,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   Future<void> _listen() async {
     await _server?.close();
     try {
-      _server = await PcSyncServer.start(_code, _queue);
+      _server = await PcSyncServer.start(_code, _queue, media: _share);
       _serverError = '';
       AppLog.i('máy tính', 'Đang chờ điện thoại ở cổng $kSyncPort');
     } catch (e) {
@@ -548,6 +554,12 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
           _readyCard(theme),
           const SizedBox(height: 8),
           _queueCard(theme),
+          const SizedBox(height: 8),
+          SharedFoldersCard(share: _share),
+          const SizedBox(height: 8),
+          SendToPhoneCard(share: _share),
+          const SizedBox(height: 8),
+          const CloudCard(),
         ],
       ),
     );

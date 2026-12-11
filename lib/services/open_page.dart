@@ -5,7 +5,18 @@ import 'package:flutter/foundation.dart';
 /// and the browser loads it.
 final openPageRequest = ValueNotifier<String?>(null);
 
+/// Cloud and computer videos are not web pages: they open in the player.
+bool isMediaPage(String url) =>
+    url.startsWith('vsub-cloud:') || url.startsWith('vsub-pc:');
+
+/// Set by the home screen: plays a cloud or computer video.
+void Function(String page, {bool resume})? mediaPageOpener;
+
 void requestOpenPage(String url) {
+  if (isMediaPage(url)) {
+    mediaPageOpener?.call(url, resume: takeResume(url));
+    return;
+  }
   // Re-set even when unchanged, so the same page can be opened again.
   openPageRequest.value = null;
   openPageRequest.value = url;
@@ -43,9 +54,13 @@ bool takeRestart(String page) => _restart.remove(_resumeKey(page));
 final openPagesRequest = ValueNotifier<List<String>?>(null);
 
 void requestOpenPages(List<String> urls) {
-  if (urls.isEmpty) return;
+  final media = urls.where(isMediaPage).toList();
+  final web = urls.where((u) => !isMediaPage(u)).toList();
+  // One player at a time: the first video plays.
+  if (media.isNotEmpty) requestOpenPage(media.first);
+  if (web.isEmpty) return;
   openPagesRequest.value = null;
-  openPagesRequest.value = List.unmodifiable(urls);
+  openPagesRequest.value = List.unmodifiable(web);
 }
 
 /// "Làm tiếp" for several films: each page opens in its own tab and

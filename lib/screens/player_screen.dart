@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -39,6 +40,8 @@ class PlayerScreen extends StatefulWidget {
     this.startAt = 0,
     this.autoSubtitles = false,
     this.page,
+    this.problem,
+    this.onRetry,
   }) : assert(item != null || url != null);
 
   final String title;
@@ -50,6 +53,13 @@ class PlayerScreen extends StatefulWidget {
 
   /// Web page the stream came from; its subtitles are kept in the store.
   final String? page;
+
+  /// Why the source stopped answering (cloud, computer), shown with the
+  /// error.
+  final ValueListenable<String>? problem;
+
+  /// Opens the video again from [at] seconds after an error.
+  final void Function(double at)? onRetry;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -73,6 +83,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Cue? _cue;
   double? _dragging;
   DateTime _lastPositionSave = DateTime(0);
+
+  /// Where it was before an error (the player may reset to 0).
+  double _lastGood = 0;
   String _notifiedLanguage = '';
 
   /// Where the watch position of this video is kept.
@@ -214,7 +227,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _onTick() {
     if (!mounted) return;
+    if (_player.value.hasError && _error == null) {
+      // The source went away while playing (Wi-Fi, computer closed).
+      final why = _player.value.errorDescription ?? '';
+      setState(() => _error = 'Video dừng vì lỗi khi đọc dữ liệu.\n$why');
+      return;
+    }
     final t = _position;
+    if (t > 0) _lastGood = t;
     _savePosition();
     _session?.foreground = true;
     _session?.updatePosition(t, duration: _duration);
@@ -596,10 +616,42 @@ class _PlayerScreenState extends State<PlayerScreen> {
               Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
-                  child: Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white70),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.problem case final problem?)
+                        ValueListenableBuilder(
+                          valueListenable: problem,
+                          builder: (context, why, _) => why.isEmpty
+                              ? const SizedBox.shrink()
+                              : Padding(
+                                  padding: const EdgeInsets.only(bottom: 12),
+                                  child: Text(
+                                    why,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white70),
+                      ),
+                      if (widget.onRetry != null) ...[
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: () => widget.onRetry!(
+                            _lastGood > 0 ? _lastGood : widget.startAt,
+                          ),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Thử lại'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               )

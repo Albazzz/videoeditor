@@ -5,6 +5,7 @@ import '../services/model_store.dart';
 import '../services/pc_link.dart';
 import '../widgets/common.dart';
 import '../widgets/pc_link_ui.dart';
+import 'cloud_settings_screen.dart';
 import 'downloads_screen.dart';
 import 'library_screen.dart';
 import 'log_screen.dart';
@@ -164,11 +165,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.video_library_outlined),
             title: const Text('Thư viện video'),
-            subtitle: const Text('Video trong máy, kho ẩn, cắt và xuất video'),
+            subtitle: const Text(
+              'Video trên máy, trên Cloud và trên máy tính qua Wi-Fi',
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryScreen()),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_outlined),
+            title: const Text('Cloudflare R2'),
+            subtitle: const Text(
+              'Key, giới hạn dung lượng, chỉ dùng Wi-Fi, bộ nhớ đệm',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CloudSettingsScreen()),
             ),
           ),
           ListTile(

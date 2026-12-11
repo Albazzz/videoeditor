@@ -42,7 +42,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Gửi phim cần làm phụ đề sang máy tính trong cùng mạng Wi-Fi và nhận phụ đề về.</string>
+	<string>Kết nối máy tính cùng mạng Wi-Fi để gửi phim làm phụ đề, xem video trên máy tính và chuyển video giữa hai máy.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Chọn ảnh đại diện hoặc video để thêm vào app.</string>
 	<key>NSCameraUsageDescription</key>
