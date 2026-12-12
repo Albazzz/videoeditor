@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 
 import '../screens/cloud_settings_screen.dart';
 import '../services/cloud/cloud_library.dart';
+import '../services/cloud/cloud_optimizer.dart';
 import '../services/cloud/cloud_upload.dart';
+import '../services/cloud/media_optimization.dart';
 import '../services/cloud/r2_client.dart';
 import '../services/cloud/storage_quota.dart';
 import '../services/transfer/downloads.dart';
@@ -213,6 +215,104 @@ class _CloudCardState extends State<CloudCard> {
   final _cloud = CloudLibrary.instance;
   final _uploads = CloudUploads.instance;
   bool _showList = false;
+  String? _optimization;
+
+  Future<void> _chooseVideosToOptimize() async {
+    final selection = <CloudVideo>{};
+    final videos = _cloud.videos;
+    final selected = await showDialog<List<CloudVideo>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Chọn video để tối ưu'),
+          content: SizedBox(
+            width: 420,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final video in videos)
+                  CheckboxListTile(
+                    value: selection.contains(video),
+                    title: Text(video.name),
+                    subtitle: Text(formatBytes(video.size)),
+                    onChanged: (checked) => setState(() {
+                      if (checked == true) {
+                        selection.add(video);
+                      } else {
+                        selection.remove(video);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: selection.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, selection.toList()),
+              child: const Text('Tiếp tục'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) await _optimize(selected);
+  }
+
+  Future<void> _optimize(List<CloudVideo> videos) async {
+    final sparse = videos.any((v) => (v.info.keyframeGap ?? 0) > 4);
+    final mode = await chooseUploadMode(
+      context,
+      replacing: true,
+      initial: sparse ? UploadMode.balanced : UploadMode.faststart,
+    );
+    if (mode == null || !mounted) return;
+    final optimizer = CloudOptimizer(_cloud);
+    final results = <String>[];
+    try {
+      for (final video in videos) {
+        if (!mounted) return;
+        setState(() => _optimization = video.name);
+        try {
+          final result = await optimizer.optimize(
+            video,
+            mode,
+            progress: (status) {
+              if (mounted) {
+                setState(() => _optimization = '${video.name} · $status');
+              }
+            },
+          );
+          results.add('${video.name} · $result');
+        } catch (e) {
+          results.add(
+            '${video.name} · ${e is R2Error || e is QuotaExceeded || e is DownloadError ? e : 'Tối ưu thất bại'}',
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _optimization = null);
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Kết quả tối ưu'),
+        content: SingleChildScrollView(child: Text(results.join('\n'))),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -246,8 +346,10 @@ class _CloudCardState extends State<CloudCard> {
       for (final f in picked)
         if (f.path != null) f.path!,
     ];
-    if (paths.isEmpty) return;
-    await _uploads.add(paths);
+    if (paths.isEmpty || !mounted) return;
+    final mode = await chooseUploadMode(context);
+    if (mode == null) return;
+    await _uploads.add(paths, mode: mode);
   }
 
   Future<void> _refresh() async {
@@ -319,7 +421,23 @@ class _CloudCardState extends State<CloudCard> {
                     icon: const Icon(Icons.cloud_upload_outlined),
                     label: const Text('Chọn video'),
                   ),
+                  if (_cloud.videos.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: _optimization == null
+                          ? _chooseVideosToOptimize
+                          : null,
+                      icon: const Icon(Icons.tune),
+                      label: const Text('Tối ưu video'),
+                    ),
                 ]),
+                if (_optimization case final status?)
+                  ListTile(
+                    leading: const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    title: Text(status),
+                  ),
                 if (!_cloud.configured)
                   const ListTile(
                     leading: Icon(Icons.cloud_off_outlined),
@@ -387,6 +505,8 @@ class _CloudCardState extends State<CloudCard> {
                                   if (v.info.duration > 0)
                                     formatTime(v.info.duration),
                                   v.info.resolution,
+                                  if (v.info.keyframeGap case final gap?)
+                                    'Keyframe ${gap.toStringAsFixed(1)} giây',
                                   dateText(v.created),
                                 ].where((s) => s.isNotEmpty).join(' · '),
                               ),
@@ -401,6 +521,15 @@ class _CloudCardState extends State<CloudCard> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
+                                tooltip: (v.info.keyframeGap ?? 0) > 4
+                                    ? 'Tối ưu video · nên nén để tua nhanh hơn'
+                                    : 'Tối ưu video',
+                                icon: const Icon(Icons.tune),
+                                onPressed: _optimization == null
+                                    ? () => _optimize([v])
+                                    : null,
+                              ),
+                              IconButton(
                                 tooltip: 'Tải về máy tính (Tải về/Video Sub)',
                                 icon: const Icon(Icons.download),
                                 onPressed: () => _download(v),
@@ -408,7 +537,9 @@ class _CloudCardState extends State<CloudCard> {
                               IconButton(
                                 tooltip: 'Xoá khỏi Cloud',
                                 icon: const Icon(Icons.delete_outline),
-                                onPressed: () => _delete(v),
+                                onPressed: _optimization == null
+                                    ? () => _delete(v)
+                                    : null,
                               ),
                             ],
                           ),

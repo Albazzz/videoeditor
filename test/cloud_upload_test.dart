@@ -10,9 +10,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/cloud/cloud_bookmarks.dart';
 import 'package:video/services/cloud/cloud_library.dart';
+import 'package:video/services/cloud/cloud_optimizer.dart';
 import 'package:video/services/cloud/cloud_upload.dart';
 import 'package:video/services/cloud/r2_client.dart';
 import 'package:video/services/cloud/r2_config.dart';
+import 'package:video/services/cloud/storage_quota.dart';
 
 const mb = 1024 * 1024;
 const bucket = 'phim';
@@ -59,6 +61,7 @@ class FakeR2 {
   int failPart = 0, failTimes = 0;
   bool denyMultipartList = false, denyAbort = false;
   bool failObjectList = false;
+  String failOptimization = '';
   var _ids = 0;
 
   Uri get endpoint => Uri.parse('http://127.0.0.1:${_server.port}');
@@ -97,6 +100,36 @@ class FakeR2 {
       final key = segs.skip(1).join('/');
       final q = req.uri.queryParameters;
       final m = req.method;
+      final staged = key.startsWith('_vsub_optimization/');
+      if (m == 'HEAD') {
+        final o = objects[key];
+        if (o == null) return _error(res, 404, 'NoSuchKey', 'No key');
+        res.contentLength =
+            o.length + (staged && failOptimization == 'head' ? 1 : 0);
+        res.headers.set('etag', _etag(o));
+        return res.close();
+      }
+      final copy = req.headers.value('x-amz-copy-source');
+      if (m == 'PUT' && copy != null) {
+        final from = Uri.parse(copy).pathSegments.skip(1).join('/');
+        final source = objects[from];
+        final dest = objects[key];
+        if (failOptimization == 'copy' ||
+            source == null ||
+            dest == null ||
+            req.headers.value('x-amz-copy-source-if-match') != _etag(source) ||
+            req.headers.value('cf-copy-destination-if-match') != _etag(dest)) {
+          return _error(res, 412, 'PreconditionFailed', 'Object changed');
+        }
+        objects[key] = source;
+        return _xml(
+          res,
+          '<CopyObjectResult><ETag>${_esc(_etag(source))}</ETag></CopyObjectResult>',
+        );
+      }
+      if (staged && m == 'PUT' && failOptimization == 'upload') {
+        return _error(res, 503, 'SlowDown', 'Test failure');
+      }
       if (m == 'GET' && key.isEmpty && q['list-type'] == '2') {
         return _listObjects(res, q['prefix'] ?? '');
       }
@@ -188,6 +221,15 @@ class FakeR2 {
         requests.add('GetObject:$key');
         final o = objects[key];
         if (o == null) return _error(res, 404, 'NoSuchKey', 'No key');
+        final range = req.headers.value(HttpHeaders.rangeHeader);
+        if (range == 'bytes=0-32767') {
+          final end = o.length <= 32768 ? o.length : 32768;
+          res.statusCode = 206;
+          res.headers.set('content-range', 'bytes 0-${end - 1}/${o.length}');
+          res.headers.contentType = ContentType('video', 'mp4');
+          res.add(o.sublist(0, end));
+          return res.close();
+        }
         res.add(o);
         return res.close();
       }
@@ -316,6 +358,55 @@ void main() {
     await mirror.sync();
     expect(await Bookmarks.contains(page), isFalse);
   });
+
+  test(
+    'optimization preserves the original on quota, upload, HEAD and copy failures',
+    () async {
+      const key = 'videos/original.mp4';
+      final old = _bytes(4000);
+      final next = _bytes(2000, 23);
+      final file = await File(
+        p.join(tmp.path, 'optimized.mp4'),
+      ).writeAsBytes(next);
+      r2.objects[key] = old;
+      await lib.refreshQuota();
+      final original = await lib.client().head(key);
+      final optimizer = CloudOptimizer(lib);
+      Future<void> replace() => optimizer.stageAndReplace(
+        original: original,
+        file: file,
+        client: lib.client(),
+        progress: (_) {},
+      );
+      lib.quota.limit = old.length + next.length - 1;
+      await expectLater(replace(), throwsA(isA<QuotaExceeded>()));
+      expect(r2.objects.keys, [key]);
+      lib.quota.limit++;
+      for (final failure in ['upload', 'head', 'copy']) {
+        r2.failOptimization = failure;
+        await expectLater(replace(), throwsA(isA<R2Error>()));
+        expect(r2.objects.keys, [key]);
+        expect(r2.objects[key], old);
+        expect(lib.quota.projected, old.length);
+      }
+      r2.failOptimization = '';
+      await replace();
+      expect(r2.objects.keys, [key]);
+      expect(r2.objects[key], next);
+      expect(lib.quota.projected, next.length);
+    },
+  );
+
+  test(
+    'R2 prefix probe asks for a bounded range with the video Content-Type',
+    () async {
+      const key = 'videos/probe.mp4';
+      r2.objects[key] = _bytes(40000);
+      final prefix = await lib.client().readPrefix(key);
+      expect(prefix.bytes, r2.objects[key]!.sublist(0, 32768));
+      expect(prefix.contentType, 'video/mp4');
+    },
+  );
 
   CloudUploads uploads() => CloudUploads(library: lib, file: queueFile)
     ..prepareMedia = false

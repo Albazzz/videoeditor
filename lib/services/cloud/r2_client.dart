@@ -138,13 +138,14 @@ class R2Client {
     R2Cancel? cancel,
     void Function(int sent)? onSent,
     Duration timeout = const Duration(seconds: 60),
+    int? prefixLimit,
   }) async {
     final path = _path(key);
     final signed = _signer.signHeaders(
       method: method,
       path: path,
       query: query,
-      headers: {'host': _hostHeader},
+      headers: {'host': _hostHeader, ...headers},
       payloadHash: stream != null
           ? kUnsignedPayload
           : body == null || body.isEmpty
@@ -160,6 +161,11 @@ class R2Client {
           .openUrl(method, _url(path, query))
           .timeout(timeout);
       cancel?._request = req;
+      if (cancel?.cancelled == true) {
+        unawaited(req.done.then<void>((_) {}, onError: (Object _) {}));
+        req.abort();
+        throw const R2Error('Đã dừng', code: 'Cancelled');
+      }
       for (final e in {...headers, ...signed}.entries) {
         req.headers.set(e.key, e.value);
       }
@@ -177,9 +183,31 @@ class R2Client {
         req.contentLength = body?.length ?? 0;
         if (body != null && body.isNotEmpty) req.add(body);
       }
-      final res = await req.close().timeout(timeout);
+      final res = await req.close().timeout(
+        timeout,
+        onTimeout: () {
+          req.abort();
+          throw TimeoutException('R2');
+        },
+      );
+      if (prefixLimit != null && res.statusCode < 300) {
+        final range = res.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+        final match = RegExp(r'^bytes 0-(\d+)/\d+$').firstMatch(range);
+        if (res.statusCode != HttpStatus.partialContent ||
+            match == null ||
+            int.parse(match[1]!) >= prefixLimit ||
+            res.contentLength > prefixLimit) {
+          await res.listen(null).cancel();
+          throw const R2Error('R2 không trả đúng phần đầu của video');
+        }
+      }
       final bytes = await res
-          .fold<BytesBuilder>(BytesBuilder(copy: false), (b, c) => b..add(c))
+          .fold<BytesBuilder>(BytesBuilder(copy: false), (b, c) {
+            if (prefixLimit != null && b.length + c.length > prefixLimit) {
+              throw const R2Error('Phần đầu video vượt quá giới hạn');
+            }
+            return b..add(c);
+          })
           .timeout(timeout);
       final out = _Response(res.statusCode, res.headers, bytes.takeBytes());
       if (out.status >= 300) throw _error(out, method);
@@ -335,16 +363,71 @@ class R2Client {
     }
   }
 
+  Future<({Uint8List bytes, String contentType})> readPrefix(String key) async {
+    const size = 32768;
+    final r = await _send(
+      'GET',
+      key: key,
+      headers: {HttpHeaders.rangeHeader: 'bytes=0-${size - 1}'},
+      prefixLimit: size,
+      cls: R2OpClass.b,
+      timeout: const Duration(seconds: 12),
+    );
+    return (
+      bytes: r.body,
+      contentType: r.headers.value(HttpHeaders.contentTypeHeader) ?? '',
+    );
+  }
+
+  Future<R2Object> head(String key) async {
+    final r = await _send('HEAD', key: key, cls: R2OpClass.b);
+    return R2Object(
+      key: key,
+      size:
+          int.tryParse(
+            r.headers.value(HttpHeaders.contentLengthHeader) ?? '',
+          ) ??
+          -1,
+      etag: r.headers.value(HttpHeaders.etagHeader) ?? '',
+    );
+  }
+
+  Future<void> replaceFrom(
+    String key,
+    R2Object staged, {
+    required String originalEtag,
+  }) async {
+    if (staged.etag.isEmpty || originalEtag.isEmpty) {
+      throw const R2Error('R2 thiếu ETag để xác nhận video trước khi thay');
+    }
+    final response = await _send(
+      'PUT',
+      key: key,
+      headers: {
+        'x-amz-copy-source': _path(staged.key),
+        'x-amz-copy-source-if-match': staged.etag,
+        'cf-copy-destination-if-match': originalEtag,
+      },
+      cls: R2OpClass.a,
+      timeout: const Duration(minutes: 5),
+    );
+    if (_tag(response.text, 'ETag').isEmpty ||
+        response.text.contains('<Error>')) {
+      throw const R2Error('R2 chưa xác nhận thay video');
+    }
+  }
+
   Future<void> putBytes(
     String key,
     List<int> bytes, {
     String contentType = 'application/octet-stream',
+    Map<String, String> conditions = const {},
   }) async {
     await _send(
       'PUT',
       key: key,
       body: bytes,
-      headers: {'content-type': contentType},
+      headers: {'content-type': contentType, ...conditions},
       cls: R2OpClass.a,
     );
   }

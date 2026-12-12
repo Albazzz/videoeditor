@@ -102,6 +102,38 @@ class Downloads extends ChangeNotifier {
 
   static final instance = Downloads();
 
+  /// Uses the normal resumable downloader for a file that belongs to a
+  /// processing operation instead of the user's video library.
+  static Future<File> forProcessing({
+    required Directory dir,
+    required String source,
+    required LinkResolver resolve,
+    required int total,
+    required String etag,
+    required String name,
+    void Function(DownloadTask task)? progress,
+  }) async {
+    final download = Downloads(dir: dir);
+    final task = DownloadTask(
+      id: 'input',
+      source: source,
+      name: name,
+      total: total,
+      state: DownloadState.running,
+    );
+    void notify() => progress?.call(task);
+    download.register(source, resolve);
+    download.addListener(notify);
+    try {
+      await download._run(task, etag: etag);
+      if (task.state != DownloadState.done) throw DownloadError(task.error);
+      return File(task.savedPath);
+    } finally {
+      download._http.close(force: true);
+      download.dispose();
+    }
+  }
+
   final Directory? _dirOverride;
   final HttpClient _http;
   final _tasks = <DownloadTask>[];
@@ -279,7 +311,7 @@ class Downloads extends ChangeNotifier {
     throw DownloadError('Không biết tải "$source" từ đâu', retry: false);
   }
 
-  Future<void> _run(DownloadTask t) async {
+  Future<void> _run(DownloadTask t, {String? etag}) async {
     var wait = retryWait;
     for (var attempt = 0; ; attempt++) {
       if (t.state != DownloadState.running) return;
@@ -290,7 +322,7 @@ class Downloads extends ChangeNotifier {
           t.error = blocked;
           break;
         }
-        await _fetch(t);
+        await _fetch(t, etag: etag);
         if (t.state != DownloadState.running) return;
         await _finish(t);
         break;
@@ -326,7 +358,7 @@ class Downloads extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _fetch(DownloadTask t) async {
+  Future<void> _fetch(DownloadTask t, {String? etag}) async {
     final part = await _partFile(t);
     var have = await part.exists() ? await part.length() : 0;
     if (t.total > 0 && have >= t.total) {
@@ -338,6 +370,7 @@ class Downloads extends ChangeNotifier {
     try {
       final req = await _http.getUrl(uri).timeout(const Duration(seconds: 20));
       _running[t.id] = req;
+      if (etag != null) req.headers.set(HttpHeaders.ifMatchHeader, etag);
       if (have > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$have-');
       res = await req.close().timeout(const Duration(seconds: 30));
     } on TimeoutException {
@@ -347,6 +380,13 @@ class Downloads extends ChangeNotifier {
     } on HttpException {
       if (t.state != DownloadState.running) return;
       throw const DownloadError('Mất kết nối');
+    }
+    if (etag != null &&
+        (res.statusCode == 412 ||
+            (res.statusCode < 300 &&
+                res.headers.value(HttpHeaders.etagHeader) != etag))) {
+      await res.listen(null).cancel();
+      throw const DownloadError('Video gốc đã thay đổi trên R2', retry: false);
     }
     if (res.statusCode == 416 && t.total > 0 && have >= t.total) {
       await res.drain<void>();
