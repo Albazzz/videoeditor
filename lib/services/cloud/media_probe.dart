@@ -12,6 +12,26 @@ import '../audio_feed.dart' show runFfmpeg;
 
 bool get _hasFfmpegKit => Platform.isIOS || Platform.isAndroid;
 
+/// Finds the index or media-data header within a bounded prefix read.
+bool? moovInPrefix(Uint8List bytes) {
+  final view = ByteData.sublistView(bytes);
+  var offset = 0;
+  while (offset + 8 <= bytes.length) {
+    final type = String.fromCharCodes(bytes, offset + 4, offset + 8);
+    if (type == 'moov') return true;
+    if (type == 'mdat') return false;
+    var size = view.getUint32(offset);
+    if (size == 1) {
+      if (offset + 16 > bytes.length) return null;
+      size = view.getUint64(offset + 8);
+      if (size < 16) return null;
+    }
+    if (size < 8 || size > bytes.length - offset) return null;
+    offset += size;
+  }
+  return null;
+}
+
 /// Length and picture size of a video.
 class MediaInfo {
   const MediaInfo({

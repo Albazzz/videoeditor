@@ -8,6 +8,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.StatFs
 
 class MainActivity : FlutterActivity() {
     private var progressChannel: MethodChannel? = null
@@ -23,6 +24,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vsub/storage")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "available" && call.arguments is String) {
+                    result.success(runCatching { StatFs(call.arguments as String).availableBytes }.getOrNull())
+                } else {
+                    result.notImplemented()
+                }
+            }
         openedSubtitles = intent?.getBooleanExtra("open_subtitles", false) ?: false
         progressChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vsub/subtitle_progress")
         SubtitleProgressService.bridge = progressChannel

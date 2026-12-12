@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
+#include <filesystem>
 #include <optional>
+
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +29,27 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> storage(
+      flutter_controller_->engine()->messenger(), "vsub/storage",
+      &flutter::StandardMethodCodec::GetInstance());
+  storage.SetMethodCallHandler([](const auto& call, auto result) {
+    const auto* args = call.arguments();
+    const auto* path = args ? std::get_if<std::string>(args) : nullptr;
+    if (call.method_name() != "available" || !path) {
+      result->NotImplemented();
+      return;
+    }
+    try {
+      std::error_code error;
+      const auto info = std::filesystem::space(std::filesystem::u8path(*path), error);
+      if (!error) {
+        result->Success(flutter::EncodableValue(static_cast<int64_t>(info.available)));
+        return;
+      }
+    } catch (const std::exception&) {
+    }
+    result->Success();
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

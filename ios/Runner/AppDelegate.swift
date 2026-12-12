@@ -26,6 +26,17 @@ import BackgroundTasks
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VsubPrivateAudio") {
       installPrivateAudioChannel(registrar.messenger())
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VsubStorage") {
+      let channel = FlutterMethodChannel(name: "vsub/storage", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "available", let path = call.arguments as? String else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let info = try? FileManager.default.attributesOfFileSystem(forPath: path)
+        result(info?[.systemFreeSize] as? NSNumber)
+      }
+    }
   }
 }
 
