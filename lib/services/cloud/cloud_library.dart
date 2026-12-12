@@ -486,8 +486,11 @@ class CloudLibrary extends ChangeNotifier {
       videos.where((v) => v.key == key).firstOrNull;
 
   /// A fresh link for the player or a download.
-  Uri linkFor(String key, {Duration expires = const Duration(hours: 1)}) =>
-      client().presignGet(key, expires: expires);
+  Uri linkFor(
+    String key, {
+    Duration expires = const Duration(hours: 1),
+    bool head = false,
+  }) => client().presignGet(key, expires: expires, head: head);
 
   final _thumbs = <String, Future<File?>>{};
 

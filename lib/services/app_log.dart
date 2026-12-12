@@ -124,6 +124,9 @@ class AppLog {
     r'''(https?://[^\s"'<>?#]+)[?#][^\s"'<>]*''',
     caseSensitive: false,
   );
+  static final _relaySecret = RegExp(
+    r'(http://127\.0\.0\.1:\d+/)[0-9a-f]{32}(/(?:c|p)/)',
+  );
   static final _bearer = RegExp(
     r'Bearer\s+[A-Za-z0-9._~+/=-]+',
     caseSensitive: false,
@@ -145,6 +148,7 @@ class AppLog {
   /// to every line written, so callers cannot forget it.
   static String sanitize(String text) => text
       .replaceAllMapped(_urlQuery, (m) => '${m[1]}?…')
+      .replaceAllMapped(_relaySecret, (m) => '${m[1]}***${m[2]}')
       .replaceAll(_bearer, 'Bearer ***')
       .replaceAll(_apiKey, '***')
       .replaceAllMapped(_header, (m) => '${m[1]}: ***')

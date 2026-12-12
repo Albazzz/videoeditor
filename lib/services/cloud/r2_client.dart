@@ -477,10 +477,14 @@ class R2Client {
 
   /// A link the player (or a download) can read with Range requests until
   /// it expires. Signing costs nothing; each read is a Class B request.
-  Uri presignGet(String key, {Duration expires = const Duration(hours: 1)}) {
+  Uri presignGet(
+    String key, {
+    Duration expires = const Duration(hours: 1),
+    bool head = false,
+  }) {
     final path = _path(key);
     final q = _signer.presignQuery(
-      method: 'GET',
+      method: head ? 'HEAD' : 'GET',
       host: _hostHeader,
       path: path,
       expires: expires,

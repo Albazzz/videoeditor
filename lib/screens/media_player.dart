@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/app_log.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/subtitle_store.dart';
 import '../services/transfer/media_relay.dart';
@@ -19,17 +20,33 @@ Future<void> openMediaPage(
   double startAt = 0,
   bool replace = false,
 }) async {
-  final String url;
+  final relay = MediaRelay.instance;
+  final cloud = isCloudPage(page);
+  String url;
+  var viaRelay = true;
   try {
-    url = await MediaRelay.instance.urlFor(page);
+    if (cloud) await CloudLibrary.instance.load();
+    url = await relay.urlFor(page);
   } catch (e) {
-    if (context.mounted) toast(context, 'Không mở được video: $e');
-    return;
+    AppLog.e('phát video', 'Không mở được relay (${e.runtimeType})');
+    if (!cloud) {
+      if (context.mounted) toast(context, 'Không mở được relay video máy tính');
+      return;
+    }
+    try {
+      url = CloudLibrary.instance
+          .linkFor(cloudKeyOf(page), expires: const Duration(hours: 6))
+          .toString();
+      viaRelay = false;
+      AppLog.i('phát video', 'Dùng kết nối HTTPS trực tiếp tới R2');
+    } catch (_) {
+      if (context.mounted) toast(context, 'Không mở được video Cloud');
+      return;
+    }
   }
   var name = title;
   if (name == null) {
     if (isCloudPage(page)) {
-      await CloudLibrary.instance.load();
       name = CloudLibrary.instance.byKey(cloudKeyOf(page))?.name;
     } else if (page.startsWith(kPcScheme)) {
       final id = page.substring(kPcScheme.length);
@@ -39,7 +56,7 @@ Future<void> openMediaPage(
   }
   final shown = name ?? 'Video';
   if (!context.mounted) return;
-  MediaRelay.instance.problem.value = '';
+  if (viaRelay) relay.problem.value = '';
   final route = MaterialPageRoute<void>(
     builder: (ctx) => PlayerScreen(
       title: shown,
@@ -47,9 +64,15 @@ Future<void> openMediaPage(
       page: page,
       startAt: startAt,
       autoSubtitles: resume,
-      problem: MediaRelay.instance.problem,
-      onRetry: (at) =>
-          openMediaPage(ctx, page, title: shown, startAt: at, replace: true),
+      problem: viaRelay ? relay.problem : null,
+      onRetry: (at) => openMediaPage(
+        ctx,
+        page,
+        title: shown,
+        resume: resume,
+        startAt: at,
+        replace: true,
+      ),
     ),
   );
   if (replace) {

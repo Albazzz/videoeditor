@@ -181,7 +181,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _scheduleHide();
     } catch (e, st) {
       AppLog.e('trình phát', 'Không phát được: $e', st);
-      if (mounted) setState(() => _error = 'Không phát được video này.\n$e');
+      if (mounted) {
+        setState(
+          () => _error = 'Không phát được video này.\n${AppLog.sanitize('$e')}',
+        );
+      }
     }
   }
 
@@ -229,7 +233,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!mounted) return;
     if (_player.value.hasError && _error == null) {
       // The source went away while playing (Wi-Fi, computer closed).
-      final why = _player.value.errorDescription ?? '';
+      final why = AppLog.sanitize(_player.value.errorDescription ?? '');
       setState(() => _error = 'Video dừng vì lỗi khi đọc dữ liệu.\n$why');
       return;
     }

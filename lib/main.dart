@@ -19,6 +19,7 @@ import 'services/carry_on.dart';
 import 'services/pc_link.dart';
 import 'services/crash_trail.dart';
 import 'services/subtitle_session.dart';
+import 'services/transfer/media_relay.dart';
 import 'services/transfer/pc_wifi.dart';
 
 Future<void> main() async {
@@ -96,6 +97,7 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       BackgroundSubtitles.instance.refreshNative();
+      unawaited(MediaRelay.instance.checkAfterResume());
     }
     // Leaving the app locks it again.
     if (state == AppLifecycleState.paused && _hasKey == true && !_locked) {
