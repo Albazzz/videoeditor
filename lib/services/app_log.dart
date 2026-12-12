@@ -20,9 +20,9 @@ class AppLog {
 
   static String? get path => _path;
 
-  static Future<void> init() async {
+  static Future<void> init({@visibleForTesting Directory? directory}) async {
     try {
-      final dir = await getApplicationSupportDirectory();
+      final dir = directory ?? await getApplicationSupportDirectory();
       await dir.create(recursive: true);
       final file = File(p.join(dir.path, 'app_log.txt'));
       _path = file.path;

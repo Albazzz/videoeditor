@@ -81,4 +81,55 @@ void main() {
     expect(SigV4.encode('a b+c/d=é\$'), 'a%20b%2Bc%2Fd%3D%C3%A9%24');
     expect(SigV4.encode('videos/a b.mp4', keepSlash: true), 'videos/a%20b.mp4');
   });
+
+  test('R2 GET and HEAD match botocore for an escaped object key', () {
+    const host = 'example-account.r2.cloudflarestorage.com';
+    final signer = SigV4(
+      accessKey: 'example-r2-key',
+      secretKey: 'example-r2-secret',
+    );
+    final path = '/films/${SigV4.encode('videos/A +%#脆.mp4', keepSlash: true)}';
+    expect(path, '/films/videos/A%20%2B%25%23%E8%84%86.mp4');
+    const signatures = {
+      'GET': '31a39eeb33c13b4d1cc0f4eb236957f4cd283da26584495eccd26047c2342fc7',
+      'HEAD':
+          'fadd687a43bfe8afd77b0045978eab5df6ebf618a3b31ab582a07949a9aa39e5',
+    };
+    for (final entry in signatures.entries) {
+      final query = signer.presignQuery(
+        method: entry.key,
+        host: host,
+        path: path,
+        expires: const Duration(hours: 1),
+        now: DateTime.utc(2026, 12, 12, 7, 22),
+      );
+      final uri = Uri.parse('https://$host$path?$query');
+      expect(uri.path, path);
+      expect(uri.query, query);
+      expect(
+        uri.query,
+        contains(
+          'X-Amz-Credential=example-r2-key%2F20261212%2Fauto%2Fs3%2Faws4_request',
+        ),
+      );
+      expect(uri.queryParameters['X-Amz-Expires'], '3600');
+      expect(uri.queryParameters['X-Amz-Signature'], entry.value);
+    }
+  });
+
+  test('presigned expiry stays in the supported range', () {
+    String expiry(Duration duration) {
+      final query = _signer.presignQuery(
+        method: 'GET',
+        host: _host,
+        path: '/test.txt',
+        expires: duration,
+        now: _when,
+      );
+      return Uri.splitQueryString(query)['X-Amz-Expires']!;
+    }
+
+    expect(expiry(Duration.zero), '1');
+    expect(expiry(const Duration(days: 8)), '604800');
+  });
 }

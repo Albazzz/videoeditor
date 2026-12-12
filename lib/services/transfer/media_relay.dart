@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_log.dart';
 import '../cloud/cloud_library.dart';
+import '../cloud/r2_client.dart';
 import '../cloud/r2_usage.dart';
 import '../pc_link.dart';
 import 'pc_media.dart';
@@ -15,7 +18,7 @@ import 'playback_stats.dart';
 /// A relay on 127.0.0.1 the player reads cloud and computer videos
 /// through. Playback history and subtitles use the page ID, and each read is signed
 /// afresh, so a link never expires in the middle of a film. Range
-/// requests go through as they are: only what is played is fetched,
+/// requests fetch only what is played,
 /// nothing is stored.
 class MediaRelay {
   MediaRelay._({
@@ -40,6 +43,11 @@ class MediaRelay {
   /// Fixed so the address stays the same between launches.
   static const _preferredPort = 47621;
   static final _connectionMarker = Object();
+  static final _byteRange = RegExp(
+    r'^bytes=(\d*)-(\d*)$',
+    caseSensitive: false,
+  );
+  static const _r2ErrorLimit = 4096;
 
   HttpServer? _server;
   String _secret = '';
@@ -177,6 +185,119 @@ class MediaRelay {
     return PcLink.instance.fileUri(page.substring(kPcScheme.length));
   }
 
+  /// R2 accepts a single closed, open-ended, or suffix byte range.
+  static String? _singleRange(String raw) {
+    final match = _byteRange.firstMatch(raw.split(',').first.trim());
+    if (match == null) return null;
+    final first = match[1]!, last = match[2]!;
+    final start = int.tryParse(first), end = int.tryParse(last);
+    if (first.isEmpty) return end != null && end > 0 ? 'bytes=-$end' : null;
+    if (start == null) return null;
+    if (last.isEmpty) return 'bytes=$start-';
+    return end != null && end >= start ? 'bytes=$start-$end' : null;
+  }
+
+  static String _diagnostic(String value, {int limit = 240}) {
+    final clean = AppLog.sanitize(
+      value,
+    ).replaceAll(RegExp(r'[\s\x00-\x1f\x7f]+'), ' ').trim();
+    return clean.length <= limit ? clean : '${clean.substring(0, limit)}…';
+  }
+
+  static String _sentHeaders(HttpHeaders headers) {
+    const visible = {
+      HttpHeaders.rangeHeader,
+      HttpHeaders.ifRangeHeader,
+      HttpHeaders.acceptEncodingHeader,
+      HttpHeaders.userAgentHeader,
+      HttpHeaders.contentLengthHeader,
+      HttpHeaders.transferEncodingHeader,
+    };
+    final items = <String>[];
+    headers.forEach((name, values) {
+      // Dart omits a zero Content-Length when serializing GET and HEAD.
+      if (name == HttpHeaders.contentLengthHeader &&
+          headers.contentLength == 0) {
+        return;
+      }
+      items.add(
+        visible.contains(name)
+            ? '$name=${_diagnostic(values.join(', '), limit: 100)}'
+            : name,
+      );
+    });
+    return items.join(', ');
+  }
+
+  static String _safeR2Detail(String text, Uri upstream, {required int limit}) {
+    final query = upstream.queryParameters;
+    final credential = query['X-Amz-Credential'];
+    for (final secret in [
+      credential,
+      credential?.split('/').first,
+      query['X-Amz-Signature'],
+      query['X-Amz-Security-Token'],
+    ]) {
+      if (secret == null || secret.isEmpty) continue;
+      text = text
+          .replaceAll(Uri.encodeComponent(secret), '***')
+          .replaceAll(secret, '***');
+    }
+    return _diagnostic(text, limit: limit);
+  }
+
+  static Future<R2Error> _readR2Error(
+    HttpClientResponse response,
+    StreamIterator<List<int>> body,
+    Uri upstream,
+  ) async {
+    final bytes = BytesBuilder(copy: false);
+    final clock = Stopwatch()..start();
+    try {
+      while (bytes.length < _r2ErrorLimit) {
+        final remaining = const Duration(seconds: 2) - clock.elapsed;
+        if (remaining <= Duration.zero ||
+            !await body.moveNext().timeout(remaining)) {
+          break;
+        }
+        final chunk = body.current;
+        final available = _r2ErrorLimit - bytes.length;
+        bytes.add(
+          chunk.length > available ? chunk.sublist(0, available) : chunk,
+        );
+      }
+    } on TimeoutException {
+      // Keep a partial diagnostic when the error body stalls.
+    } on HttpException {
+      // HEAD and some upstream errors may have no readable body.
+    } on SocketException {
+      // Keep the original HTTP status if the connection ends early.
+    } finally {
+      await body.cancel();
+    }
+    final detail = R2Error.fromXml(
+      utf8.decode(bytes.takeBytes(), allowMalformed: true),
+      status: response.statusCode,
+    );
+    return R2Error(
+      _safeR2Detail(
+        detail.message.isEmpty
+            ? response.headers.value('x-amz-error-message') ?? ''
+            : detail.message,
+        upstream,
+        limit: 240,
+      ),
+      status: detail.status,
+      code: _safeR2Detail(
+        detail.code.isEmpty
+            ? response.headers.value('x-amz-error-code') ?? ''
+            : detail.code,
+        upstream,
+        limit: 80,
+      ),
+    );
+  }
+
   Future<void> _handle(HttpRequest req) async {
     final res = req.response;
     final seg = req.uri.pathSegments;
@@ -189,30 +310,42 @@ class MediaRelay {
     }
     final kind = seg[1];
     final id = seg.sublist(2).join('/');
+    final cloud = kind == 'c';
     final stats =
         _playbacks[int.tryParse(req.uri.queryParameters['playback'] ?? '')];
-    final range = req.headers.value(HttpHeaders.rangeHeader) ?? '-';
-    AppLog.i('phát video', 'Relay $kind ${req.method} Range $range');
+    final range = req.headers[HttpHeaders.rangeHeader]?.join(', ');
+    final ifRange = req.headers[HttpHeaders.ifRangeHeader]?.join(', ');
+    final rangeLog = range == null ? '-' : _diagnostic(range, limit: 160);
+    final ifRangeLog = ifRange == null ? '-' : _diagnostic(ifRange, limit: 100);
+    final requestLog =
+        'Relay $kind ${req.method} Range $rangeLog If-Range $ifRangeLog';
+    final upstreamRange = cloud
+        ? (req.method == 'GET' && range != null ? _singleRange(range) : null)
+        : range;
+    if (cloud &&
+        req.method == 'GET' &&
+        range != null &&
+        upstreamRange == null) {
+      const message = 'Range của trình phát không hợp lệ';
+      res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      problem.value = message;
+      stats?.relayStatus(res.statusCode, failure: message);
+      AppLog.e('phát video', '$requestLog · HTTP ${res.statusCode} · $message');
+      await res.close();
+      return;
+    }
     final clock = Stopwatch()..start();
     final page = switch (kind) {
       'c' => '$kCloudScheme$id',
       'p' => '$kPcScheme$id',
       _ => null,
     };
-    Uri upstream;
-    try {
-      if (page == null) throw ArgumentError(kind);
-      upstream = await _resolve(page, req.method);
-    } catch (_) {
-      problem.value = kind == 'c'
-          ? 'Chưa cấu hình Cloudflare R2'
-          : 'Chưa ghép đôi với máy tính';
-      res.statusCode = HttpStatus.serviceUnavailable;
-      stats?.relayStatus(res.statusCode);
-      AppLog.i('phát video', 'Relay $kind HTTP ${res.statusCode}');
+    if (page == null) {
+      res.statusCode = HttpStatus.forbidden;
       await res.close();
       return;
     }
+    Uri? upstream;
     HttpClientRequest? outgoing;
     StreamIterator<List<int>>? body;
     Socket? playerSocket;
@@ -223,6 +356,7 @@ class MediaRelay {
     int? status;
     String? contentRange;
     String? contentType;
+    String? previousR2Error;
     var newConnection = false;
     void stop() {
       stopped = true;
@@ -232,39 +366,101 @@ class MediaRelay {
 
     unawaited(res.done.then<void>((_) {}, onError: (Object _) => stop()));
     try {
-      final out = outgoing = await runZoned(
-        () => _http.openUrl(req.method, upstream),
-        zoneValues: {
-          _connectionMarker: () {
-            newConnection = true;
+      late HttpClientResponse up;
+      for (var attempt = 1; attempt <= 2; attempt++) {
+        final Uri url;
+        try {
+          url = upstream = await _resolve(page, req.method);
+        } catch (_) {
+          final message =
+              previousR2Error ??
+              (cloud
+                  ? 'Chưa cấu hình Cloudflare R2'
+                  : 'Chưa ghép đôi với máy tính');
+          problem.value = message;
+          res.statusCode = HttpStatus.serviceUnavailable;
+          stats?.relayStatus(res.statusCode, failure: message);
+          AppLog.e(
+            'phát video',
+            '$requestLog · HTTP ${res.statusCode} · $message',
+          );
+          await res.close();
+          return;
+        }
+
+        final out = outgoing = await runZoned(
+          () => _http.openUrl(req.method, url),
+          zoneValues: {
+            _connectionMarker: () {
+              newConnection = true;
+            },
           },
-        },
-      ).timeout(const Duration(seconds: 15));
-      if (stopped) {
-        unawaited(out.done.then<void>((_) {}, onError: (Object _) {}));
-        out.abort();
+        ).timeout(const Duration(seconds: 15));
+        if (stopped) {
+          unawaited(out.done.then<void>((_) {}, onError: (Object _) {}));
+          out.abort();
+          return;
+        }
+        if (cloud) {
+          out.headers.removeAll(HttpHeaders.acceptEncodingHeader);
+          out.headers.removeAll(HttpHeaders.userAgentHeader);
+          // Send the byte range on its own rather than forwarding If-Range.
+          R2Usage.instance.count(R2OpClass.b);
+        } else if (ifRange != null) {
+          out.headers.set(HttpHeaders.ifRangeHeader, ifRange);
+        }
+        if (upstreamRange != null) {
+          out.headers.set(HttpHeaders.rangeHeader, upstreamRange);
+        }
+        up = await out.close().timeout(
+          const Duration(seconds: 30),
+          onTimeout: () {
+            out.abort();
+            throw TimeoutException('upstream');
+          },
+        );
+        body = StreamIterator(up);
+        if (stopped) return;
+        status = up.statusCode;
+        final sent = _sentHeaders(out.headers);
+        final responseLog =
+            '$requestLog · lần $attempt · gửi [$sent] · HTTP $status';
+        if (!cloud || up.statusCode < 400) {
+          AppLog.i('phát video', responseLog);
+          break;
+        }
+        final detail = await _readR2Error(up, body, url);
+        body = null;
+        AppLog.e(
+          'phát video',
+          '$responseLog · Code ${detail.code.isEmpty ? '-' : detail.code}'
+              ' · Message ${detail.message.isEmpty ? '-' : detail.message}',
+        );
+        if (stopped) return;
+        final why =
+            'R2 ${detail.status}'
+            '${detail.code.isEmpty ? '' : ' ${detail.code}'}'
+            '${detail.message.isEmpty ? '' : ': ${detail.message}'}';
+        if (attempt == 1 && up.statusCode < 500) {
+          previousR2Error = why;
+          AppLog.i('phát video', '$requestLog · ký lại và thử một lần');
+          continue;
+        }
+        problem.value = why;
+        stats?.relayStatus(up.statusCode, failure: why);
+        res.statusCode = up.statusCode;
+        if (up.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+          final size = up.headers.value(HttpHeaders.contentRangeHeader);
+          if (size != null) {
+            res.headers.set(HttpHeaders.contentRangeHeader, size);
+          }
+        }
+        res.contentLength = 0;
+        await res.close();
         return;
       }
-      for (final h in [HttpHeaders.rangeHeader, HttpHeaders.ifRangeHeader]) {
-        final v = req.headers.value(h);
-        if (v != null) out.headers.set(h, v);
-      }
-      if (kind == 'c') R2Usage.instance.count(R2OpClass.b);
-      final up = await out.close().timeout(
-        const Duration(seconds: 30),
-        onTimeout: () {
-          out.abort();
-          throw TimeoutException('upstream');
-        },
-      );
-      body = StreamIterator(up);
-      if (stopped) return;
+
       res.statusCode = status = up.statusCode;
-      stats?.relayStatus(up.statusCode);
-      AppLog.i(
-        'phát video',
-        'Relay $kind ${req.method} Range $range HTTP ${up.statusCode}',
-      );
       for (final h in [
         HttpHeaders.contentTypeHeader,
         HttpHeaders.contentEncodingHeader,
@@ -279,18 +475,17 @@ class MediaRelay {
       contentRange = up.headers.value(HttpHeaders.contentRangeHeader);
       contentType = up.headers.value(HttpHeaders.contentTypeHeader);
       if (up.contentLength >= 0) res.contentLength = up.contentLength;
-      if (up.statusCode >= 400) {
-        problem.value = switch (up.statusCode) {
-          401 || 403 when kind == 'p' => 'Sai mã ghép đôi với máy tính',
-          401 || 403 => 'R2 từ chối: kiểm tra key Cloudflare',
-          404 => 'Không còn video này',
-          _ => 'Nơi phát trả lỗi ${up.statusCode}',
-        };
-      } else {
-        problem.value = '';
-      }
+      final failure = switch (up.statusCode) {
+        401 || 403 => 'Sai mã ghép đôi với máy tính',
+        404 => 'Không còn video này',
+        >= 400 => 'Nơi phát trả lỗi ${up.statusCode}',
+        _ => null,
+      };
+      problem.value = failure ?? '';
+      stats?.relayStatus(up.statusCode, failure: failure);
+      final stream = body!;
       if (req.method == 'HEAD') {
-        while (await body.moveNext()) {}
+        while (await stream.moveNext()) {}
         await res.close();
         return;
       }
@@ -305,18 +500,26 @@ class MediaRelay {
         onDone: stop,
       );
       while (!stopped &&
-          await body.moveNext().timeout(const Duration(seconds: 30))) {
+          await stream.moveNext().timeout(const Duration(seconds: 30))) {
         firstByteUs ??= clock.elapsedMicroseconds;
-        final chunk = body.current;
+        final chunk = stream.current;
         socket.add(chunk);
         await socket.flush();
         bytes += chunk.length;
       }
       if (!stopped) await socket.close();
     } on TimeoutException {
-      if (!stopped) _down(kind, playerSocket == null ? res : null, stats);
+      if (!stopped) {
+        _down(kind, playerSocket == null ? res : null, stats, previousR2Error);
+      }
     } on SocketException {
-      if (!stopped) _down(kind, playerSocket == null ? res : null, stats);
+      if (!stopped) {
+        _down(kind, playerSocket == null ? res : null, stats, previousR2Error);
+      }
+    } on HttpException {
+      if (!stopped && playerSocket == null) {
+        _down(kind, res, stats, previousR2Error);
+      }
     } catch (_) {
       // The player stopped reading (seek, pause, closed): normal.
       if (playerSocket == null) {
@@ -339,13 +542,13 @@ class MediaRelay {
           firstByteMs: first == null ? null : first ~/ 1000,
         );
       }
-      final transport = upstream.scheme == 'https' ? 'TLS' : 'TCP';
+      final transport = upstream?.scheme == 'https' ? 'TLS' : 'TCP';
       final connection = newConnection
           ? '$transport mới'
           : '$transport dùng lại';
       AppLog.i(
         'stream',
-        'Relay $kind ${req.method} Range $range · HTTP ${status ?? '-'} '
+        'Relay $kind ${req.method} Range $rangeLog · HTTP ${status ?? '-'} '
             '· Content-Range ${contentRange ?? '-'} · Content-Type ${contentType ?? '-'} '
             '· TTFB ${first == null ? '-' : '${first ~/ 1000}ms'} '
             '· $bytes B · ${speed.round()} B/s · ${status == null && !newConnection ? '-' : connection}'
@@ -354,16 +557,23 @@ class MediaRelay {
     }
   }
 
-  void _down(String kind, HttpResponse? res, PlaybackStats? stats) {
-    problem.value = kind == 'p'
+  void _down(
+    String kind,
+    HttpResponse? res,
+    PlaybackStats? stats,
+    String? previousR2Error,
+  ) {
+    final message = kind == 'p'
         ? 'Máy tính không phản hồi: app máy tính còn mở và cùng Wi-Fi không?'
         : 'Không kết nối được Cloudflare R2: kiểm tra mạng';
+    problem.value = previousR2Error == null
+        ? message
+        : '$previousR2Error · $message';
     AppLog.e('phát video', problem.value);
-    stats?.failed(problem.value);
+    stats?.relayStatus(HttpStatus.badGateway, failure: problem.value);
     if (res == null) return;
     try {
       res.statusCode = HttpStatus.badGateway;
-      stats?.relayStatus(res.statusCode);
     } catch (_) {}
     unawaited(res.close().then<void>((_) {}, onError: (Object _) {}));
   }

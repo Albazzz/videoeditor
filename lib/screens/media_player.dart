@@ -107,7 +107,7 @@ Future<void> openMediaPage(
             }
           : null,
       resumePosition: !replace && !restart,
-      problem: viaRelay ? relay.problem : null,
+      problem: viaRelay ? stats.relayProblem : null,
       onRetry: (at) => openMediaPage(
         ctx,
         page,

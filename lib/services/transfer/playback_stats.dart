@@ -10,6 +10,7 @@ class PlaybackStats extends ChangeNotifier {
   final clock = Stopwatch()..start();
   int? initializedMs, firstPlaybackMs, seekMs, status;
   String error = '';
+  final relayProblem = ValueNotifier<String>('');
   MediaInfo? info;
   int? fileBytes;
   bool? remoteFaststart;
@@ -70,9 +71,10 @@ class PlaybackStats extends ChangeNotifier {
     AppLog.e('stream', '$source $error');
   }
 
-  void relayStatus(int code) {
+  void relayStatus(int code, {String? failure}) {
     status = code;
-    if (code >= 400) error = 'HTTP $code';
+    if (code >= 400) error = failure ?? 'HTTP $code';
+    if (failure != null) relayProblem.value = failure;
     notifyListeners();
   }
 

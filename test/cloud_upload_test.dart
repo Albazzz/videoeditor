@@ -39,8 +39,8 @@ String _unesc(String s) => s
     .replaceAll('&amp;', '&');
 
 class _Upload {
-  _Upload(this.key, this.initiated);
-  final String key;
+  _Upload(this.key, this.initiated, this.contentType);
+  final String key, contentType;
   final DateTime initiated;
   final parts = <int, Uint8List>{};
 }
@@ -50,6 +50,7 @@ class _Upload {
 class FakeR2 {
   late HttpServer _server;
   final objects = <String, Uint8List>{};
+  final contentTypes = <String, String>{};
 
   /// Listed with this size but never read (to fill the bucket cheaply).
   final fakeSizes = <String, int>{};
@@ -76,9 +77,13 @@ class FakeR2 {
 
   Future<void> close() => _server.close(force: true);
 
-  String newUpload(String key, {DateTime? initiated}) {
+  String newUpload(
+    String key, {
+    DateTime? initiated,
+    String contentType = 'application/octet-stream',
+  }) {
     final id = 'up${++_ids}';
-    uploads[id] = _Upload(key, initiated ?? DateTime.now().toUtc());
+    uploads[id] = _Upload(key, initiated ?? DateTime.now().toUtc(), contentType);
     return id;
   }
 
@@ -100,6 +105,8 @@ class FakeR2 {
       final key = segs.skip(1).join('/');
       final q = req.uri.queryParameters;
       final m = req.method;
+      final type = req.headers.value(HttpHeaders.contentTypeHeader) ??
+          'application/octet-stream';
       final staged = key.startsWith('_vsub_optimization/');
       if (m == 'HEAD') {
         final o = objects[key];
@@ -122,6 +129,7 @@ class FakeR2 {
           return _error(res, 412, 'PreconditionFailed', 'Object changed');
         }
         objects[key] = source;
+        contentTypes[key] = contentTypes[from] ?? 'application/octet-stream';
         return _xml(
           res,
           '<CopyObjectResult><ETag>${_esc(_etag(source))}</ETag></CopyObjectResult>',
@@ -159,7 +167,7 @@ class FakeR2 {
       }
       if (m == 'POST' && q.containsKey('uploads')) {
         requests.add('CreateMultipartUpload');
-        final id = newUpload(key);
+        final id = newUpload(key, contentType: type);
         return _xml(
           res,
           '<InitiateMultipartUploadResult><Bucket>$bucket</Bucket>'
@@ -203,6 +211,7 @@ class FakeR2 {
           out.add(stored);
         }
         objects[u.key] = out.takeBytes();
+        contentTypes[u.key] = u.contentType;
         uploads.remove(q['uploadId']);
         return _xml(
           res,
@@ -214,6 +223,7 @@ class FakeR2 {
       if (m == 'PUT') {
         requests.add('PutObject:$key');
         objects[key] = data;
+        contentTypes[key] = type;
         res.headers.set('etag', _etag(data));
         return res.close();
       }
@@ -226,7 +236,7 @@ class FakeR2 {
           final end = o.length <= 32768 ? o.length : 32768;
           res.statusCode = 206;
           res.headers.set('content-range', 'bytes 0-${end - 1}/${o.length}');
-          res.headers.contentType = ContentType('video', 'mp4');
+          res.headers.contentType = ContentType.parse(contentTypes[key] ?? 'application/octet-stream');
           res.add(o.sublist(0, end));
           return res.close();
         }
@@ -243,6 +253,7 @@ class FakeR2 {
       if (m == 'DELETE') {
         requests.add('DeleteObject:$key');
         objects.remove(key);
+        contentTypes.remove(key);
         res.statusCode = 204;
         return res.close();
       }
@@ -394,6 +405,9 @@ void main() {
       expect(r2.objects.keys, [key]);
       expect(r2.objects[key], next);
       expect(lib.quota.projected, next.length);
+      final playback = await lib.client().readPrefix(key);
+      expect(playback.bytes, next);
+      expect(playback.contentType, 'video/mp4');
     },
   );
 
@@ -402,6 +416,7 @@ void main() {
     () async {
       const key = 'videos/probe.mp4';
       r2.objects[key] = _bytes(40000);
+      r2.contentTypes[key] = 'video/mp4';
       final prefix = await lib.client().readPrefix(key);
       expect(prefix.bytes, r2.objects[key]!.sublist(0, 32768));
       expect(prefix.contentType, 'video/mp4');
@@ -438,6 +453,7 @@ void main() {
     expect(r2.count('CompleteMultipartUpload'), 1);
     expect(r2.objects[job.key], await f.readAsBytes());
     expect(r2.uploads, isEmpty);
+    expect((await lib.client().readPrefix(job.key)).contentType, 'video/mp4');
 
     final meta = r2.objects['videos/${job.id}.json'];
     expect(meta, isNotNull);

@@ -36,6 +36,10 @@ class R2Part {
 
 class R2Error implements Exception {
   const R2Error(this.message, {this.status = 0, this.code = ''});
+
+  factory R2Error.fromXml(String xml, {required int status}) =>
+      R2Error(_tag(xml, 'Message'), status: status, code: _tag(xml, 'Code'));
+
   final String message, code;
   final int status;
   bool get missingUpload => code == 'NoSuchUpload';
@@ -229,8 +233,7 @@ class R2Client {
   }
 
   R2Error _error(_Response r, String method) {
-    final code = _tag(r.text, 'Code');
-    final message = _tag(r.text, 'Message');
+    final R2Error(:code, :message) = R2Error.fromXml(r.text, status: r.status);
     final write = method == 'PUT' || method == 'POST';
     final friendly = switch (r.status) {
       401 || 403 when code == 'SignatureDoesNotMatch' =>
