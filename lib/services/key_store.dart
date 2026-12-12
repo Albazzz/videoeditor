@@ -44,6 +44,9 @@ bool _sameText(String x, String y) {
   return diff == 0;
 }
 
+/// Changes to "ask for the key when opening the app" (the lock listens).
+final askKeyOnOpen = ValueNotifier<bool>(true);
+
 /// Stores only salted hashes of the keys, in the iOS Keychain.
 class KeyStore {
   KeyStore([FlutterSecureStorage? storage])
@@ -96,6 +99,18 @@ class KeyStore {
       await setKey(KeySlot.vault, vaultKey);
       await _storage.write(key: _sameFlag, value: 'false');
     }
+  }
+
+  static const _askFlag = 'ask_key_on_open';
+
+  /// Whether opening the app (and coming back to it) asks for the key.
+  /// The vault always asks.
+  Future<bool> asksOnOpen() async =>
+      await _storage.read(key: _askFlag) != 'false';
+
+  Future<void> setAsksOnOpen(bool ask) async {
+    await _storage.write(key: _askFlag, value: ask ? 'true' : 'false');
+    askKeyOnOpen.value = ask;
   }
 
   Future<bool> verifyApp(String key) async =>

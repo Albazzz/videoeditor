@@ -21,6 +21,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _vaultShared = true;
   bool _modelsReady = false;
+  bool _askOnOpen = true;
+  bool _checkingAppKey = false;
 
   @override
   void initState() {
@@ -41,12 +43,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _load() async {
     final shared = await keyStore.vaultUsesAppKey();
+    final askOnOpen = await keyStore.asksOnOpen();
     final ready = await ModelStore.isReady();
     if (mounted) {
       setState(() {
         _vaultShared = shared;
+        _askOnOpen = askOnOpen;
         _modelsReady = ready;
       });
+    }
+  }
+
+  Future<void> _setAskOnOpen(bool ask) async {
+    setState(() => _checkingAppKey = true);
+    try {
+      final current = await askKey(context, 'Nhập key mở app hiện tại');
+      if (current == null || !mounted) return;
+      if (!await keyStore.verifyApp(current)) {
+        if (mounted) toast(context, 'Sai key');
+        return;
+      }
+      await keyStore.setAsksOnOpen(ask);
+      if (mounted) setState(() => _askOnOpen = ask);
+    } catch (_) {
+      if (mounted) toast(context, 'Không lưu được cài đặt khoá');
+    } finally {
+      if (mounted) setState(() => _checkingAppKey = false);
     }
   }
 
@@ -297,6 +319,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const _Header('Khoá'),
+          SwitchListTile(
+            secondary: const Icon(Icons.lock_open_outlined),
+            title: const Text('Hỏi key khi mở app'),
+            subtitle: const Text(
+              'Tắt thì vào app không cần key. Kho ẩn vẫn luôn hỏi key',
+            ),
+            value: _askOnOpen,
+            onChanged: _checkingAppKey ? null : _setAskOnOpen,
+          ),
           ListTile(
             leading: const Icon(Icons.key_outlined),
             title: const Text('Đổi key mở app'),
@@ -315,12 +346,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('Đổi key kho ẩn'),
               onTap: _changeVaultKey,
             ),
-          const Padding(
-            padding: EdgeInsets.all(16),
+          Padding(
+            padding: const EdgeInsets.all(16),
             child: Text(
-              'App tự khoá mỗi khi bạn thoát ra màn hình chính. '
-              'Quên key thì không lấy lại được.',
-              style: TextStyle(fontSize: 12),
+              _askOnOpen
+                  ? 'App tự khoá mỗi khi bạn thoát ra màn hình chính. Quên key thì không lấy lại được.'
+                  : 'Kho ẩn vẫn khoá bằng key. Quên key thì không lấy lại được.',
+              style: const TextStyle(fontSize: 12),
             ),
           ),
         ],

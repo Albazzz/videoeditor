@@ -18,6 +18,7 @@ import 'services/page_translation.dart';
 import 'services/carry_on.dart';
 import 'services/pc_link.dart';
 import 'services/crash_trail.dart';
+import 'services/key_store.dart' show askKeyOnOpen;
 import 'services/subtitle_session.dart';
 import 'services/transfer/media_relay.dart';
 import 'services/transfer/pc_wifi.dart';
@@ -84,7 +85,16 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
       PcLink.instance.watch();
       unawaited(PcLink.instance.refresh());
     });
-    keyStore.hasKey(KeySlot.app).then((v) => setState(() => _hasKey = v));
+    Future.wait([keyStore.hasKey(KeySlot.app), keyStore.asksOnOpen()]).then((
+      r,
+    ) {
+      askKeyOnOpen.value = r[1];
+      setState(() {
+        _hasKey = r[0];
+        // With asking turned off a set key lets the app straight in.
+        if (r[0] && !r[1]) _locked = false;
+      });
+    });
   }
 
   @override
@@ -99,8 +109,11 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
       BackgroundSubtitles.instance.refreshNative();
       unawaited(MediaRelay.instance.checkAfterResume());
     }
-    // Leaving the app locks it again.
-    if (state == AppLifecycleState.paused && _hasKey == true && !_locked) {
+    // Leaving the app locks it again, unless asking is turned off.
+    if (state == AppLifecycleState.paused &&
+        _hasKey == true &&
+        askKeyOnOpen.value &&
+        !_locked) {
       setState(() => _locked = true);
     }
   }

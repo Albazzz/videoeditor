@@ -7,6 +7,23 @@ void main() {
 
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  test(
+    'asking for the app key defaults to on and can be changed both ways',
+    () async {
+      final store = KeyStore();
+      expect(await store.asksOnOpen(), isTrue);
+      await store.setAsksOnOpen(false);
+      expect(await KeyStore().asksOnOpen(), isFalse);
+      expect(askKeyOnOpen.value, isFalse);
+      await store.setKey(KeySlot.app, 'vault-key');
+      expect(await store.verifyVault('wrong'), isFalse);
+      expect(await store.verifyVault('vault-key'), isTrue);
+      await store.setAsksOnOpen(true);
+      expect(await KeyStore().asksOnOpen(), isTrue);
+      expect(askKeyOnOpen.value, isTrue);
+    },
+  );
+
   test('app key is stored hashed and verified', () async {
     final store = KeyStore();
     expect(await store.hasKey(KeySlot.app), isFalse);
