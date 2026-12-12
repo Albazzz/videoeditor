@@ -108,6 +108,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// Where it was before an error (the player may reset to 0).
   double _lastGood = 0;
+
+  /// Pinch zoom on the picture (subtitles and controls stay as they are).
+  final _zoom = TransformationController();
+  bool _zoomed = false;
+  Size _viewSize = Size.zero;
   String _notifiedLanguage = '';
 
   /// Where the watch position of this video is kept.
@@ -132,6 +137,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    _zoom.addListener(_onZoom);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     appSettings.addListener(_onSettings);
     ActiveWork.all.addListener(_onWorks);
@@ -686,8 +692,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  void _onZoom() {
+    final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed && mounted) setState(() => _zoomed = zoomed);
+  }
+
+  /// Zoomed: back to the whole picture. Not zoomed: fill the screen
+  /// (crops the sides or top and bottom), from the middle.
+  void _toggleZoom() {
+    if (_zoomed) {
+      _zoom.value = Matrix4.identity();
+    } else {
+      final w = _viewSize.width, h = _viewSize.height;
+      final ratio = _player.value.aspectRatio;
+      if (w <= 0 || h <= 0 || ratio <= 0) return;
+      final fitW = w / h > ratio ? h * ratio : w;
+      final fitH = w / h > ratio ? h : w / ratio;
+      var scale = math.max(w / fitW, h / fitH);
+      if (scale < 1.05) scale = 2;
+      _zoom.value = Matrix4.diagonal3Values(scale, scale, 1)
+        ..setTranslationRaw(w / 2 * (1 - scale), h / 2 * (1 - scale), 0);
+    }
+    _scheduleHide();
+  }
+
   @override
   void dispose() {
+    _zoom
+      ..removeListener(_onZoom)
+      ..dispose();
     _seekDebounce?.cancel();
     _stats.buffering(false);
     // Leaving the player: its work (if it goes on) becomes background.
@@ -854,11 +887,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 ),
               )
             else if (ready)
-              Center(
-                child: AspectRatio(
-                  aspectRatio: _player.value.aspectRatio,
-                  child: VideoPlayer(_player),
-                ),
+              LayoutBuilder(
+                builder: (context, box) {
+                  _viewSize = box.biggest;
+                  return InteractiveViewer(
+                    transformationController: _zoom,
+                    minScale: 1,
+                    maxScale: 6,
+                    child: SizedBox.expand(
+                      child: Center(
+                        child: AspectRatio(
+                          aspectRatio: _player.value.aspectRatio,
+                          child: VideoPlayer(_player),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               )
             else
               const Center(child: CircularProgressIndicator()),
@@ -943,6 +988,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
             ),
             if (session != null) SessionRetryButton(session: session),
+            if (_player.value.isInitialized)
+              IconButton(
+                tooltip: _zoomed
+                    ? 'Về khung hình đầy đủ'
+                    : 'Phóng to vừa màn hình',
+                icon: Icon(
+                  _zoomed ? Icons.zoom_in_map : Icons.zoom_out_map,
+                  color: Colors.white,
+                ),
+                onPressed: _toggleZoom,
+              ),
             IconButton(
               tooltip: 'Thống kê',
               icon: const Icon(Icons.insights, color: Colors.white),
