@@ -14,6 +14,7 @@ void Function(String page, {bool resume})? mediaPageOpener;
 
 void requestOpenPage(String url) {
   if (isMediaPage(url)) {
+    takeRestart(url);
     mediaPageOpener?.call(url, resume: takeResume(url));
     return;
   }
@@ -24,8 +25,9 @@ void requestOpenPage(String url) {
 
 final _resume = <String>{};
 
-String _resumeKey(String page) =>
-    Uri.tryParse(page)?.removeFragment().toString() ?? page;
+String _resumeKey(String page) => isMediaPage(page)
+    ? page
+    : Uri.tryParse(page)?.removeFragment().toString() ?? page;
 
 /// "Làm tiếp" from the subtitle store: open the page and carry on making
 /// subtitles once its video plays (the browser asks [takeResume]).

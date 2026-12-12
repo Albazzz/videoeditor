@@ -67,12 +67,14 @@ class Bookmark {
 /// Saved pages, newest first, kept with the other settings.
 class Bookmarks {
   static const _key = 'bookmarks';
+  static final changes = ValueNotifier<int>(0);
   static final pictureChanges = ValueNotifier<int>(0);
   static Directory? overrideThumbDir;
   static String subtitlePictureKey(String id) => 'subtitle:$id';
 
   /// The same page with or without "#…" is one bookmark.
-  static String key(String url) => url.split('#').first;
+  static String key(String url) =>
+      url.startsWith('vsub-cloud:') ? url : url.split('#').first;
 
   static Future<List<Bookmark>> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -87,6 +89,7 @@ class Bookmarks {
   static Future<void> _write(List<Bookmark> all) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_key, jsonEncode([for (final b in all) b.toJson()]));
+    changes.value++;
   }
 
   static Future<void>? _pending;
@@ -203,8 +206,13 @@ class Bookmarks {
     String title, {
     String folder = '',
     String thumb = '',
+    bool onlyIfMissing = false,
   }) => _change((prefs) async {
     final all = await load();
+    if (onlyIfMissing) {
+      final existing = all.where((b) => key(b.url) == key(url)).firstOrNull;
+      if (existing != null) return existing;
+    }
     all.removeWhere((b) => key(b.url) == key(url));
     final known = folder.isEmpty || (await folders()).contains(folder);
     final bookmark = Bookmark(
@@ -215,7 +223,9 @@ class Bookmarks {
       thumb: thumb,
     );
     await _write([bookmark, ...all]);
-    await prefs.setString('lastBookmarkFolder', bookmark.folder);
+    if (!onlyIfMissing) {
+      await prefs.setString('lastBookmarkFolder', bookmark.folder);
+    }
     return bookmark;
   });
 
@@ -264,20 +274,28 @@ class Bookmarks {
       update(url, title: title);
   static Future<void> move(String url, String folder) =>
       update(url, folder: folder);
-  static Future<void> update(String url, {String? title, String? folder}) =>
-      _change((prefs) async {
-        final all = await load();
-        final i = all.indexWhere((b) => key(b.url) == key(url));
-        if (i < 0 ||
-            (folder != null &&
-                folder.isNotEmpty &&
-                !(await folders()).contains(folder))) {
-          return;
-        }
-        all[i] = all[i].copyWith(title: title?.trim(), folder: folder);
-        await _write(all);
-        if (folder != null) await prefs.setString('lastBookmarkFolder', folder);
-      });
+  static Future<void> update(
+    String url, {
+    String? title,
+    String? folder,
+    String? thumb,
+  }) => _change((prefs) async {
+    final all = await load();
+    final i = all.indexWhere((b) => key(b.url) == key(url));
+    if (i < 0 ||
+        (folder != null &&
+            folder.isNotEmpty &&
+            !(await folders()).contains(folder))) {
+      return;
+    }
+    all[i] = all[i].copyWith(
+      title: title?.trim(),
+      folder: folder,
+      thumb: thumb,
+    );
+    await _write(all);
+    if (folder != null) await prefs.setString('lastBookmarkFolder', folder);
+  });
 
   static Future<void> remove(String url) => _change((prefs) async {
     final all = await load();

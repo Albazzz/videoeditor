@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/services/bookmarks.dart';
+import 'package:video/services/cloud/cloud_bookmarks.dart';
 import 'package:video/services/cloud/cloud_library.dart';
 import 'package:video/services/cloud/cloud_upload.dart';
 import 'package:video/services/cloud/r2_client.dart';
@@ -56,6 +58,7 @@ class FakeR2 {
 
   int failPart = 0, failTimes = 0;
   bool denyMultipartList = false, denyAbort = false;
+  bool failObjectList = false;
   var _ids = 0;
 
   Uri get endpoint => Uri.parse('http://127.0.0.1:${_server.port}');
@@ -209,6 +212,7 @@ class FakeR2 {
 
   Future<void> _listObjects(HttpResponse res, String prefix) {
     requests.add('ListObjectsV2');
+    if (failObjectList) return _error(res, 503, 'SlowDown', 'Test failure');
     final now = DateTime.now().toUtc().toIso8601String();
     final all = <String, (int, String)>{
       for (final e in fakeSizes.entries) e.key: (e.value, '"fake"'),
@@ -284,6 +288,33 @@ void main() {
     try {
       await tmp.delete(recursive: true);
     } catch (_) {}
+  });
+
+  test('Cloud bookmarks follow successful lists and keep moved folders', () async {
+    const key = 'videos/example.mp4';
+    const page = 'vsub-cloud:$key';
+    final mirror = CloudBookmarks(lib);
+    r2.objects[key] = _bytes(1000);
+    await lib.refresh(force: true);
+    await mirror.sync();
+    expect((await Bookmarks.load()).single.folder, 'Cloud');
+    await Bookmarks.createFolder('Riêng');
+    await Bookmarks.move(page, 'Riêng');
+    await lib.rename(lib.videos.single, 'Tên mới');
+    await mirror.sync();
+    expect((await Bookmarks.load()).single.title, 'Tên mới');
+    expect((await Bookmarks.load()).single.folder, 'Riêng');
+
+    r2.objects.clear();
+    r2.failObjectList = true;
+    await expectLater(lib.refresh(force: true), throwsA(isA<R2Error>()));
+    await mirror.sync();
+    expect(await Bookmarks.contains(page), isTrue);
+
+    r2.failObjectList = false;
+    await lib.refresh(force: true);
+    await mirror.sync();
+    expect(await Bookmarks.contains(page), isFalse);
   });
 
   CloudUploads uploads() => CloudUploads(library: lib, file: queueFile)

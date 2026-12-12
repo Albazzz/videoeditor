@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../app_log.dart';
+import '../cloud/cloud_bookmarks.dart';
 import '../cloud/cloud_library.dart';
 import '../cloud/media_probe.dart';
 import '../cloud/r2_config.dart';
@@ -165,6 +166,7 @@ class PcWifi extends ChangeNotifier {
 
 /// Wires downloads to the cloud and the computer; the phone calls it once.
 void setupTransfers() {
+  CloudBookmarks.instance.start();
   final d = Downloads.instance;
   d.register(kCloudScheme, (source) async {
     await CloudLibrary.instance.load();

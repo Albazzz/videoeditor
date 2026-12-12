@@ -10,6 +10,7 @@ import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/app_settings.dart';
 import '../services/bookmarks.dart';
+import '../services/cloud/cloud_library.dart';
 import '../services/saved_library.dart';
 import '../services/retained_audio.dart';
 import '../services/subtitle_store.dart';
@@ -31,6 +32,10 @@ import 'retained_audio_screen.dart';
 import '../widgets/subtitle_details.dart';
 import '../widgets/subtitle_revision.dart';
 import '../widgets/video_language.dart';
+
+bool _canOpen(String page) => page.startsWith('http') || isMediaPage(page);
+bool _canSend(SubsInfo s) =>
+    !s.imported && (s.page.startsWith('http') || isCloudPage(s.page));
 
 /// "Làm lại từ đầu": after asking, stops any work on [s], deletes its
 /// lines and opens the page to make them again from the start of the
@@ -133,6 +138,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ActiveWork.stopped.addListener(_restate);
     RetainedAudioStore.changes.addListener(_changedSoon);
     Bookmarks.pictureChanges.addListener(_changedSoon);
+    Bookmarks.changes.addListener(_changedSoon);
     ActiveWork.all.addListener(_changedSoon);
   }
 
@@ -142,6 +148,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ActiveWork.stopped.removeListener(_restate);
     RetainedAudioStore.changes.removeListener(_changedSoon);
     Bookmarks.pictureChanges.removeListener(_changedSoon);
+    Bookmarks.changes.removeListener(_changedSoon);
     ActiveWork.all.removeListener(_changedSoon);
     _soon?.cancel();
     _scroll.dispose();
@@ -406,20 +413,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'pc':
         final films = [
           for (final s in chosen)
-            if (s.page.startsWith('http') && !s.imported) s,
+            if (_canSend(s)) s,
         ];
         if (films.isEmpty) {
-          toast(context, 'Chỉ gửi được phim xem trên web');
+          toast(context, 'Chỉ gửi được phim trên web hoặc Cloud');
           return;
         }
         if (!await sendToPc(context, films)) return;
       case 'pcfile':
         final films = [
           for (final s in chosen)
-            if (s.page.startsWith('http') && !s.imported) s,
+            if (_canSend(s)) s,
         ];
         if (films.isEmpty) {
-          toast(context, 'Chỉ gửi được phim xem trên web');
+          toast(context, 'Chỉ gửi được phim trên web hoặc Cloud');
           return;
         }
         if (!await exportJobsFile(context, films)) return;
@@ -439,8 +446,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             s.id,
             openSource: false,
           );
-          if (result == SubtitleResumeResult.needsSource &&
-              s.page.startsWith('http')) {
+          if (result == SubtitleResumeResult.needsSource && _canOpen(s.page)) {
             pages.add(s.page);
           }
         }
@@ -638,11 +644,23 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       const PopupMenuItem(value: 'prefer', child: Text('Ưu tiên phụ đề')),
       const PopupMenuItem(value: 'stop', child: Text('Dừng làm phụ đề')),
     ],
-    if (e.page.startsWith('http'))
+    if (_canOpen(e.page)) ...[
+      const PopupMenuItem(value: 'open', child: Text('Mở trang')),
       const PopupMenuItem(
         value: 'restart',
         child: Text('Làm lại phụ đề từ đầu'),
       ),
+    ],
+    if (e.subtitles.any(_canSend)) ...[
+      const PopupMenuItem(
+        value: 'pc',
+        child: Text('Gửi sang máy tính (Wi-Fi)'),
+      ),
+      const PopupMenuItem(
+        value: 'pcfile',
+        child: Text('Xuất file cho máy tính'),
+      ),
+    ],
     if (e.subtitles.any((s) => _audio.containsKey(s.id)))
       const PopupMenuItem(value: 'audio', child: Text('Xoá âm thanh đã giữ')),
     const PopupMenuItem(value: 'delete', child: Text('Xoá phụ đề')),
@@ -655,6 +673,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             'resume' => s.canResume && ActiveWork.find(s.id) == null,
             'stop' || 'prefer' => ActiveWork.find(s.id) != null,
             'audio' => _audio.containsKey(s.id),
+            'pc' || 'pcfile' => _canSend(s),
             _ => true,
           },
         )
@@ -769,7 +788,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   /// "Làm tiếp" when part of the film is still missing. A long press starts
   /// picking several.
   Widget _webRow(SubsInfo s, {SavedLibraryEntry? entry}) {
-    final web = s.page.startsWith('http');
+    final web = _canOpen(s.page);
     final id = entry?.id ?? s.id;
     final picked = _picked.contains(id);
     final audio = _audio[s.id];
@@ -811,7 +830,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   ),
                   if (web)
                     const PopupMenuItem(value: 'open', child: Text('Mở trang')),
-                  if (web && !s.imported) ...[
+                  if (_canSend(s)) ...[
                     const PopupMenuItem(
                       value: 'pc',
                       child: Text('Gửi sang máy tính (Wi-Fi)'),

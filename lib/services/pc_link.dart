@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'active_work.dart';
 import 'app_log.dart';
+import 'cloud/cloud_library.dart';
 import 'pc_sync.dart';
 import 'subtitle_store.dart';
 import 'web_video.dart';
@@ -150,28 +151,48 @@ class PcLink {
   /// first, so the latest lines are saved and counted as done (the
   /// computer does only the rest).
   static Future<List<PcJob>> prepare(List<SubsInfo> films) async {
-    final web = [
+    final supported = [
       for (final f in films)
-        if (f.page.startsWith('http') && f.source.startsWith('http')) f,
+        if (isCloudPage(f.page) ||
+            (f.page.startsWith('http') && f.source.startsWith('http')))
+          f,
     ];
-    if (web.isEmpty) {
-      throw const PcSyncError('Chỉ gửi được phim xem trên web');
+    if (supported.isEmpty) {
+      throw const PcSyncError('Chỉ gửi được phim trên web hoặc Cloud');
+    }
+    final cloud = CloudLibrary.instance;
+    if (supported.any((f) => isCloudPage(f.page))) {
+      await cloud.load();
+      if (!cloud.configured) {
+        throw const PcSyncError('Chưa nhập key Cloudflare R2');
+      }
     }
     await Future.wait([
-      for (final f in web) ActiveWork.stop(ActiveWork.find(f.id)?.session),
+      for (final f in supported)
+        ActiveWork.stop(ActiveWork.find(f.id)?.session),
     ]);
     final latest = {for (final s in await SubtitleStore.summaries()) s.id: s};
     return [
-      for (final f in web)
+      for (final f in supported)
         await () async {
           final info = latest[f.id] ?? f;
+          final fromCloud = isCloudPage(info.page);
           return PcJob(
             id: info.id,
             page: info.page,
-            source: info.source,
+            source: fromCloud
+                ? cloud
+                      .linkFor(
+                        cloudKeyOf(info.page),
+                        expires: const Duration(days: 7),
+                      )
+                      .toString()
+                : info.source,
             title: info.title,
             pageTitle: info.pageTitle,
-            headers: await _headersFor(info.page, info.source),
+            headers: fromCloud
+                ? const {}
+                : await _headersFor(info.page, info.source),
             duration: info.duration,
             language: info.language.isEmpty ? 'auto' : info.language,
             covered: info.covered,

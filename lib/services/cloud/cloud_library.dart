@@ -135,6 +135,8 @@ class CloudLibrary extends ChangeNotifier {
   String problem = '';
   bool busy = false;
   DateTime? refreshedAt;
+  int _successfulLists = 0;
+  int get successfulLists => _successfulLists;
 
   /// Unfinished uploads this device will carry on; never cleaned away.
   final keepUploads = <String>{};
@@ -143,7 +145,7 @@ class CloudLibrary extends ChangeNotifier {
 
   R2Client? _client;
   R2Config? _clientConfig;
-  bool _loaded = false;
+  Future<void>? _loading;
 
   R2Client client() {
     final config = settings.config;
@@ -173,12 +175,13 @@ class CloudLibrary extends ChangeNotifier {
     return d;
   }
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
     await settings.load();
     await R2Usage.instance.load();
     quota.limit = settings.limitBytes;
+    _seenConfig = settings.config;
     settings.addListener(_settingsChanged);
     try {
       final f = await _cacheFile();
@@ -255,15 +258,19 @@ class CloudLibrary extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
+      final config = settings.config;
       final c = client();
       final objects = await c.listObjects();
       final parts = await _unfinishedParts(c);
+      final listed = await _build(c, objects);
+      if (!identical(settings.config, config)) return;
       quota.measure(
         objects: objects.fold(0, (a, b) => a + b.size),
         parts: parts,
       );
-      videos = await _build(c, objects);
+      videos = listed;
       refreshedAt = DateTime.now();
+      _successfulLists++;
       problem = '';
       await _saveCache();
     } on R2Error catch (e) {
