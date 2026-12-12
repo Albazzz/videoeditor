@@ -16,6 +16,7 @@ import '../services/crash_trail.dart';
 import '../services/keep_awake.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
+import '../services/transfer/playback_stats.dart';
 import '../services/video_library.dart';
 import '../services/watch_position.dart';
 import '../widgets/activity_icon.dart';
@@ -42,6 +43,8 @@ class PlayerScreen extends StatefulWidget {
     this.page,
     this.problem,
     this.onRetry,
+    this.stats,
+    this.resumePosition = true,
   }) : assert(item != null || url != null);
 
   final String title;
@@ -60,6 +63,8 @@ class PlayerScreen extends StatefulWidget {
 
   /// Opens the video again from [at] seconds after an error.
   final void Function(double at)? onRetry;
+  final PlaybackStats? stats;
+  final bool resumePosition;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -82,6 +87,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Timer? _hide;
   Cue? _cue;
   double? _dragging;
+  double? _seekTarget;
+  Timer? _seekDebounce;
+  bool _seeking = false;
+  Stopwatch? _seekClock;
+  double? _playbackStart;
+  double? _seekLanded;
+  late final _stats =
+      widget.stats ?? PlaybackStats(widget.item == null ? 'Web' : 'Local');
   DateTime _lastPositionSave = DateTime(0);
 
   /// Where it was before an error (the player may reset to 0).
@@ -129,17 +142,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
         'Mở video bằng trình phát',
         () => _player.initialize(),
       );
+      if (!mounted) return;
+      _stats.initialized();
       final key = _watchKey;
-      final resume = widget.startAt > 1 || key == null
+      final resume = widget.startAt > 0 || key == null || !widget.resumePosition
           ? null
           : await WatchPosition.load(key, duration: _duration);
-      final start = widget.startAt > 1 ? widget.startAt : resume ?? 0;
-      if (start > 1) {
+      final start = resume ?? widget.startAt;
+      if (start > 0) {
         await _player.seekTo(Duration(milliseconds: (start * 1000).round()));
       }
       if (resume != null && mounted) {
         toast(context, 'Xem tiếp từ ${formatTime(resume)}');
       }
+      if (!mounted) return;
+      _playbackStart = _position;
       await _player.play();
       final item = widget.item;
       final page = widget.page;
@@ -181,6 +198,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _scheduleHide();
     } catch (e, st) {
       AppLog.e('trình phát', 'Không phát được: $e', st);
+      _stats.failed('$e');
       if (mounted) {
         setState(
           () => _error = 'Không phát được video này.\n${AppLog.sanitize('$e')}',
@@ -222,7 +240,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _savePosition({bool now = false}) {
     final key = _watchKey;
-    if (key == null || !_player.value.isInitialized) return;
+    if (key == null ||
+        !_player.value.isInitialized ||
+        _player.value.hasError ||
+        _seeking) {
+      return;
+    }
     final time = DateTime.now();
     if (!now && time.difference(_lastPositionSave).inSeconds < 5) return;
     _lastPositionSave = time;
@@ -231,13 +254,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _onTick() {
     if (!mounted) return;
-    if (_player.value.hasError && _error == null) {
+    final value = _player.value;
+    _stats.buffering(value.isBuffering);
+    if (value.hasError && _error == null) {
       // The source went away while playing (Wi-Fi, computer closed).
       final why = AppLog.sanitize(_player.value.errorDescription ?? '');
+      _stats.failed(why);
       setState(() => _error = 'Video dừng vì lỗi khi đọc dữ liệu.\n$why');
       return;
     }
     final t = _position;
+    final start = _playbackStart;
+    if (start != null && value.isPlaying && !value.isBuffering && t > start) {
+      _stats.startedPlaying();
+      _playbackStart = null;
+    }
+    final landed = _seekLanded;
+    if (landed != null &&
+        !value.isBuffering &&
+        (!value.isPlaying || t > landed || t >= _duration)) {
+      _finishSeekMeasure(playing: value.isPlaying);
+    }
     if (t > 0) _lastGood = t;
     _savePosition();
     _session?.foreground = true;
@@ -485,9 +522,58 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _seekBy(double delta) {
-    final target = (_position + delta).clamp(0.0, _duration);
-    _player.seekTo(Duration(milliseconds: (target * 1000).round()));
+    _seekDebounce?.cancel();
+    _seekClock = Stopwatch()..start();
+    _seekLanded = null;
+    setState(() {
+      _seekTarget = ((_seekTarget ?? _position) + delta).clamp(0.0, _duration);
+    });
+    _seekDebounce = Timer(const Duration(milliseconds: 300), () {
+      _seekDebounce = null;
+      unawaited(_applySeek());
+    });
     _scheduleHide();
+  }
+
+  Future<void> _applySeek() async {
+    final target = _seekTarget;
+    if (_seeking ||
+        target == null ||
+        _dragging != null ||
+        _seekDebounce != null) {
+      return;
+    }
+    final measure = _seekClock;
+    _seeking = true;
+    try {
+      await _player.seekTo(Duration(milliseconds: (target * 1000).round()));
+      if (!mounted) return;
+      if (identical(measure, _seekClock)) {
+        setState(() => _seekTarget = null);
+        if (_player.value.isPlaying) {
+          _seekLanded = _position;
+        } else {
+          _finishSeekMeasure(playing: false);
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      if (identical(measure, _seekClock)) {
+        setState(() => _seekTarget = null);
+        _seekClock = null;
+      }
+      _stats.failed('$e');
+    } finally {
+      _seeking = false;
+    }
+    if (mounted && !identical(measure, _seekClock)) await _applySeek();
+  }
+
+  void _finishSeekMeasure({required bool playing}) {
+    final clock = _seekClock;
+    _seekLanded = null;
+    _seekClock = null;
+    if (clock != null) _stats.seekFinished(clock, playing: playing);
   }
 
   Future<void> _importFile() async {
@@ -589,6 +675,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    _seekDebounce?.cancel();
+    _stats.buffering(false);
     // Leaving the player: its work (if it goes on) becomes background.
     _session?.foreground = false;
     _hide?.cancel();
@@ -848,7 +936,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Widget _bottomBar() {
     final duration = _duration <= 0 ? 1.0 : _duration;
-    final position = (_dragging ?? _position).clamp(0.0, duration);
+    final position = (_dragging ?? _seekTarget ?? _position).clamp(
+      0.0,
+      duration,
+    );
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -874,13 +965,24 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     child: Slider(
                       value: position,
                       max: duration,
-                      onChangeStart: (v) => setState(() => _dragging = v),
+                      onChangeStart: (v) {
+                        _seekDebounce?.cancel();
+                        _seekDebounce = null;
+                        _seekClock = null;
+                        _seekLanded = null;
+                        setState(() {
+                          _seekTarget = null;
+                          _dragging = v;
+                        });
+                      },
                       onChanged: (v) => setState(() => _dragging = v),
                       onChangeEnd: (v) {
-                        _dragging = null;
-                        _player.seekTo(
-                          Duration(milliseconds: (v * 1000).round()),
-                        );
+                        setState(() {
+                          _dragging = null;
+                          _seekTarget = v;
+                        });
+                        _seekClock = Stopwatch()..start();
+                        unawaited(_applySeek());
                         _scheduleHide();
                       },
                     ),

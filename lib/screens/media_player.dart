@@ -6,6 +6,7 @@ import '../services/subtitle_store.dart';
 import '../services/transfer/media_relay.dart';
 import '../services/transfer/pc_media.dart';
 import '../services/transfer/pc_wifi.dart';
+import '../services/transfer/playback_stats.dart';
 import '../widgets/common.dart';
 import 'player_screen.dart';
 
@@ -19,25 +20,30 @@ Future<void> openMediaPage(
   bool resume = false,
   double startAt = 0,
   bool replace = false,
+  bool direct = false,
 }) async {
   final relay = MediaRelay.instance;
   final cloud = isCloudPage(page);
-  String url;
-  var viaRelay = true;
+  final stats = PlaybackStats(cloud ? 'Cloud relay' : 'Wi-Fi relay');
+  String? url;
+  var viaRelay = !cloud || !direct;
   try {
     if (cloud) await CloudLibrary.instance.load();
-    url = await relay.urlFor(page);
+    if (viaRelay) url = await relay.urlFor(page, stats: stats);
   } catch (e) {
     AppLog.e('phát video', 'Không mở được relay (${e.runtimeType})');
     if (!cloud) {
       if (context.mounted) toast(context, 'Không mở được relay video máy tính');
       return;
     }
+    viaRelay = false;
+  }
+  if (!viaRelay) {
     try {
       url = CloudLibrary.instance
           .linkFor(cloudKeyOf(page), expires: const Duration(hours: 6))
           .toString();
-      viaRelay = false;
+      stats.source = 'Cloud trực tiếp';
       AppLog.i('phát video', 'Dùng kết nối HTTPS trực tiếp tới R2');
     } catch (_) {
       if (context.mounted) toast(context, 'Không mở được video Cloud');
@@ -55,15 +61,22 @@ Future<void> openMediaPage(
     name ??= (await SubtitleStore.load(SubtitleStore.idFor(page)))?.title;
   }
   final shown = name ?? 'Video';
-  if (!context.mounted) return;
+  if (url == null) return;
+  final playbackUrl = url;
+  if (!context.mounted) {
+    if (viaRelay) relay.forgetPlayback(playbackUrl);
+    return;
+  }
   if (viaRelay) relay.problem.value = '';
   final route = MaterialPageRoute<void>(
     builder: (ctx) => PlayerScreen(
       title: shown,
-      url: url,
+      url: playbackUrl,
       page: page,
       startAt: startAt,
       autoSubtitles: resume,
+      stats: stats,
+      resumePosition: !replace,
       problem: viaRelay ? relay.problem : null,
       onRetry: (at) => openMediaPage(
         ctx,
@@ -72,12 +85,17 @@ Future<void> openMediaPage(
         resume: resume,
         startAt: at,
         replace: true,
+        direct: direct,
       ),
     ),
   );
-  if (replace) {
-    await Navigator.pushReplacement(context, route);
-  } else {
-    await Navigator.push(context, route);
+  try {
+    if (replace) {
+      await Navigator.pushReplacement(context, route);
+    } else {
+      await Navigator.push(context, route);
+    }
+  } finally {
+    if (viaRelay) relay.forgetPlayback(playbackUrl);
   }
 }

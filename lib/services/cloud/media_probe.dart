@@ -14,9 +14,24 @@ bool get _hasFfmpegKit => Platform.isIOS || Platform.isAndroid;
 
 /// Length and picture size of a video.
 class MediaInfo {
-  const MediaInfo({this.duration = 0, this.width = 0, this.height = 0});
+  const MediaInfo({
+    this.duration = 0,
+    this.width = 0,
+    this.height = 0,
+    this.videoBitrate = 0,
+    this.bitrate = 0,
+    this.fps = 0,
+    this.codec = '',
+    this.keyframeGap,
+    this.faststart,
+  });
   final double duration;
   final int width, height;
+  final int videoBitrate, bitrate;
+  final double fps;
+  final String codec;
+  final double? keyframeGap;
+  final bool? faststart;
 
   String get resolution => width > 0 && height > 0 ? '$width×$height' : '';
 
@@ -24,12 +39,24 @@ class MediaInfo {
     'duration': duration,
     'width': width,
     'height': height,
+    if (bitrate > 0) 'bitrate': bitrate,
+    if (videoBitrate > 0) 'videoBitrate': videoBitrate,
+    if (fps > 0) 'fps': fps,
+    if (codec.isNotEmpty) 'codec': codec,
+    if (keyframeGap != null) 'keyframeGap': keyframeGap,
+    if (faststart != null) 'faststart': faststart,
   };
 
   static MediaInfo fromJson(Map<String, Object?> j) => MediaInfo(
     duration: (j['duration'] as num?)?.toDouble() ?? 0,
     width: (j['width'] as num?)?.toInt() ?? 0,
     height: (j['height'] as num?)?.toInt() ?? 0,
+    bitrate: (j['bitrate'] as num?)?.toInt() ?? 0,
+    videoBitrate: (j['videoBitrate'] as num?)?.toInt() ?? 0,
+    fps: (j['fps'] as num?)?.toDouble() ?? 0,
+    codec: j['codec'] as String? ?? '',
+    keyframeGap: (j['keyframeGap'] as num?)?.toDouble(),
+    faststart: j['faststart'] as bool?,
   );
 }
 
@@ -71,25 +98,69 @@ Future<bool?> moovFirst(File file) async {
 /// Reads video details and makes thumbnails: ffmpeg-kit on the phone,
 /// ffprobe/ffmpeg on the computer's PATH (skipped when missing).
 class MediaProbe {
-  static Future<MediaInfo?> info(String path) async {
+  static double _fps(String value) {
+    final parts = value.split('/');
+    final numerator = double.tryParse(parts.first) ?? 0;
+    final denominator = parts.length == 2
+        ? double.tryParse(parts.last) ?? 0
+        : 1;
+    return denominator > 0 ? numerator / denominator : 0;
+  }
+
+  static Future<double?> longestKeyframeGap(String path) async {
+    if (_hasFfmpegKit) return null;
+    try {
+      final result = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-skip_frame',
+        'nokey',
+        '-show_entries',
+        'frame=pts_time',
+        '-of',
+        'csv=p=0',
+        path,
+      ]);
+      if (result.exitCode != 0) return null;
+      double? last, longest;
+      for (final line in const LineSplitter().convert('${result.stdout}')) {
+        final at = double.tryParse(line.split(',').first.trim());
+        if (at == null) continue;
+        if (last != null) {
+          final gap = at - last;
+          if (gap > (longest ?? 0)) longest = gap;
+        }
+        last = at;
+      }
+      return longest;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<MediaInfo?> info(String path, {bool keyframes = false}) async {
     try {
       if (_hasFfmpegKit) {
         final session = await FFprobeKit.getMediaInformation(path);
         final info = session.getMediaInformation();
         if (info == null) return null;
-        var w = 0, h = 0;
         for (final s in info.getStreams()) {
           if (s.getType() == 'video' && (s.getWidth() ?? 0) > 0) {
-            w = s.getWidth()!;
-            h = s.getHeight() ?? 0;
-            break;
+            return MediaInfo(
+              duration: double.tryParse(info.getDuration() ?? '') ?? 0,
+              width: s.getWidth()!,
+              height: s.getHeight() ?? 0,
+              codec: s.getCodec() ?? '',
+              bitrate: int.tryParse(info.getBitrate() ?? '') ?? 0,
+              videoBitrate: int.tryParse(s.getBitrate() ?? '') ?? 0,
+              fps: _fps(s.getAverageFrameRate() ?? ''),
+              faststart: await moovFirst(File(path)),
+            );
           }
         }
-        return MediaInfo(
-          duration: double.tryParse(info.getDuration() ?? '') ?? 0,
-          width: w,
-          height: h,
-        );
+        return null;
       }
       final r = await Process.run('ffprobe', [
         '-v',
@@ -102,19 +173,24 @@ class MediaProbe {
       ]);
       if (r.exitCode != 0) return null;
       final j = jsonDecode('${r.stdout}') as Map<String, Object?>;
-      var w = 0, h = 0;
+      Map video = const {};
       for (final s in (j['streams'] as List? ?? const [])) {
         if (s is Map && s['codec_type'] == 'video') {
-          w = (s['width'] as num?)?.toInt() ?? 0;
-          h = (s['height'] as num?)?.toInt() ?? 0;
-          if (w > 0) break;
+          video = s;
+          if (s['width'] is num) break;
         }
       }
       final format = j['format'] as Map? ?? const {};
       return MediaInfo(
         duration: double.tryParse('${format['duration'] ?? ''}') ?? 0,
-        width: w,
-        height: h,
+        width: (video['width'] as num?)?.toInt() ?? 0,
+        height: (video['height'] as num?)?.toInt() ?? 0,
+        codec: '${video['codec_name'] ?? ''}',
+        bitrate: int.tryParse('${format['bit_rate'] ?? ''}') ?? 0,
+        videoBitrate: int.tryParse('${video['bit_rate'] ?? ''}') ?? 0,
+        fps: _fps('${video['avg_frame_rate'] ?? ''}'),
+        keyframeGap: keyframes ? await longestKeyframeGap(path) : null,
+        faststart: await moovFirst(File(path)),
       );
     } catch (e) {
       AppLog.i('video', 'Không đọc được thông tin video: $e');

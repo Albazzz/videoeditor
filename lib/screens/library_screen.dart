@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../services/bookmarks.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -282,6 +284,9 @@ class _LocalListState extends State<_LocalList> {
 
   Future<void> _info(VideoItem item) async {
     final info = await LocalMediaCache.info(item.file);
+    final gap = Platform.isWindows
+        ? await MediaProbe.longestKeyframeGap(item.file.path)
+        : info?.keyframeGap;
     final stat = await item.file.stat();
     if (!mounted) return;
     await showVideoInfo(context, item.name, {
@@ -291,6 +296,9 @@ class _LocalListState extends State<_LocalList> {
           ? ''
           : formatTime(info.duration),
       'Độ phân giải': info?.resolution ?? '',
+      'Khoảng keyframe dài nhất': gap == null
+          ? ''
+          : '${gap.toStringAsFixed(1)} giây',
       'Ngày': dateText(stat.modified),
       'Phụ đề': item.srtFile.existsSync() ? 'Có' : 'Chưa có',
     });

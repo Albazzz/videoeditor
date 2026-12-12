@@ -448,11 +448,16 @@ class SubtitleStore {
   /// Keep query parameters: they may identify different episodes. A signed
   /// URL changing is safer to select manually than to match the wrong film.
   static String idForVideo(String page, String source) =>
-      idFor('${pageKey(page)}\n$source');
+      page.startsWith('vsub-cloud:') || page.startsWith('vsub-pc:')
+      ? idFor(page)
+      : idFor('${pageKey(page)}\n$source');
 
   /// A page's address without the part after # ("#t=30"), except a
   /// route ("#/tap-2", "#!/ep/2"), which names another video.
   static String pageKey(String page) {
+    if (page.startsWith('vsub-cloud:') || page.startsWith('vsub-pc:')) {
+      return page;
+    }
     final uri = Uri.tryParse(page);
     if (uri == null) return page;
     final f = uri.fragment;

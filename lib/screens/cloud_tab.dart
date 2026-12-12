@@ -106,6 +106,9 @@ class _CloudTabState extends State<CloudTab> {
     'Dung lượng': formatBytes(v.size),
     'Thời lượng': v.info.duration > 0 ? formatTime(v.info.duration) : '',
     'Độ phân giải': v.info.resolution,
+    'Khoảng keyframe dài nhất': v.info.keyframeGap == null
+        ? ''
+        : '${v.info.keyframeGap!.toStringAsFixed(1)} giây',
     'Ngày tải lên': dateText(v.created),
     'Tên trên R2': v.key,
   });
