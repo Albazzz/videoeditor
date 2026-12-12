@@ -483,7 +483,7 @@ class CloudUploads extends ChangeNotifier {
             job.mode,
             info: info,
             cancelled: () => cancel.cancelled,
-            checkKeyframes: Platform.isWindows && job.mode.compresses,
+            checkKeyframes: Platform.isWindows,
           );
           if (optimized != null) {
             path = out.path;
@@ -496,6 +496,12 @@ class CloudUploads extends ChangeNotifier {
         } catch (e) {
           AppLog.e('cloud', 'Dùng bản gốc sau lỗi chuẩn bị (${e.runtimeType})');
         }
+      }
+      if (Platform.isWindows &&
+          path == job.path &&
+          info != null &&
+          !cancel.cancelled) {
+        job.info = await MediaProbe.info(path, keyframes: true) ?? info;
       }
       if (!cancel.cancelled && await hasTemporarySpace(tmp, 1024 * 1024)) {
         final thumb = File(p.join(tmp.path, 'upload_${job.id}.jpg'));
