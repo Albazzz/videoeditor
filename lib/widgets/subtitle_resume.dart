@@ -32,7 +32,8 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
       case SubtitleResumeResult.alreadyRunning:
         toast(context, 'Phụ đề này đang được xử lý trong app');
       case SubtitleResumeResult.needsSource:
-        if (openSource && saved.page.startsWith('http')) {
+        if (openSource &&
+            (saved.page.startsWith('http') || isMediaPage(saved.page))) {
           requestResume(saved.page);
           toast(
             context,

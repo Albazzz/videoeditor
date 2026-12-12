@@ -24,10 +24,8 @@ class MediaRelay {
   }) : _bind = bind ?? _bindLoopback,
        _resolve = resolve ?? _resolvePage {
     _http.connectionFactory = (uri, proxyHost, proxyPort) {
-      AppLog.i(
-        'stream',
-        'Relay mở kết nối ${uri.scheme == 'https' ? 'TLS' : 'TCP'} mới',
-      );
+      final mark = Zone.current[_connectionMarker] as void Function()?;
+      mark?.call();
       return Socket.startConnect(proxyHost ?? uri.host, proxyPort ?? uri.port);
     };
   }
@@ -41,6 +39,7 @@ class MediaRelay {
 
   /// Fixed so the address stays the same between launches.
   static const _preferredPort = 47621;
+  static final _connectionMarker = Object();
 
   HttpServer? _server;
   String _secret = '';
@@ -224,6 +223,7 @@ class MediaRelay {
     int? status;
     String? contentRange;
     String? contentType;
+    var newConnection = false;
     void stop() {
       stopped = true;
       outgoing?.abort();
@@ -232,9 +232,14 @@ class MediaRelay {
 
     unawaited(res.done.then<void>((_) {}, onError: (Object _) => stop()));
     try {
-      final out = outgoing = await _http
-          .openUrl(req.method, upstream)
-          .timeout(const Duration(seconds: 15));
+      final out = outgoing = await runZoned(
+        () => _http.openUrl(req.method, upstream),
+        zoneValues: {
+          _connectionMarker: () {
+            newConnection = true;
+          },
+        },
+      ).timeout(const Duration(seconds: 15));
       if (stopped) {
         unawaited(out.done.then<void>((_) {}, onError: (Object _) {}));
         out.abort();
@@ -327,13 +332,24 @@ class MediaRelay {
       final speed = first == null
           ? 0.0
           : bytes * 1000000 / max(1000, clock.elapsedMicroseconds - first);
-      if (bytes > 0) stats?.relaySpeed(speed);
+      if (req.method == 'GET' && bytes > 0) {
+        stats?.relayTransfer(
+          bytesPerSecond: speed,
+          bytes: bytes,
+          firstByteMs: first == null ? null : first ~/ 1000,
+        );
+      }
+      final transport = upstream.scheme == 'https' ? 'TLS' : 'TCP';
+      final connection = newConnection
+          ? '$transport mới'
+          : '$transport dùng lại';
       AppLog.i(
         'stream',
         'Relay $kind ${req.method} Range $range · HTTP ${status ?? '-'} '
             '· Content-Range ${contentRange ?? '-'} · Content-Type ${contentType ?? '-'} '
             '· TTFB ${first == null ? '-' : '${first ~/ 1000}ms'} '
-            '· $bytes B · ${speed.round()} B/s${stopped ? ' · đã huỷ' : ''}',
+            '· $bytes B · ${speed.round()} B/s · ${status == null && !newConnection ? '-' : connection}'
+            '${stopped ? ' · đã huỷ' : ''}',
       );
     }
   }

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/cue.dart';
 import 'subtitle_session.dart';
 import 'app_log.dart';
+import 'open_page.dart';
 
 /// Joins overlapping or touching ranges and sorts them.
 List<(double, double)> mergeRanges(
@@ -72,6 +73,11 @@ bool sameFilm({
 }) {
   if (SubtitleStore.pageKey(page) != SubtitleStore.pageKey(otherPage)) {
     return false;
+  }
+  if (isMediaPage(page)) {
+    return duration <= 0 ||
+        otherDuration <= 0 ||
+        (duration - otherDuration).abs() <= 5;
   }
   if (duration <= 0 || otherDuration <= 0) return false;
   final a = titleKey(title), b = titleKey(otherTitle);
@@ -448,14 +454,12 @@ class SubtitleStore {
   /// Keep query parameters: they may identify different episodes. A signed
   /// URL changing is safer to select manually than to match the wrong film.
   static String idForVideo(String page, String source) =>
-      page.startsWith('vsub-cloud:') || page.startsWith('vsub-pc:')
-      ? idFor(page)
-      : idFor('${pageKey(page)}\n$source');
+      isMediaPage(page) ? idFor(page) : idFor('${pageKey(page)}\n$source');
 
   /// A page's address without the part after # ("#t=30"), except a
   /// route ("#/tap-2", "#!/ep/2"), which names another video.
   static String pageKey(String page) {
-    if (page.startsWith('vsub-cloud:') || page.startsWith('vsub-pc:')) {
+    if (isMediaPage(page)) {
       return page;
     }
     final uri = Uri.tryParse(page);

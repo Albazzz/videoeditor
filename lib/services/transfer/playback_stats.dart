@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../app_log.dart';
+import '../cloud/media_probe.dart';
 
 class PlaybackStats extends ChangeNotifier {
   PlaybackStats(this.source);
@@ -9,10 +10,25 @@ class PlaybackStats extends ChangeNotifier {
   final clock = Stopwatch()..start();
   int? initializedMs, firstPlaybackMs, seekMs, status;
   String error = '';
+  MediaInfo? info;
+  int? fileBytes;
+  bool? remoteFaststart;
+  String contentType = '';
+  int get averageBitrate {
+    final details = info;
+    if (details == null) return 0;
+    if (details.bitrate > 0) return details.bitrate;
+    return details.duration > 0
+        ? (((fileBytes ?? 0) * 8) / details.duration).round()
+        : 0;
+  }
+
   int bufferingCount = 0;
   int _bufferingMs = 0;
   int? _bufferStart;
   double bytesPerSecond = 0;
+  int? relayFirstByteMs;
+  int transferredBytes = 0;
   int get bufferingMs =>
       _bufferingMs +
       (_bufferStart == null ? 0 : clock.elapsedMilliseconds - _bufferStart!);
@@ -60,8 +76,30 @@ class PlaybackStats extends ChangeNotifier {
     notifyListeners();
   }
 
-  void relaySpeed(double bytesPerSecond) {
+  void relayTransfer({
+    required double bytesPerSecond,
+    required int bytes,
+    required int? firstByteMs,
+  }) {
     this.bytesPerSecond = bytesPerSecond;
+    transferredBytes = bytes;
+    relayFirstByteMs = firstByteMs;
+    notifyListeners();
+  }
+
+  void media({MediaInfo? info, int? bytes, bool? faststart, String? type}) {
+    this.info = info ?? this.info;
+    fileBytes = bytes ?? fileBytes;
+    remoteFaststart = faststart ?? remoteFaststart;
+    contentType = type ?? contentType;
+    final details = this.info;
+    AppLog.i(
+      'stream',
+      '$source · ${fileBytes ?? '-'} B · '
+          'moov đầu ${remoteFaststart ?? details?.faststart ?? '-'} '
+          '· ${contentType.isEmpty ? '-' : contentType} '
+          '· codec ${details?.codec ?? '-'} · bitrate $averageBitrate bps',
+    );
     notifyListeners();
   }
 }

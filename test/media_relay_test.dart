@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/services/transfer/media_relay.dart';
+import 'package:video/services/transfer/playback_stats.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -84,11 +85,20 @@ void main() {
       resolve: (_, _) async =>
           Uri.parse('http://127.0.0.1:${upstream.port}/file'),
     );
-    final uri = Uri.parse(await relay.urlFor('vsub-cloud:video.mp4'));
+    final stats = PlaybackStats('Cloud relay');
+    final measured = Completer<void>();
+    stats.addListener(() {
+      if (stats.transferredBytes > 0 && !measured.isCompleted) {
+        measured.complete();
+      }
+    });
+    final uri = Uri.parse(
+      await relay.urlFor('vsub-cloud:video.mp4', stats: stats),
+    );
     final socket = await Socket.connect(uri.host, uri.port);
     addTearDown(socket.destroy);
     socket.write(
-      'GET ${uri.path} HTTP/1.1\r\nHost: ${uri.authority}\r\nRange: bytes=8-\r\n\r\n',
+      'GET ${uri.path}?${uri.query} HTTP/1.1\r\nHost: ${uri.authority}\r\nRange: bytes=8-\r\n\r\n',
     );
     await served.future.timeout(
       const Duration(seconds: 3),
@@ -105,7 +115,7 @@ void main() {
       },
     )) {
       headers.write(latin1.decode(iterator.current));
-      if (headers.toString().contains('\r\n\r\n')) break;
+      if (headers.toString().contains('\r\n\r\n\x00')) break;
     }
     expect(headers.toString(), contains('206 Partial Content'));
     expect(
@@ -120,5 +130,9 @@ void main() {
         fail('Upstream remained connected after the player disconnected');
       },
     );
+    await measured.future.timeout(const Duration(seconds: 3));
+    expect(stats.status, 206);
+    expect(stats.relayFirstByteMs, isNonNegative);
+    expect(stats.bytesPerSecond, greaterThan(0));
   });
 }

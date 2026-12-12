@@ -12,8 +12,11 @@ import '../models/cue.dart';
 import '../services/active_work.dart';
 import '../services/app_log.dart';
 import '../services/app_settings.dart';
+import '../services/cloud/media_probe.dart';
+import '../services/cloud/storage_quota.dart';
 import '../services/crash_trail.dart';
 import '../services/keep_awake.dart';
+import '../services/open_page.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
 import '../services/transfer/playback_stats.dart';
@@ -45,6 +48,9 @@ class PlayerScreen extends StatefulWidget {
     this.onRetry,
     this.stats,
     this.resumePosition = true,
+    this.inspectStream,
+    this.switchStreamLabel,
+    this.onSwitchStream,
   }) : assert(item != null || url != null);
 
   final String title;
@@ -65,6 +71,9 @@ class PlayerScreen extends StatefulWidget {
   final void Function(double at)? onRetry;
   final PlaybackStats? stats;
   final bool resumePosition;
+  final Future<void> Function()? inspectStream;
+  final String? switchStreamLabel;
+  final void Function(double at)? onSwitchStream;
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -268,6 +277,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (start != null && value.isPlaying && !value.isBuffering && t > start) {
       _stats.startedPlaying();
       _playbackStart = null;
+      unawaited(widget.inspectStream?.call());
     }
     final landed = _seekLanded;
     if (landed != null &&
@@ -420,7 +430,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _attachWork(ActiveWork work) {
-    if (work.session.input != _input) return;
+    if (work.session.input != _input) {
+      if (!isMediaPage(widget.page ?? '')) return;
+      work.session.updateSource(_input, headers: widget.headers);
+    }
     _session?.removeListener(_onSession);
     setState(() {
       _session = work.session;
@@ -693,6 +706,99 @@ class _PlayerScreenState extends State<PlayerScreen> {
     super.dispose();
   }
 
+  void _showPlaybackStats() {
+    final item = widget.item;
+    if (item != null && _stats.info == null) {
+      unawaited(() async {
+        try {
+          _stats.media(
+            info: await MediaProbe.info(item.file.path, keyframes: false),
+            bytes: await item.file.length(),
+          );
+        } catch (_) {}
+      }());
+    }
+    String ms(int? time) => time == null ? '—' : '$time ms';
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => ListenableBuilder(
+        listenable: Listenable.merge([_player, _stats]),
+        builder: (context, _) {
+          final value = _player.value;
+          final position = value.position;
+          final buffered = value.buffered
+              .where(
+                (range) => range.start <= position && range.end >= position,
+              )
+              .map((range) => (range.end - position).inMilliseconds)
+              .fold<int>(0, math.max);
+          final info = _stats.info;
+          final faststart = _stats.remoteFaststart ?? info?.faststart;
+          final size = _stats.fileBytes;
+          final status = _stats.status;
+          final entries = {
+            'Nguồn': _stats.source,
+            'Khởi tạo': ms(_stats.initializedMs),
+            'Bắt đầu phát (ước tính)': ms(_stats.firstPlaybackMs),
+            'Tốc độ tải relay': _stats.bytesPerSecond > 0
+                ? '${formatBytes(_stats.bytesPerSecond.round())}/s'
+                : '—',
+            'Bitrate': _stats.averageBitrate > 0
+                ? '${(_stats.averageBitrate / 1e6).toStringAsFixed(2)} Mbps'
+                : '—',
+            'Codec': info?.codec.isNotEmpty == true ? info!.codec : '—',
+            'Độ phân giải': value.size.isEmpty
+                ? (info?.resolution ?? '—')
+                : '${value.size.width.round()}×${value.size.height.round()}',
+            'Dung lượng': size == null ? '—' : formatBytes(size),
+            'Chỉ mục ở đầu': faststart == null
+                ? '—'
+                : faststart
+                ? 'Có'
+                : 'Chưa',
+            'Đệm trước vị trí xem':
+                '${(buffered / 1000).toStringAsFixed(1)} giây',
+            'Số lần / tổng thời gian đệm':
+                '${_stats.bufferingCount} / ${ms(_stats.bufferingMs)}',
+            'Tua gần nhất': ms(_stats.seekMs),
+            'HTTP': status?.toString() ?? '—',
+            'Byte đầu từ relay': ms(_stats.relayFirstByteMs),
+            'Lỗi gần nhất': _stats.error.isEmpty ? '—' : _stats.error,
+          };
+          return AlertDialog(
+            title: const Text('Thống kê phát video'),
+            content: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final entry in entries.entries)
+                    Text('${entry.key} · ${entry.value}'),
+                ],
+              ),
+            ),
+            actions: [
+              if (widget.onSwitchStream != null)
+                TextButton(
+                  onPressed: () {
+                    Navigator.pop(dialog);
+                    widget.onSwitchStream!(
+                      _error == null ? _position : _lastGood,
+                    );
+                  },
+                  child: Text(widget.switchStreamLabel!),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Đóng'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ready = _player.value.isInitialized;
@@ -837,6 +943,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
               ),
             ),
             if (session != null) SessionRetryButton(session: session),
+            IconButton(
+              tooltip: 'Thống kê',
+              icon: const Icon(Icons.insights, color: Colors.white),
+              onPressed: _showPlaybackStats,
+            ),
             PopupMenuButton<String>(
               tooltip: 'Phụ đề',
               icon: const Icon(Icons.subtitles_outlined, color: Colors.white),

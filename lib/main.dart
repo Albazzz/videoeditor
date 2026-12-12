@@ -88,6 +88,7 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
     Future.wait([keyStore.hasKey(KeySlot.app), keyStore.asksOnOpen()]).then((
       r,
     ) {
+      if (!mounted) return;
       askKeyOnOpen.value = r[1];
       setState(() {
         _hasKey = r[0];

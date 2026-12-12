@@ -494,16 +494,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         requestOpenPages(
           widget.includeBookmarks
               ? _entries
-                    .where(
-                      (e) =>
-                          _picked.contains(e.id) && e.page.startsWith('http'),
-                    )
+                    .where((e) => _picked.contains(e.id) && _canOpen(e.page))
                     .map((e) => e.page)
                     .toList()
               : {
                   ...saved.map((b) => b.url),
                   for (final s in chosen)
-                    if (s.page.startsWith('http')) s.page,
+                    if (_canOpen(s.page)) s.page,
                 }.toList(),
         );
       case 'folder':
@@ -547,14 +544,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           await SubtitleStore.delete(s.id);
         }
       case 'remove':
+        final removable = saved.where((b) => !isCloudPage(b.url)).toList();
+        if (removable.isEmpty) return;
         if (!await confirmMany(
           context,
-          'Bỏ lưu ${saved.length} trang?',
+          'Bỏ lưu ${removable.length} trang?',
           'Các bộ phụ đề của trang vẫn được giữ trong danh sách.',
         )) {
           return;
         }
-        for (final b in saved) {
+        for (final b in removable) {
           final entry = _entries.firstWhere((e) => e.bookmark?.url == b.url);
           await Bookmarks.moveSubtitles(
             entry.subtitles.map((s) => s.id),
@@ -631,7 +630,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ),
     if (e.bookmark == null && e.page.startsWith('http'))
       const PopupMenuItem(value: 'page:save', child: Text('Lưu trang')),
-    if (e.bookmark != null)
+    if (e.bookmark != null && !isCloudPage(e.page))
       const PopupMenuItem(value: 'page:remove', child: Text('Bỏ lưu trang')),
   ];
 
@@ -1402,7 +1401,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 ),
               if (chosen.isNotEmpty)
                 const PopupMenuItem(value: 'delete', child: Text('Xoá phụ đề')),
-              if (widget.includeBookmarks && _pickedBookmarks.isNotEmpty)
+              if (widget.includeBookmarks &&
+                  _pickedBookmarks.any((b) => !isCloudPage(b.url)))
                 const PopupMenuItem(
                   value: 'remove',
                   child: Text('Bỏ lưu các trang'),
@@ -1753,7 +1753,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 final result = await resumeStoredSubtitles(context, s.id);
                 if (!context.mounted) return;
                 if (result == SubtitleResumeResult.needsSource &&
-                    s.page.startsWith('http')) {
+                    _canOpen(s.page)) {
                   Navigator.popUntil(context, (r) => r.isFirst);
                 } else if (result == SubtitleResumeResult.started ||
                     result == SubtitleResumeResult.alreadyRunning) {
@@ -1761,7 +1761,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 }
               },
             ),
-          if (saved?.page.startsWith('http') ?? false)
+          if (_canOpen(saved?.page ?? ''))
             IconButton(
               tooltip: 'Mở trang này để xem',
               icon: const Icon(Icons.open_in_browser),
@@ -1794,7 +1794,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
               }
             },
             itemBuilder: (_) => [
-              if (saved?.page.startsWith('http') ?? false)
+              if (_canOpen(saved?.page ?? ''))
                 const PopupMenuItem(
                   value: 'restart',
                   child: ListTile(

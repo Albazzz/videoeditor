@@ -19,6 +19,44 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test(
+    'Cloud subtitles follow the object through title and source changes',
+    () async {
+      const page = 'vsub-cloud:videos/clip.mp4';
+      const relay = 'http://127.0.0.1:47621/relay/c/videos/clip.mp4';
+      const direct = 'https://r2.example/bucket/videos/clip.mp4?new-signature';
+      final oldId = SubtitleStore.idFor('$page\n$relay');
+      await SubtitleStore.save(
+        SavedSubs(
+          id: oldId,
+          title: 'Tên cũ',
+          page: page,
+          source: relay,
+          pageTitle: 'Tên cũ',
+          language: 'vi',
+          updated: DateTime(2026, 11, 19),
+          cues: const [Cue(start: 1, end: 2, text: 'Một dòng')],
+          covered: const [(0, 2)],
+          duration: 100,
+        ),
+      );
+
+      expect(
+        SubtitleStore.idForVideo(page, direct),
+        SubtitleStore.idForVideo(page, relay),
+      );
+      final saved = await SubtitleStore.loadVideo(
+        page,
+        direct,
+        duration: 100,
+        pageTitle: 'Tên mới',
+      );
+      expect(saved?.id, oldId);
+      expect(saved?.cues.single.text, 'Một dòng');
+      expect(await SubtitleStore.loadVideo(page, relay, duration: 140), isNull);
+    },
+  );
+
   test('pages are marked with what the store holds for them', () async {
     const page = 'https://phim.example/xem/9';
     SavedSubs entry(String src, double until, {bool done = false}) => SavedSubs(

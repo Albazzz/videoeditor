@@ -14,7 +14,6 @@ void Function(String page, {bool resume})? mediaPageOpener;
 
 void requestOpenPage(String url) {
   if (isMediaPage(url)) {
-    takeRestart(url);
     mediaPageOpener?.call(url, resume: takeResume(url));
     return;
   }

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../services/bookmarks.dart';
+import '../services/cloud/cloud_library.dart';
 import '../services/open_page.dart';
 import '../services/retained_audio.dart';
 import 'picture_picker.dart';
@@ -371,7 +372,7 @@ class _BookmarksViewState extends State<BookmarksView> {
       case 'newtab':
         requestOpenPages([b.url]);
       case 'remove':
-        await Bookmarks.remove(b.url);
+        if (!isCloudPage(b.url)) await Bookmarks.remove(b.url);
     }
     await _load();
   }
@@ -394,14 +395,16 @@ class _BookmarksViewState extends State<BookmarksView> {
         if (folder.isNotEmpty) _expanded.add(folder);
         if (mounted) _rememberFolders();
       case 'remove':
+        final removable = chosen.where((b) => !isCloudPage(b.url)).toList();
+        if (removable.isEmpty) return;
         if (!await confirmMany(
           context,
-          'Xoá ${chosen.length} trang đã lưu?',
+          'Xoá ${removable.length} trang đã lưu?',
           'Phụ đề và bản dịch của các trang vẫn còn trong Kho phụ đề.',
         )) {
           return;
         }
-        for (final b in chosen) {
+        for (final b in removable) {
           await Bookmarks.remove(b.url);
         }
     }
@@ -444,12 +447,25 @@ class _BookmarksViewState extends State<BookmarksView> {
         child: PopupMenuButton<String>(
           tooltip: 'Sửa trang',
           onSelected: (v) => _pageAction(b, v),
-          itemBuilder: (_) => const [
-            PopupMenuItem(value: 'newtab', child: Text('Mở trong tab mới')),
-            PopupMenuItem(value: 'picture', child: Text('Đổi ảnh đại diện')),
-            PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
-            PopupMenuItem(value: 'move', child: Text('Chuyển vào thư mục…')),
-            PopupMenuItem(value: 'remove', child: Text('Xoá')),
+          itemBuilder: (_) => [
+            if (isCloudPage(b.url))
+              const PopupMenuItem(value: 'newtab', child: Text('Mở video'))
+            else
+              const PopupMenuItem(
+                value: 'newtab',
+                child: Text('Mở trong tab mới'),
+              ),
+            const PopupMenuItem(
+              value: 'picture',
+              child: Text('Đổi ảnh đại diện'),
+            ),
+            const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
+            const PopupMenuItem(
+              value: 'move',
+              child: Text('Chuyển vào thư mục…'),
+            ),
+            if (!isCloudPage(b.url))
+              const PopupMenuItem(value: 'remove', child: Text('Xoá')),
           ],
         ),
       ),
