@@ -101,6 +101,11 @@ class StorageQuota extends ChangeNotifier {
 
   bool holds(String id) => _reserved.containsKey(id);
 
+  void releaseReservation(String id) {
+    _reserved.remove(id);
+    notifyListeners();
+  }
+
   /// The upload ended. When it finished, its bytes are now an object.
   void release(String id, {int stored = 0}) {
     _reserved.remove(id);

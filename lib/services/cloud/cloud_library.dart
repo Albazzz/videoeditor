@@ -137,6 +137,7 @@ class CloudLibrary extends ChangeNotifier {
   DateTime? refreshedAt;
   int _successfulLists = 0;
   int get successfulLists => _successfulLists;
+  bool _partsMeasured = false;
 
   /// Unfinished uploads this device will carry on; never cleaned away.
   final keepUploads = <String>{};
@@ -213,6 +214,7 @@ class CloudLibrary extends ChangeNotifier {
       // Another bucket or key: what was listed no longer applies.
       videos = const [];
       refreshedAt = null;
+      _partsMeasured = false;
       problem = '';
     }
     _seenConfig = settings.config;
@@ -261,6 +263,7 @@ class CloudLibrary extends ChangeNotifier {
       final config = settings.config;
       final c = client();
       final objects = await c.listObjects();
+      _partsMeasured = true;
       final parts = await _unfinishedParts(c);
       final listed = await _build(c, objects);
       if (!identical(settings.config, config)) return;
@@ -286,6 +289,16 @@ class CloudLibrary extends ChangeNotifier {
     }
   }
 
+  Future<void> refreshQuota() async {
+    final before = successfulLists;
+    await refresh(force: true);
+    if (successfulLists <= before || !_partsMeasured || !configured) {
+      throw const R2Error(
+        'R2 chưa cho kiểm tra đủ dung lượng, gồm các lượt tải lên dở',
+      );
+    }
+  }
+
   /// A key may be allowed to read and write objects but not to list
   /// multipart uploads (R2 answers 403). Then unfinished parts count as 0
   /// instead of failing the whole listing.
@@ -299,6 +312,7 @@ class CloudLibrary extends ChangeNotifier {
       uploads = await c.listUploads();
     } on R2Error catch (e) {
       if (!_notAllowed(e)) rethrow;
+      _partsMeasured = false;
       AppLog.i(
         'cloud',
         'Không liệt kê được lượt tải lên dở (${e.status}), coi như 0: '
@@ -315,6 +329,7 @@ class CloudLibrary extends ChangeNotifier {
       } on R2Error catch (e) {
         if (e.missingUpload) continue;
         if (!_notAllowed(e)) rethrow;
+        _partsMeasured = false;
         AppLog.i(
           'cloud',
           'Không đọc được các phần của ${u.key} (${e.status}), coi như 0',

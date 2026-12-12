@@ -269,8 +269,10 @@ class CloudUploadButton extends StatelessWidget {
       for (final f in picked)
         if (f.path != null) f.path!,
     ];
-    if (paths.isEmpty) return;
-    await CloudUploads.instance.add(paths);
+    if (paths.isEmpty || !context.mounted) return;
+    final mode = await chooseUploadMode(context);
+    if (mode == null) return;
+    await CloudUploads.instance.add(paths, mode: mode);
     if (context.mounted) {
       toast(context, 'Đã xếp hàng ${paths.length} video tải lên Cloud');
     }

@@ -254,13 +254,20 @@ class _LocalListState extends State<_LocalList> {
       return;
     }
     final size = await item.file.length();
-    if (cloud.quota.measured && !cloud.quota.fits(size)) {
+    if (!mounted) return;
+    final mode = await chooseUploadMode(context);
+    if (mode == null) return;
+    if (!mode.compresses && cloud.quota.measured && !cloud.quota.fits(size)) {
       if (mounted) {
         toast(context, QuotaExceeded(size, cloud.quota.free).toString());
       }
       return;
     }
-    await CloudUploads.instance.add([item.file.path], names: [item.name]);
+    await CloudUploads.instance.add(
+      [item.file.path],
+      names: [item.name],
+      mode: mode,
+    );
     if (mounted) toast(context, 'Đã xếp hàng tải lên Cloud');
   }
 

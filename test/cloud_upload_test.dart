@@ -533,23 +533,26 @@ void main() {
     expect(lib.quota.projected, lessThanOrEqualTo(lib.quota.limit));
   });
 
-  test('a key not allowed to list multipart uploads still lists and uploads',
-      () async {
-    r2.denyMultipartList = true;
-    r2.objects['videos/abc.mp4'] = _bytes(1000);
-    await lib.refresh(force: true);
-    expect(lib.problem, isEmpty);
-    expect(lib.quota.measured, isTrue);
-    expect(lib.quota.objects, 1000);
-    expect(lib.videos.single.id, 'abc');
+  test(
+    'a key without multipart visibility can browse but cannot reserve space',
+    () async {
+      r2.denyMultipartList = true;
+      r2.objects['videos/abc.mp4'] = _bytes(1000);
+      await lib.refresh(force: true);
+      expect(lib.problem, isEmpty);
+      expect(lib.quota.measured, isTrue);
+      expect(lib.quota.objects, 1000);
+      expect(lib.videos.single.id, 'abc');
 
-    final f = await video('quyền hẹp.mp4', 2621440, 4);
-    final u = uploads();
-    await u.add([f.path]);
-    await settle(u);
-    expect(u.jobs.single.state, UploadState.done, reason: u.jobs.single.error);
-    expect(r2.objects[u.jobs.single.key], await f.readAsBytes());
-  });
+      final f = await video('quyền hẹp.mp4', 2621440, 4);
+      final u = uploads();
+      await u.add([f.path]);
+      await settle(u);
+      expect(u.jobs.single.state, UploadState.failed);
+      expect(u.jobs.single.error, contains('dung lượng'));
+      expect(r2.objects[u.jobs.single.key], isNull);
+    },
+  );
 
   test('stale uploads that cannot be aborted or read do not break listing',
       () async {

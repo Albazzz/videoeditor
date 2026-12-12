@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../services/cloud/cloud_upload.dart';
+import '../services/cloud/media_optimization.dart';
 import '../services/cloud/r2_usage.dart';
 import '../services/cloud/storage_quota.dart';
 import '../services/transfer/downloads.dart';
@@ -231,7 +232,7 @@ Widget _iconButton(IconData icon, String tip, VoidCallback onPressed) =>
 Widget uploadStatus(UploadJob job, CloudUploads queue) {
   final label = switch (job.state) {
     UploadState.waiting => 'Chờ tải lên Cloud',
-    UploadState.preparing => 'Đang chuẩn bị (đọc video, làm ảnh nhỏ)…',
+    UploadState.preparing => 'Đang chuẩn bị · ${job.mode.label}…',
     UploadState.uploading =>
       'Đang tải lên · ${transferText(job.sent, job.size, job.speed)}',
     UploadState.paused =>
@@ -240,7 +241,9 @@ Widget uploadStatus(UploadJob job, CloudUploads queue) {
     UploadState.done => 'Đã có trên Cloud',
   };
   return TransferLine(
-    label: label,
+    label: job.sourceSize > 0 && job.sourceSize != job.size
+        ? '$label · ${formatBytes(job.sourceSize)} → ${formatBytes(job.size)}'
+        : label,
     progress:
         job.state == UploadState.preparing || job.state == UploadState.waiting
         ? null
@@ -258,6 +261,52 @@ Widget uploadStatus(UploadJob job, CloudUploads queue) {
     ],
   );
 }
+
+Future<UploadMode?> chooseUploadMode(
+  BuildContext context, {
+  bool replacing = false,
+  UploadMode initial = UploadMode.faststart,
+}) => showDialog<UploadMode>(
+  context: context,
+  builder: (context) {
+    var selected = initial;
+    return StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
+        title: Text(replacing ? 'Tối ưu video' : 'Chế độ tải lên'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final mode in UploadMode.values)
+                if (!replacing || mode != UploadMode.original)
+                  ListTile(
+                    selected: selected == mode,
+                    leading: Icon(
+                      selected == mode
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    ),
+                    title: Text(mode.label),
+                    subtitle: Text(mode.description),
+                    onTap: () => setState(() => selected = mode),
+                  ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, selected),
+            child: Text(replacing ? 'Tối ưu' : 'Tải lên'),
+          ),
+        ],
+      ),
+    );
+  },
+);
 
 /// A download's state, with pause / carry on / stop.
 Widget downloadStatus(DownloadTask t, Downloads downloads) {

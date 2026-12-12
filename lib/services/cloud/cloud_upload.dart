@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../app_log.dart';
 import 'cloud_library.dart';
 import 'media_probe.dart';
+import 'media_optimization.dart';
 import 'r2_client.dart';
 import 'r2_usage.dart';
 import 'storage_quota.dart';
@@ -26,6 +27,8 @@ class UploadJob {
     required this.name,
     this.state = UploadState.waiting,
     this.size = 0,
+    this.sourceSize = 0,
+    this.mode = UploadMode.faststart,
     this.uploadPath = '',
     this.thumbPath = '',
     this.uploadId,
@@ -46,6 +49,8 @@ class UploadJob {
   final String path, name;
   UploadState state;
   int size;
+  int sourceSize;
+  final UploadMode mode;
   String uploadPath, thumbPath;
   String? uploadId;
   int partSize;
@@ -64,7 +69,13 @@ class UploadJob {
     return e.isEmpty ? '.mp4' : e;
   }
 
-  String get key => '$kCloudPrefix$id$ext';
+  String get key {
+    final preparedExt = p.extension(uploadPath).toLowerCase();
+    return '$kCloudPrefix$id${preparedExt.isEmpty ? ext : preparedExt}';
+  }
+
+  String get contentType =>
+      contentTypeFor(uploadPath.isEmpty ? path : uploadPath);
   double? get progress => size <= 0 ? null : (sent / size).clamp(0, 1);
   bool get active =>
       state == UploadState.preparing || state == UploadState.uploading;
@@ -75,6 +86,8 @@ class UploadJob {
     'name': name,
     'state': state.name,
     'size': size,
+    'sourceSize': sourceSize,
+    'mode': mode.name,
     'uploadPath': uploadPath,
     'thumbPath': thumbPath,
     'uploadId': uploadId,
@@ -97,6 +110,9 @@ class UploadJob {
       orElse: () => UploadState.waiting,
     ),
     size: (j['size'] as num?)?.toInt() ?? 0,
+    sourceSize:
+        (j['sourceSize'] as num?)?.toInt() ?? (j['size'] as num?)?.toInt() ?? 0,
+    mode: UploadMode.fromName(j['mode']),
     uploadPath: '${j['uploadPath'] ?? ''}',
     thumbPath: '${j['thumbPath'] ?? ''}',
     uploadId: j['uploadId'] as String?,
@@ -137,6 +153,7 @@ class CloudUploads extends ChangeNotifier {
   final CloudLibrary library;
   final File? _fileOverride;
   final _jobs = <UploadJob>[];
+  Set<String> _keptIds = {};
   List<UploadJob> get jobs => List.unmodifiable(_jobs);
   bool _loaded = false;
   UploadJob? _running;
@@ -187,12 +204,14 @@ class CloudUploads extends ChangeNotifier {
   }
 
   void _keepIds() {
+    final next = {
+      for (final j in _jobs)
+        if (j.uploadId != null && j.state != UploadState.done) j.uploadId!,
+    };
     library.keepUploads
-      ..clear()
-      ..addAll([
-        for (final j in _jobs)
-          if (j.uploadId != null && j.state != UploadState.done) j.uploadId!,
-      ]);
+      ..removeAll(_keptIds)
+      ..addAll(next);
+    _keptIds = next;
   }
 
   Future<void> _save() async {
@@ -214,19 +233,26 @@ class CloudUploads extends ChangeNotifier {
 
   /// Queues files to upload. [names] are the names shown (default: file
   /// name).
-  Future<void> add(List<String> paths, {List<String>? names}) async {
+  Future<void> add(
+    List<String> paths, {
+    List<String>? names,
+    UploadMode mode = UploadMode.faststart,
+  }) async {
     await load();
     for (var i = 0; i < paths.length; i++) {
       final path = paths[i];
       if (jobFor(path) != null) continue;
       final f = File(path);
       if (!await f.exists()) continue;
+      final size = await f.length();
       _jobs.add(
         UploadJob(
           id: newCloudId(),
           path: path,
           name: names != null && i < names.length ? names[i] : p.basename(path),
-          size: await f.length(),
+          size: size,
+          sourceSize: size,
+          mode: mode,
         ),
       );
     }
@@ -241,7 +267,7 @@ class CloudUploads extends ChangeNotifier {
     job.state = UploadState.paused;
     job.error = '';
     if (identical(job, _running)) _cancel?.cancel();
-    library.quota.release(job.uploadId ?? job.id);
+    library.quota.releaseReservation(job.uploadId ?? job.id);
     unawaited(_save());
     notifyListeners();
   }
@@ -264,14 +290,12 @@ class CloudUploads extends ChangeNotifier {
     final job = _jobs.where((j) => j.id == id).firstOrNull;
     if (job == null) return;
     _jobs.remove(job);
-    if (identical(job, _running)) _cancel?.cancel();
-    library.quota.release(job.uploadId ?? job.id);
-    if (job.uploadId != null && job.state != UploadState.done) {
-      try {
-        await library.client().abortUpload(job.key, job.uploadId!);
-      } catch (_) {}
+    if (identical(job, _running)) {
+      _cancel?.cancel();
+    } else {
+      await _abortFailed(job);
+      await _dropTemps(job);
     }
-    await _dropTemps(job);
     await _save();
     notifyListeners();
   }
@@ -305,7 +329,6 @@ class CloudUploads extends ChangeNotifier {
 
   Future<void> _run(UploadJob job) async {
     final cancel = _cancel = R2Cancel();
-    final reserveId = job.uploadId ?? job.id;
     try {
       if (!library.configured) {
         throw const R2Error(
@@ -319,7 +342,16 @@ class CloudUploads extends ChangeNotifier {
             'trong Cài đặt Cloud để tải lên bằng 4G)';
         return;
       }
-      if (job.uploadPath.isEmpty) await _prepare(job);
+      if (job.uploadPath.isEmpty || !await File(job.uploadPath).exists()) {
+        if (job.uploadId != null) {
+          await library.client().abortUpload(job.key, job.uploadId!);
+          library.quota.release(job.uploadId!);
+          job.uploadId = null;
+          job.parts.clear();
+        }
+        await _prepare(job, cancel);
+      }
+      if (cancel.cancelled) throw const _Stop();
       if (job.state != UploadState.waiting &&
           job.state != UploadState.preparing) {
         throw const _Stop();
@@ -331,8 +363,8 @@ class CloudUploads extends ChangeNotifier {
       final total = job.size + thumbBytes + 4096;
       // Fresh numbers before taking space (another device may have
       // uploaded since).
-      await library.refresh(force: true);
-      library.quota.reserve(reserveId, total);
+      await library.refreshQuota();
+      library.quota.reserve(job.uploadId ?? job.id, total);
       job.state = UploadState.uploading;
       notifyListeners();
       if (job.size <= singlePutLimit) {
@@ -368,7 +400,7 @@ class CloudUploads extends ChangeNotifier {
         contentType: 'application/json',
       );
       final stored = job.size + thumbBytes + meta.length;
-      library.quota.release(job.uploadId ?? reserveId, stored: stored);
+      library.quota.release(job.uploadId ?? job.id, stored: stored);
       await library.added(
         CloudVideo(
           id: job.id,
@@ -392,55 +424,104 @@ class CloudUploads extends ChangeNotifier {
       job.state = UploadState.failed;
       job.error = e.toString();
     } on R2Error catch (e) {
-      library.quota.release(job.uploadId ?? reserveId);
       if (e.code == 'Cancelled' || cancel.cancelled) return;
+      await _abortFailed(job);
       job.state = UploadState.failed;
       job.error = e.message;
       AppLog.e('cloud', 'Tải lên ${job.name} lỗi: ${e.message}');
     } catch (e) {
-      library.quota.release(job.uploadId ?? reserveId);
       if (cancel.cancelled) return;
+      await _abortFailed(job);
       job.state = UploadState.failed;
       job.error = '$e';
       AppLog.e('cloud', 'Tải lên ${job.name} lỗi: $e');
     } finally {
+      if (!_jobs.contains(job)) {
+        await _abortFailed(job);
+        await _dropTemps(job);
+      }
       job.speed = 0;
       await R2Usage.instance.save();
       if (_jobs.contains(job)) await _save();
     }
   }
 
-  Future<void> _prepare(UploadJob job) async {
+  Future<void> _abortFailed(UploadJob job) async {
+    final id = job.uploadId;
+    if (id == null) {
+      library.quota.release(job.id);
+      return;
+    }
+    try {
+      await library.client().abortUpload(job.key, id);
+      library.quota.release(id);
+      job.uploadId = null;
+      job.parts.clear();
+    } catch (_) {
+      AppLog.e('cloud', 'R2 chưa xác nhận huỷ lượt tải lên dở');
+    }
+  }
+
+  Future<void> _prepare(UploadJob job, R2Cancel cancel) async {
     job.state = UploadState.preparing;
     notifyListeners();
     var path = job.path;
+    job.sourceSize = await File(job.path).length();
     if (prepareMedia) {
       final tmp = await getTemporaryDirectory();
-      job.info ??= await MediaProbe.info(job.path);
-      // A player can start a file only once it has read its index: move
-      // it to the front when it is at the end (copy, no re-encoding).
-      if ({'.mp4', '.m4v', '.mov'}.contains(job.ext) &&
-          await moovFirst(File(job.path)) == false) {
-        final out = p.join(tmp.path, 'upload_${job.id}${job.ext}');
-        if (await MediaProbe.faststart(job.path, out)) {
-          path = out;
-          job.temps = [...job.temps, out];
-        } else {
-          AppLog.i('cloud', 'Không chuyển được chỉ mục lên đầu: ${job.name}');
+      job.info = await MediaProbe.info(job.path);
+      final info = job.info;
+      if (info != null &&
+          job.mode != UploadMode.original &&
+          !cancel.cancelled) {
+        final ext = job.mode.compresses ? '.mp4' : job.ext;
+        final out = File(p.join(tmp.path, 'upload_${job.id}$ext'));
+        try {
+          final optimized = await MediaOptimization.prepare(
+            File(job.path),
+            out,
+            job.mode,
+            info: info,
+            cancelled: () => cancel.cancelled,
+            checkKeyframes: Platform.isWindows && job.mode.compresses,
+          );
+          if (optimized != null) {
+            path = out.path;
+            job.info = optimized;
+            job.temps = [...job.temps, path];
+          } else if (!cancel.cancelled &&
+              (job.mode.compresses || info.faststart == false)) {
+            AppLog.i('cloud', 'Dùng bản gốc vì không tối ưu được ${job.name}');
+          }
+        } catch (e) {
+          AppLog.e('cloud', 'Dùng bản gốc sau lỗi chuẩn bị (${e.runtimeType})');
         }
       }
-      final thumb = p.join(tmp.path, 'upload_${job.id}.jpg');
-      if (await MediaProbe.thumbnail(
-        job.path,
-        thumb,
-        duration: job.info?.duration ?? 0,
-      )) {
-        job.thumbPath = thumb;
-        job.temps = [...job.temps, thumb];
+      if (!cancel.cancelled && await hasTemporarySpace(tmp, 1024 * 1024)) {
+        final thumb = File(p.join(tmp.path, 'upload_${job.id}.jpg'));
+        if (await MediaProbe.thumbnail(
+          path,
+          thumb.path,
+          duration: job.info?.duration ?? 0,
+        )) {
+          job.thumbPath = thumb.path;
+          job.temps = [...job.temps, thumb.path];
+        } else if (await thumb.exists()) {
+          await thumb.delete();
+        }
       }
+    }
+    if (cancel.cancelled) {
+      await _dropTemps(job);
+      job.thumbPath = '';
+      throw const _Stop();
     }
     job.uploadPath = path;
     job.size = await File(path).length();
+    AppLog.i(
+      'cloud',
+      '${job.mode.label} · ${formatBytes(job.sourceSize)} → ${formatBytes(job.size)}',
+    );
     await _save();
   }
 
@@ -458,7 +539,7 @@ class CloudUploads extends ChangeNotifier {
       await library.client().putFile(
         job.key,
         File(job.uploadPath),
-        contentType: contentTypeFor(job.path),
+        contentType: job.contentType,
         cancel: cancel,
         onSent: (s) => _progress(job, s, clock, 0),
       );
@@ -473,7 +554,7 @@ class CloudUploads extends ChangeNotifier {
         if (job.uploadId == null) {
           final id = await c.createUpload(
             job.key,
-            contentType: contentTypeFor(job.path),
+            contentType: job.contentType,
           );
           library.quota.rename(job.id, id);
           job.uploadId = id;
