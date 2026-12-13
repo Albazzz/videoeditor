@@ -55,6 +55,15 @@ class _Computer implements PcSyncHandler {
 }
 
 void main() {
+  test('v1 subtitle data and context round trip', () {
+    final old = SavedSubs.fromJson({'id': 'movie'});
+    expect(old.filmContext, isEmpty);
+    final edited = old.withContext('Mai là chị').withTitle('Phim');
+    expect(
+      decodeResultsFile(encodeResultsFile([edited])).single.filmContext,
+      'Mai là chị',
+    );
+  });
   test('encrypted jobs hide headers and still accept v1', () async {
     const job = PcJob(
       id: 'x',

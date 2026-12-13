@@ -15,6 +15,8 @@ Future<void> showSubtitleRevision(
   int? initialIndex,
   Cue? initialCue,
   bool onlyMissing = false,
+  String filmContext = '',
+  bool all = false,
 }) => showModalBottomSheet<void>(
   context: context,
   isScrollControlled: true,
@@ -27,6 +29,8 @@ Future<void> showSubtitleRevision(
     initialIndex: initialIndex,
     initialCue: initialCue,
     onlyMissing: onlyMissing,
+    filmContext: filmContext,
+    all: all,
   ),
 );
 
@@ -39,8 +43,11 @@ class _RevisionSheet extends StatefulWidget {
     this.initialIndex,
     this.initialCue,
     this.onlyMissing = false,
+    required this.filmContext,
+    required this.all,
   });
-  final String videoId, language;
+  final String videoId, language, filmContext;
+  final bool all;
 
   /// Opened from "N câu chưa dịch": only those lines, never the rest.
   final bool onlyMissing;
@@ -73,7 +80,9 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       if (cues[i].source.isNotEmpty && cues[i].text == cues[i].source) i,
   ];
   late final int _missingCount = _missingIn(_basis).length;
-  late String _scope = widget.onlyMissing
+  late String _scope = widget.all
+      ? 'all'
+      : widget.onlyMissing
       ? 'missing'
       : _initialIndex != null
       ? 'one'
@@ -141,6 +150,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       force: true,
       videoId: widget.videoId,
       additionalInstruction: _instruction.text.trim(),
+      filmContext: widget.filmContext,
       contextBefore: nearby,
     );
     _translator = translator;

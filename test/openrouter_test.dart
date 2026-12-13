@@ -67,6 +67,18 @@ OpenRouterTranslator make(http.Client client, {int maxLines = 3}) =>
 
 void main() {
   setUp(OpenRouterTranslator.resetRateLimits);
+  test('edited film context replaces the previous system reference', () {
+    final t = OpenRouterTranslator(
+      apiKey: '',
+      model: 'test',
+      filmContext: 'An là chị',
+    );
+    expect(t.messages(['An'], 'en').first['content'], contains('An là chị'));
+    t.setFilmContext('An là em');
+    final prompt = t.messages(['An'], 'en').first['content']!;
+    expect(prompt, contains('An là em'));
+    expect(prompt, isNot(contains('An là chị')));
+  });
   test(
     'report contains three neighbours on each side and request provenance',
     () {

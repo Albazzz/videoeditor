@@ -84,6 +84,7 @@ abstract class Translator {
     bool force = false,
     String videoId = '',
     String additionalInstruction = '',
+    String filmContext = '',
     List<(String, String)> contextBefore = const [],
     bool forPage = false,
   }) {
@@ -92,6 +93,7 @@ abstract class Translator {
     if (cloud != null && appSettings.useCloud) {
       final other = cloud == kVercel ? kOpenRouter : kVercel;
       return OpenRouterTranslator(
+        filmContext: filmContext,
         review: !forPage && appSettings.aiReview,
         fallback:
             appSettings.aiFallback &&
@@ -99,6 +101,7 @@ abstract class Translator {
                 appSettings.keyFor(other).isNotEmpty
             ? OpenRouterTranslator(
                 provider: other,
+                filmContext: filmContext,
                 model: appSettings.modelFor(other),
                 apiKey: appSettings.keyFor(other),
                 videoId: videoId,

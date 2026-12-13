@@ -1692,7 +1692,54 @@ class _SubtitleViewState extends State<_SubtitleView> {
     }
   }
 
-  Future<void> _revise({int? index, bool onlyMissing = false}) async {
+  Future<void> _editContext() async {
+    final s = saved!;
+    final controller = TextEditingController(text: s.filmContext);
+    final choice = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bối cảnh phim'),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: controller,
+            minLines: 4,
+            maxLines: 10,
+            maxLength: 2400,
+            decoration: const InputDecoration(
+              hintText: 'Tên nhân vật, quan hệ, cách xưng hô và thuật ngữ…',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Huỷ'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Lưu'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Dịch lại với bối cảnh này'),
+          ),
+        ],
+      ),
+    );
+    final value = controller.text.trim();
+    if (choice == null || !mounted) return;
+    final latest = await SubtitleStore.load(s.id) ?? s;
+    ActiveWork.find(s.id)?.session.editContext(value);
+    await _store(latest.withContext(value));
+    if (choice && mounted) await _revise(all: true);
+  }
+
+  Future<void> _revise({
+    int? index,
+    bool onlyMissing = false,
+    bool all = false,
+  }) async {
     final selected = index == null ? null : cues[index];
     final id = saved?.id ?? 'file:${widget.item!.file.absolute.path}';
     final language =
@@ -1705,6 +1752,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
       initialIndex: index,
       initialCue: selected,
       onlyMissing: onlyMissing,
+      filmContext: saved?.filmContext ?? '',
+      all: all,
       currentCues: () => List.of(ActiveWork.find(id)?.session.cues ?? cues),
       onApply: _storeCues,
     );
@@ -1873,6 +1922,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
                   await _changeLanguage();
                 case 'rename':
                   await _rename();
+                case 'context':
+                  await _editContext();
                 case 'reports':
                   try {
                     final message = await TranslationReports.export();
@@ -1888,6 +1939,14 @@ class _SubtitleViewState extends State<_SubtitleView> {
               }
             },
             itemBuilder: (_) => [
+              if (saved != null)
+                const PopupMenuItem(
+                  value: 'context',
+                  child: ListTile(
+                    leading: Icon(Icons.menu_book),
+                    title: Text('Bối cảnh phim'),
+                  ),
+                ),
               const PopupMenuItem(
                 value: 'reports',
                 child: ListTile(

@@ -257,6 +257,14 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
           ),
           if (provider != null) ...[
             SwitchListTile(
+              title: const Text('Bối cảnh phim · Dịch kỹ'),
+              subtitle: const Text(
+                'AI đọc lời gốc và mô tả trang. iPhone đợi nghe 5 phút đầu rồi cập nhật mỗi 20 phút. Máy tính nghe hết trước khi dịch. Với 40 lượt dịch, riêng bối cảnh thêm khoảng 12.000–24.000 token đầu vào, cộng chi phí đọc lời gốc và soạn tóm tắt theo giá model.',
+              ),
+              value: appSettings.filmPlanning,
+              onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
+            ),
+            SwitchListTile(
               title: const Text('Dùng nhà cung cấp dự phòng'),
               subtitle: const Text(
                 'Khi gặp lỗi 429, gửi câu sang OpenRouter hoặc Vercel nếu bạn đã lưu cả hai key.',

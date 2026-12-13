@@ -215,11 +215,12 @@ class SavedSubs implements SubsHeader {
     this.imported = false,
     this.source = '',
     this.pageTitle = '',
+    this.filmContext = '',
   });
 
   /// The page's own title when the subtitles were made: [title] may be
   /// renamed, this tells episodes on one page apart.
-  final String pageTitle;
+  final String pageTitle, filmContext;
 
   @override
   final String id;
@@ -249,6 +250,21 @@ class SavedSubs implements SubsHeader {
   /// Read from a subtitle file instead of made from the audio.
   final bool imported;
 
+  SavedSubs withContext(String value) => SavedSubs(
+    id: id,
+    title: title,
+    page: page,
+    source: source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: covered,
+    duration: duration,
+    complete: complete,
+    imported: imported,
+    pageTitle: pageTitle,
+    filmContext: value,
+  );
   SavedSubs withTitle(String newTitle) => SavedSubs(
     id: id,
     title: newTitle,
@@ -262,6 +278,7 @@ class SavedSubs implements SubsHeader {
     complete: complete,
     imported: imported,
     pageTitle: pageTitle,
+    filmContext: filmContext,
   );
 
   /// Lines still in the original language (translation failed or was
@@ -282,6 +299,7 @@ class SavedSubs implements SubsHeader {
     complete: complete,
     imported: imported,
     pageTitle: pageTitle,
+    filmContext: filmContext,
   );
 
   bool get canResume => !imported && (!isWholeVideo || untranslated > 0);
@@ -299,6 +317,7 @@ class SavedSubs implements SubsHeader {
     complete: complete,
     imported: imported,
     pageTitle: pageTitle,
+    filmContext: filmContext,
   );
 
   /// A temporary playback connection; the subtitle/audio identity stays fixed.
@@ -315,6 +334,7 @@ class SavedSubs implements SubsHeader {
     complete: complete,
     imported: imported,
     pageTitle: pageTitle,
+    filmContext: filmContext,
   );
 
   bool get isWholeVideo =>
@@ -345,6 +365,7 @@ class SavedSubs implements SubsHeader {
     'complete': complete,
     'imported': imported,
     if (pageTitle.isNotEmpty) 'pageTitle': pageTitle,
+    if (filmContext.isNotEmpty) 'filmContext': filmContext,
     'covered': [
       for (final r in covered) [_ms(r.$1), _ms(r.$2)],
     ],
@@ -376,6 +397,7 @@ class SavedSubs implements SubsHeader {
       duration: (j['duration'] as num?)?.toDouble() ?? 0,
       complete: j['complete'] == true,
       imported: j['imported'] == true,
+      filmContext: j['filmContext'] as String? ?? '',
       pageTitle: (j['pageTitle'] as String?) ?? '',
       covered: [
         for (final r in (j['covered'] as List? ?? const []))
@@ -947,6 +969,9 @@ class SessionSaver {
           cues: cues,
           covered: covered,
           duration: length > 0 ? length : (previous?.duration ?? 0),
+          filmContext: session.filmContext.isNotEmpty
+              ? session.filmContext
+              : previous?.filmContext ?? '',
           complete: session.hasWholeVideo || (previous?.complete ?? false),
           pageTitle: pageTitle.isNotEmpty
               ? pageTitle

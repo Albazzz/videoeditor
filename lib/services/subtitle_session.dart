@@ -182,6 +182,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     Translator? translator,
     this.onCue,
     SavedSubs? saved,
+    String initialContext = '',
+    this.filmDescription = '',
     List<Cue> initialCues = const [],
     List<(double, double)> initialCovered = const [],
     this._mode = SubtitleMode.whole,
@@ -208,6 +210,13 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         (saved.source != input || saved.id != this.videoId)) {
       throw ArgumentError('Phụ đề đã lưu thuộc video khác');
     }
+    filmContext = saved?.filmContext ?? initialContext;
+    if (_translator case final OpenRouterTranslator ai)
+      ai.setFilmContext(filmContext);
+    _planning =
+        appSettings.filmPlanning &&
+        filmContext.isEmpty &&
+        _translator is OpenRouterTranslator;
     cues.addAll(saved?.cues ?? initialCues);
     _covered.addAll(saved?.covered ?? initialCovered);
   }
@@ -215,7 +224,69 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   static Future<AsrWorker> _spawn(String lang) async =>
       AsrWorker.spawn(await ModelStore.config(lang));
 
-  final String input, videoId;
+  final String input, videoId, filmDescription;
+  String filmContext = '';
+  bool _planning = false, _writingContext = false;
+  double _nextContext = 300;
+  bool get _holdTranslation => _planning && filmContext.isEmpty;
+  void editContext(String value) {
+    _planning = false;
+    filmContext = value;
+    if (_translator case final OpenRouterTranslator ai)
+      ai.setFilmContext(value);
+    cueRevision++;
+    _retranslate();
+    notifyListeners();
+  }
+
+  void _planFilm({bool finalPass = false}) {
+    final ai = _translator;
+    if (!_planning ||
+        _writingContext ||
+        ai is! OpenRouterTranslator ||
+        stopped ||
+        _disposed)
+      return;
+    final end = covered.firstOrNull;
+    final heard = end != null && end.$1 < 1 ? end.$2 : 0.0;
+    if (!finalPass && (Platform.isWindows || heard < _nextContext)) return;
+    if (finalPass && filmContext.isNotEmpty && heard < _nextContext) return;
+    if (cues.isEmpty) {
+      if (finalPass) _planning = false;
+      return;
+    }
+    _writingContext = true;
+    final start = filmContext.isEmpty ? 0 : _nextContext - 1200;
+    final lines = [
+      for (final c in cues)
+        if (c.source.isNotEmpty &&
+            c.start >= start &&
+            (finalPass || c.start < heard))
+          c.source,
+    ];
+    _nextContext = heard + 1200;
+    _set('Đang soạn bối cảnh phim…');
+    unawaited(() async {
+      try {
+        final text = await ai.summarize(audioTitle, filmDescription, lines);
+        if (!_planning || _disposed || stopped) return;
+        if (text.isEmpty) throw StateError('Trống');
+        filmContext = text;
+        ai.setFilmContext(text);
+        cueRevision++;
+      } catch (_) {
+        _planning = false;
+        AppLog.i('dịch', 'Chưa soạn được bối cảnh, tiếp tục dịch câu');
+      } finally {
+        _writingContext = false;
+        if (!_disposed && !stopped) {
+          _retranslate();
+          notifyListeners();
+        }
+      }
+    }());
+  }
+
   final RetainedAudioStore audioStore;
   final bool retainedOnly;
   final bool _usesDefaultWorker;
@@ -428,7 +499,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
 
   SessionActivity get activity {
     if (error != null) return SessionActivity.failed;
-    if (_audioTask != null) {
+    if (_writingContext || _audioTask != null) {
       return SessionActivity.working;
     }
     if ((finished || needsAudioSource) &&
@@ -874,6 +945,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _queueCue(Cue cue, String lang) {
+    if (_holdTranslation) return;
     final key = '$lang|${cue.source}';
     final id = (cue.start, cue.source);
     if (stopped ||
@@ -1048,6 +1120,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     );
     if (plans.isEmpty && _runs.isEmpty) {
       if (_audioTask != null) return;
+      _planFilm(finalPass: true);
       if (hasWholeVideo) {
         if (!finished)
           _timing('Nhận dạng ${_recognizing.elapsedMilliseconds} ms hoạt động');
@@ -1219,6 +1292,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         r.releaseRecognition = null;
         r.pending--;
         r.processedUntil = event.until;
+        _planFilm();
         if (event.last || (r.lastSent && r.pending <= 0)) {
           _finish(r, '');
           return;

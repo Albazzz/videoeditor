@@ -187,6 +187,7 @@ class PcLink {
                 );
           return PcJob(
             id: info.id,
+            filmContext: (await SubtitleStore.load(info.id))?.filmContext ?? '',
             page: info.page,
             source: fromCloud
                 ? cloud

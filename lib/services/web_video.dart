@@ -13,6 +13,7 @@ class WebVideo {
     this.area = 0,
     this.muted = false,
     this.elementId = '',
+    this.description = '',
   });
 
   /// Stream URL (mp4 / m3u8). Empty or `blob:` when the site hides it.
@@ -23,7 +24,7 @@ class WebVideo {
 
   /// URL of the frame that holds the video (used as Referer).
   final String page;
-  final String userAgent;
+  final String userAgent, description;
 
   /// Subtitle lines the frame currently holds. Fewer than the app has means
   /// the frame was reloaded and needs them again.
@@ -81,6 +82,7 @@ class WebVideo {
       paused: message['paused'] == true,
       duration: num0(message['dur']),
       page: '${message['page'] ?? ''}',
+      description: '${message['description'] ?? ''}',
       userAgent: '${message['ua'] ?? ''}',
       cueCount: num0(message['n']).toInt(),
       area: num0(message['area']).toInt(),
@@ -458,6 +460,11 @@ const String kPageScript = r'''
         dur: isFinite(v.duration) ? v.duration : 0,
         page: location.href,
         ua: navigator.userAgent,
+        description: (function(){
+          try {
+            return Array.from(document.querySelectorAll('meta[property="og:description"],meta[name="description"],meta[name="keywords"],meta[property="video:actor"]')).map(function(m){return m.content;}).join(' ').slice(0,1200);
+          } catch(e) {return '';}
+        })(),
         n: (!cueSource || cueSource === src) && (!cueElement || cueElement === elementId(v)) ? cues.length : 0,
         area: Math.round(w * h),
         muted: !!v.muted

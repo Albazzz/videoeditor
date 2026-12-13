@@ -335,6 +335,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         source: q.job.source,
         title: q.job.title,
         pageTitle: q.job.pageTitle,
+        filmContext: q.job.filmContext,
         headers: q.job.headers,
         duration: q.job.duration,
         language: q.job.language,
@@ -403,7 +404,11 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       await _finishRun(q);
       return;
     }
-    final translator = Translator.create(force: true, videoId: q.job.id);
+    final translator = Translator.create(
+      force: true,
+      videoId: q.job.id,
+      filmContext: saved.filmContext,
+    );
     try {
       final sources = [
         for (final c in saved.cues) c.source.isEmpty ? c.text : c.source,
@@ -511,6 +516,9 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
               : job.language,
           videoId: job.id,
           headers: job.headers,
+          initialContext: job.filmContext.isNotEmpty
+              ? job.filmContext
+              : before?.filmContext ?? '',
           initialCues: before?.cues ?? const [],
           initialCovered: q.mode == PcRunMode.redo
               ? const []
@@ -660,6 +668,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     source: source ?? job.source,
     title: job.title,
     pageTitle: job.pageTitle,
+    filmContext: job.filmContext,
     headers: headers ?? job.headers,
     duration: duration ?? job.duration,
     language: job.language,

@@ -1395,6 +1395,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       videoId: id,
       language: appSettings.language,
       headers: video.headers(cookies),
+      filmDescription: video.description,
       saved: saved?.forSource(video.src),
       mode: _mode,
     )..addListener(_onSession);

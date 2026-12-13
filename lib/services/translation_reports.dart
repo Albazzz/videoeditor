@@ -50,7 +50,7 @@ class TranslationReports {
     );
     if (path == null) return 'Đã huỷ';
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux)
-      await File(path).writeAsBytes(bytes);
+      await File.fromUri(path).writeAsBytes(bytes);
     return 'Đã lưu báo cáo dịch sai';
   }
 }

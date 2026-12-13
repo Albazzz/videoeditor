@@ -111,6 +111,7 @@ class PcJob {
     required this.source,
     this.title = '',
     this.pageTitle = '',
+    this.filmContext = '',
     this.headers = const {},
     this.duration = 0,
     this.language = 'auto',
@@ -119,7 +120,7 @@ class PcJob {
 
   /// The subtitle store's id on the phone; results come back under it.
   final String id;
-  final String page, source, title, pageTitle, language;
+  final String page, source, title, pageTitle, language, filmContext;
 
   /// What the phone's browser sent for this video (user agent, referer,
   /// cookies): signed links often only answer with them.
@@ -135,6 +136,7 @@ class PcJob {
     'source': source,
     'title': title,
     'pageTitle': pageTitle,
+    if (filmContext.isNotEmpty) 'filmContext': filmContext,
     'headers': headers,
     'duration': duration,
     'language': language,
@@ -148,6 +150,7 @@ class PcJob {
     page: '${j['page'] ?? ''}',
     source: '${j['source'] ?? ''}',
     title: '${j['title'] ?? ''}',
+    filmContext: j['filmContext'] as String? ?? '',
     pageTitle: '${j['pageTitle'] ?? ''}',
     headers: {
       for (final e in ((j['headers'] as Map?) ?? const {}).entries)
@@ -617,6 +620,9 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
       : theirs.language;
   return SavedSubs(
     id: mine.id,
+    filmContext: theirs.filmContext.isNotEmpty
+        ? theirs.filmContext
+        : mine.filmContext,
     title: mine.title.isNotEmpty ? mine.title : theirs.title,
     page: mine.page.isNotEmpty ? mine.page : theirs.page,
     source: mine.source.isNotEmpty ? mine.source : theirs.source,

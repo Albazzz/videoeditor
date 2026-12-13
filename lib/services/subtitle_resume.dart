@@ -127,7 +127,7 @@ class SubtitleResume {
               session: session,
               page: saved.page,
               title: saved.title,
-              source: saved.source,
+              source: cached?.url ?? saved.source,
               videoId: saved.id,
               pageTitle: saved.pageTitle,
               duration: () => session.duration,
