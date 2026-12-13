@@ -500,8 +500,9 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                                 q.job.page,
                                 q.job.duration,
                               );
-                              if (fresh != null)
+                              if (fresh != null) {
                                 await _queue.useFreshLink(q, fresh);
+                              }
                             },
                           ),
                         if (s.state == PcJobState.failed)

@@ -540,8 +540,9 @@ class OpenRouterTranslator implements Translator {
                   );
                 } else {
                   if (_done.length > 3000) _done.clear();
-                  if (items[i].text.length <= 4)
+                  if (items[i].text.length <= 4) {
                     _done['${items[i].lang}|${items[i].text}'] = t;
+                  }
                   _doneCount++;
                   _recent.add((
                     items[i].text,
@@ -731,8 +732,9 @@ class OpenRouterTranslator implements Translator {
           retryAfter(res.headers['retry-after'], '') ?? retryDelay,
         );
       }
-      if (res.statusCode != 200)
+      if (res.statusCode != 200) {
         throw OpenRouterError('Không thể rà nội dung (HTTP ${res.statusCode})');
+      }
       return (jsonDecode(
                 utf8.decode(res.bodyBytes),
               )['choices'][0]['message']['content']
@@ -1035,11 +1037,12 @@ class OpenRouterTranslator implements Translator {
               backup._release();
             }
             for (var i = 0; i < lines.length; i++) {
-              if (out[i] != null)
+              if (out[i] != null) {
                 _traces[(lines[i], out[i]!)] = backup.traceFor(
                   lines[i],
                   out[i]!,
                 );
+              }
             }
             return out;
           }
@@ -1168,11 +1171,13 @@ Set<int> suspiciousTranslations(List<String> lines, List<String?> out) {
     final src = lines[i].trim();
     if (vi.length > src.length * 8 + 50 ||
         src.length > 50 && vi.length * 8 < src.length ||
-        vi.contains('\n') && !src.contains('\n'))
+        vi.contains('\n') && !src.contains('\n')) {
       suspect.add(i);
+    }
     final prev = seen[vi];
-    if (prev != null && vi.length >= 12 && lines[prev] != lines[i])
+    if (prev != null && vi.length >= 12 && lines[prev] != lines[i]) {
       suspect.addAll([prev, i]);
+    }
     seen[vi] = i;
   }
   return suspect;

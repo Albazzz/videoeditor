@@ -118,8 +118,9 @@ class Bookmarks {
           host.isNotEmpty &&
           Uri.tryParse(b.url)?.host.toLowerCase() == host;
       final series = common.length >= 5 && name.startsWith(common);
-      if (same || series)
+      if (same || series) {
         scores[b.folder] = (scores[b.folder] ?? 0) + (series ? 10 : 1);
+      }
     }
     if (scores.isEmpty) return lastFolder();
     return scores.entries.reduce((a, b) => a.value >= b.value ? a : b).key;

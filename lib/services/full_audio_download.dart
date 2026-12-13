@@ -10,13 +10,15 @@ enum DownloadIssue { network, expired, slow, other }
 
 DownloadIssue downloadIssue(String raw) {
   final s = raw.toLowerCase();
-  if (RegExp(r'401|403|404|410|invalid data|text/html|<html').hasMatch(s))
+  if (RegExp(r'401|403|404|410|invalid data|text/html|<html').hasMatch(s)) {
     return DownloadIssue.expired;
+  }
   if (RegExp(r'429|503|chậm').hasMatch(s)) return DownloadIssue.slow;
   if (RegExp(
     r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error',
-  ).hasMatch(s))
+  ).hasMatch(s)) {
     return DownloadIssue.network;
+  }
   return DownloadIssue.other;
 }
 
@@ -79,8 +81,13 @@ class FullAudioDownload {
     }
   }
 
+  final _finalized = <String, double>{};
   Future<AudioAvailability> _inspect() async {
-    final lease = await store.acquire(videoId, includeHidden: hidden);
+    final lease = await store.acquire(
+      videoId,
+      includeHidden: hidden,
+      finalized: downloading ? _finalized : null,
+    );
     try {
       final available =
           lease?.availability(duration: duration()) ??
@@ -91,8 +98,9 @@ class FullAudioDownload {
           !cancelled &&
           !available.complete &&
           available.seconds >= 8 &&
-          lease != null)
+          lease != null) {
         onChunks?.call(lease.chunks);
+      }
       return available;
     } finally {
       await lease?.close();
@@ -123,7 +131,7 @@ class FullAudioDownload {
     if (cancelled) return null;
     if (audio.complete) return store.acquire(videoId, includeHidden: hidden);
     onStatus('Đang chờ lượt tải trọn âm thanh của video');
-    final release = await VideoPipeline.extraction.acquire(
+    var release = await VideoPipeline.extraction.acquire(
       videoId,
       cancelled: _cancelled.future,
     );
@@ -222,7 +230,16 @@ class FullAudioDownload {
           _feed = null;
           connecting = false;
         }
-        if (failures > 0) await _wait(delay);
+        if (failures > 0) {
+          // Do not block another film while backing off for several minutes.
+          release();
+          await _wait(delay);
+          if (cancelled) return null;
+          release = await VideoPipeline.extraction.acquire(
+            videoId,
+            cancelled: _cancelled.future,
+          );
+        }
       }
       return null;
     } finally {

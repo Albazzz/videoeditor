@@ -50,13 +50,14 @@ class SavedThumbnailCard extends StatelessWidget {
       TargetPlatform.macOS,
       TargetPlatform.linux,
     }.contains(Theme.of(context).platform);
-    if (desktop)
+    if (desktop) {
       return Draggable<FolderMove>(
         data: data,
         feedback: feedback,
         dragAnchorStrategy: pointerDragAnchorStrategy,
         child: image,
       );
+    }
     return LongPressDraggable<FolderMove>(
       data: data,
       feedback: feedback,

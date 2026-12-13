@@ -211,8 +211,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       throw ArgumentError('Phụ đề đã lưu thuộc video khác');
     }
     filmContext = saved?.filmContext ?? initialContext;
-    if (_translator case final OpenRouterTranslator ai)
+    if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(filmContext);
+    }
     _planning =
         appSettings.filmPlanning &&
         filmContext.isEmpty &&
@@ -232,8 +233,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   void editContext(String value) {
     _planning = false;
     filmContext = value;
-    if (_translator case final OpenRouterTranslator ai)
+    if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(value);
+    }
     cueRevision++;
     _retranslate();
     notifyListeners();
@@ -245,8 +247,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _writingContext ||
         ai is! OpenRouterTranslator ||
         stopped ||
-        _disposed)
+        _disposed) {
       return;
+    }
     final end = covered.firstOrNull;
     final heard = end != null && end.$1 < 1 ? end.$2 : 0.0;
     if (!finalPass && (Platform.isWindows || heard < _nextContext)) return;
@@ -750,8 +753,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         if (_disposed ||
             stopped ||
             _useSavedAudio ||
-            _partial.length == chunks.length)
+            _partial.length == chunks.length) {
           return;
+        }
         _partial = chunks;
         if (!_recognitionReady) {
           _recognitionReady = true;
@@ -767,12 +771,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _source = null;
         if (failure.contains('127.0.0.1') && !_noRelay) {
           _noRelay = true;
-        } else if (!_fileRelay &&
-            !_noRelay &&
-            !_hls &&
-            Platform.isIOS &&
-            input.startsWith('http')) {
-          _fileRelay = true;
         }
       },
     );
@@ -962,8 +960,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     final future = _translations.putIfAbsent(
       requestKey,
       () => _doTranslate(engine, cue, lang).whenComplete(() {
-        if (translationEpoch == _translationEpoch)
+        if (translationEpoch == _translationEpoch) {
           _translations.remove(requestKey);
+        }
       }),
     );
     unawaited(
@@ -1087,9 +1086,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   /// The relay could not fetch this stream; ffmpeg fetches it itself.
   bool _noRelay = false;
 
-  /// A plain file is fetched through the relay (ffmpeg was turned away).
-  bool _fileRelay = false;
-
   void _schedule() {
     if (_disposed || stopped || _root == null || error != null || paused) {
       return;
@@ -1122,8 +1118,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       if (_audioTask != null) return;
       _planFilm(finalPass: true);
       if (hasWholeVideo) {
-        if (!finished)
+        if (!finished) {
           _timing('Nhận dạng ${_recognizing.elapsedMilliseconds} ms hoạt động');
+        }
         finished = true;
         reachedEnd = true;
         needsAudioSource = false;
@@ -1499,6 +1496,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         end: cue.start,
         text: prev.text,
         source: prev.source,
+        trace: prev.trace,
       );
     }
     if (i < cues.length && cue.end > cues[i].start) {
@@ -1507,6 +1505,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         end: cues[i].start,
         text: cue.text,
         source: cue.source,
+        trace: cue.trace,
       );
     }
     cues.insert(i, cue);

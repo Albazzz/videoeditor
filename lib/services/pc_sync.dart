@@ -664,8 +664,9 @@ Future<List<PcJob>> openJobsFile(String text, String code) async {
   if (data['version'] != 2) return decodeJobsFile(text);
   final cipher = await SyncCipher.forCode(code);
   final clear = await cipher.open(base64Decode(data['encrypted'] as String));
-  if (clear == null)
+  if (clear == null) {
     throw const PcSyncError('Mã ghép đôi không khớp với file việc');
+  }
   return [for (final j in clear['jobs'] as List) PcJob.fromJson(j)];
 }
 

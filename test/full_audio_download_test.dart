@@ -220,7 +220,14 @@ void main() {
         session.updatePosition(30);
       }
       expect(starts, 1);
-      await feed.finish(38);
+      // ffmpeg appends new chunks and never rewrites finalized files
+      // that the parallel reader may still have open.
+      for (var index = 2; index < 5; index++) {
+        await File(
+          '${feed.directory}/${chunkName(index)}',
+        ).writeAsBytes(pcmWav(10));
+      }
+      feed.done = true;
       await _until(() => session.audioAvailability.complete && workers >= 2);
       expect(session.audioAvailability.percent, 100);
       expect(starts, 1);

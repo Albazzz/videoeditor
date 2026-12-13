@@ -217,8 +217,9 @@ class PcLink {
   }) async {
     await instance.load();
     final secret = code.isEmpty ? instance._code : code;
-    if (normalizeCode(secret).replaceAll('-', '').length != 12)
+    if (normalizeCode(secret).replaceAll('-', '').length != 12) {
       throw const PcSyncError('Cần mã ghép đôi 12 ký tự của máy tính');
+    }
     final jobs = await prepare(films);
     for (final j in jobs) {
       ActiveWork.forgetStopped(j.id);

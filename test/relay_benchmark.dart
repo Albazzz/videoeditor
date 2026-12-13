@@ -72,6 +72,7 @@ void main() {
           await req.response.addStream(f.openRead(start, end + 1));
           await req.response.close();
         } on IOException {
+          // ffmpeg can seek before a response finishes.
         } finally {
           active--;
         }
@@ -91,15 +92,16 @@ void main() {
         );
         int? first;
         while (!feed.done) {
-          if (first == null && await File('${out.path}/c_00001.wav').exists())
+          if (first == null && await File('${out.path}/c_00001.wav').exists()) {
             first = timer.elapsedMilliseconds;
+          }
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         timer.stop();
         await relay.close();
         expect(feed.error, isNull, reason: feed.error);
         expect(await out.list().length, greaterThanOrEqualTo(721));
-        print(
+        stdout.writeln(
           'hls=$hls firstWavMs=$first totalMs=${timer.elapsedMilliseconds} requests=$count maxParallel=$peak',
         );
       }

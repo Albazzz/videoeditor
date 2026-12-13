@@ -765,9 +765,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final pages = selected
         ? _pickedBookmarks
         : [if (entry?.bookmark != null) entry!.bookmark!];
-    final subs = selected
-        ? _pickedEntries
-        : entry?.subtitles ?? [if (sub != null) sub];
+    final subs = selected ? _pickedEntries : entry?.subtitles ?? [?sub];
     await Bookmarks.moveSubtitles(subs.map((s) => s.id), folder);
     for (final page in pages) {
       await Bookmarks.move(page.url, folder);
@@ -851,8 +849,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               if (ActiveWork.find(s.id) != null) return const Text('Đang làm');
               if (_picking ||
                   !(entry?.subtitles.any((sub) => sub.canResume) ??
-                      s.canResume))
+                      s.canResume)) {
                 return const SizedBox.shrink();
+              }
               return SizedBox(
                 height: 36,
                 child: TextButton(
@@ -1929,8 +1928,9 @@ class _SubtitleViewState extends State<_SubtitleView> {
                     final message = await TranslationReports.export();
                     if (context.mounted) toast(context, message);
                   } catch (_) {
-                    if (context.mounted)
+                    if (context.mounted) {
                       toast(context, 'Không xuất được báo cáo');
+                    }
                   }
                 case 'export':
                   await _export(context);

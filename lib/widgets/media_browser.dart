@@ -51,8 +51,9 @@ class _MediaBrowserState extends State<MediaBrowser> {
   void initState() {
     super.initState();
     SharedPreferences.getInstance().then((prefs) {
-      if (mounted && !touched && prefs.getBool(pref) == false)
+      if (mounted && !touched && prefs.getBool(pref) == false) {
         setState(() => grid = false);
+      }
     });
   }
 

@@ -88,8 +88,9 @@ class SubtitleResume {
               language: saved.language,
               duration: saved.duration,
             );
-      if (running != null && cached == null)
+      if (running != null && cached == null) {
         return SubtitleResumeResult.needsSource;
+      }
       if (cached == null && !hasChunks && saved.untranslated == 0) {
         return saved.isWholeVideo
             ? SubtitleResumeResult.complete

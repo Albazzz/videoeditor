@@ -79,8 +79,9 @@ class AudioSource {
           .trimLeft()
           .toLowerCase();
       final type = r.headers['content-type'] ?? '';
-      if (head.startsWith('<') || type.contains('text/html') || head.isEmpty)
+      if (head.startsWith('<') || type.contains('text/html') || head.isEmpty) {
         return LinkState.expired;
+      }
       if (head.contains('#extm3u') ||
           head.contains('ftyp') ||
           head.startsWith('id3') ||
@@ -88,8 +89,9 @@ class AudioSource {
           type.startsWith('audio/') ||
           type.startsWith('video/') ||
           r.bytes.first == 0x47 ||
-          r.bytes.first == 0xff)
+          r.bytes.first == 0xff) {
         return LinkState.live;
+      }
       return LinkState.unknown;
     } catch (_) {
       return LinkState.unknown;
@@ -105,12 +107,14 @@ class AudioSource {
     if (saved == null ||
         duration > 0 &&
             saved.duration > 0 &&
-            (duration - saved.duration).abs() > 5)
+            (duration - saved.duration).abs() > 5) {
       return null;
+    }
     if (saved.audio.isNotEmpty &&
         (language.isEmpty || saved.language == language) &&
-        await saved.probe() == LinkState.live)
+        await saved.probe() == LinkState.live) {
       return saved;
+    }
     final original = AudioSource(
       saved.src,
       saved.headers,

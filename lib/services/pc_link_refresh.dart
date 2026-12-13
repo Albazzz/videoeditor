@@ -55,8 +55,9 @@ Future<FreshVideo?> openFilmWindow(
                     v.paused ||
                     !v.src.startsWith('http') ||
                     v.duration < 60 ||
-                    duration > 0 && (duration - v.duration).abs() > 5)
+                    duration > 0 && (duration - v.duration).abs() > 5) {
                   return;
+                }
                 closing = true;
                 var cookies = '';
                 try {
@@ -67,11 +68,12 @@ Future<FreshVideo?> openFilmWindow(
                 } catch (_) {
                   /* Sites without cookies can still play. */
                 }
-                if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true)
+                if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) {
                   Navigator.pop(
                     ctx,
                     FreshVideo(v.src, v.headers(cookies), v.duration),
                   );
+                }
               },
             );
           },

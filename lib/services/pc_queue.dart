@@ -80,10 +80,12 @@ String friendlyFailure(String raw) {
   final r = raw.toLowerCase();
   const again =
       'Mở phim đó trên điện thoại cho chạy vài giây rồi gửi lại để có link mới.';
-  if (downloadIssue(raw) == DownloadIssue.network)
+  if (downloadIssue(raw) == DownloadIssue.network) {
     return 'Mạng gián đoạn. Sẽ tải tiếp phần còn thiếu.';
-  if (downloadIssue(raw) == DownloadIssue.slow)
+  }
+  if (downloadIssue(raw) == DownloadIssue.slow) {
     return 'Máy chủ chậm hoặc quá tải.';
+  }
   if (r.contains('không tải thêm được âm thanh') ||
       r.contains('invalid data found') ||
       r.contains('timeoutexception')) {
@@ -621,8 +623,9 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       Timer(const Duration(minutes: 20), () {
         if (_items[job.id] == q &&
             q.state == PcJobState.failed &&
-            q.detail == detail)
+            q.detail == detail) {
           unawaited(retry(job.id));
+        }
       });
     }
     if (retryWithFreshLink &&

@@ -166,6 +166,7 @@ class RetainedAudioStore {
   Future<RetainedAudioLease?> acquire(
     String videoId, {
     bool includeHidden = false,
+    Map<String, double>? finalized,
   }) async {
     final video = await _videoDirectory(videoId);
     return _serial(video.path, () async {
@@ -237,7 +238,13 @@ class RetainedAudioStore {
                     ? 3
                     : 8 + (index - 2) * 10.0;
               }
-              final seconds = await _wavSeconds(files[index]!);
+              // Only a single active writer passes a cache. It never
+              // reopens a finalized chunk. Independent readers revalidate.
+              final file = files[index]!;
+              final seconds = finalized?[file.path] ?? await _wavSeconds(file);
+              if (seconds != null && finalized != null) {
+                finalized[file.path] = seconds;
+              }
               if (seconds == null) {
                 previous = -2;
                 continue;

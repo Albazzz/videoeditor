@@ -49,8 +49,9 @@ class TranslationReports {
       dialogTitle: 'Xuất báo cáo dịch sai',
     );
     if (path == null) return 'Đã huỷ';
-    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux)
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       await File.fromUri(path).writeAsBytes(bytes);
+    }
     return 'Đã lưu báo cáo dịch sai';
   }
 }

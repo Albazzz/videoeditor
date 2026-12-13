@@ -1650,8 +1650,9 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         (await Bookmarks.subtitleFolders()).containsKey(session.videoId) ||
         await Bookmarks.contains(page) ||
         !mounted ||
-        session != _session)
+        session != _session) {
       return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Đã làm xong phụ đề · Đưa vào $folder?'),
