@@ -28,17 +28,15 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
     if (!context.mounted) return result;
     switch (result) {
       case SubtitleResumeResult.started:
-        toast(context, 'Đang dịch phần đã lưu');
+        final notice = ActiveWork.find(saved.id)?.session.linkNotice ?? '';
+        toast(context, notice.isEmpty ? 'Đang dịch phần đã lưu' : notice);
       case SubtitleResumeResult.alreadyRunning:
         toast(context, 'Phụ đề này đang được xử lý trong app');
       case SubtitleResumeResult.needsSource:
         if (openSource &&
             (saved.page.startsWith('http') || isMediaPage(saved.page))) {
           requestResume(saved.page);
-          toast(
-            context,
-            'Thiếu âm thanh cho đoạn còn lại, mở trang để lấy tiếp',
-          );
+          toast(context, 'Link hết hạn hoặc chưa lưu, cần mở trang');
         } else if (openSource) {
           toast(
             context,

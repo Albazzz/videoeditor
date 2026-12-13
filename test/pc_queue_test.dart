@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,7 @@ import 'package:video/services/subtitle_store.dart';
 void main() {
   late Directory dir;
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('pc_queue');
     SubtitleStore.overrideDir = dir;
   });

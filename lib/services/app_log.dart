@@ -133,7 +133,7 @@ class AppLog {
   );
   static final _apiKey = RegExp(r'\b(?:sk-or-v1-|vck_|sk-)[A-Za-z0-9_-]{8,}');
   static final _header = RegExp(
-    r'\b(cookie|set-cookie|authorization|proxy-authorization)\s*[:=]\s*[^\n,}]*',
+    r'''\b(cookie|set-cookie|authorization|proxy-authorization|referer|user-agent|origin)["']?\s*[:=]\s*[^\n}]*''',
     caseSensitive: false,
   );
   static final _secretParam = RegExp(

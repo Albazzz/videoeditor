@@ -14,6 +14,7 @@ import 'services/app_settings.dart';
 import 'services/crash_trail.dart';
 import 'services/model_store.dart';
 import 'services/pc_queue.dart';
+import 'services/pc_link_refresh.dart';
 import 'services/pc_sync.dart';
 import 'services/subtitle_store.dart';
 import 'services/transfer/pc_media.dart';
@@ -331,7 +332,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
     final path = picked.isEmpty ? null : picked.first.path;
     if (path == null) return;
     try {
-      final jobs = decodeJobsFile(await File(path).readAsString());
+      final jobs = await openJobsFile(await File(path).readAsString(), _code);
       final n = await _queue.addJobs(jobs);
       if (mounted) toast(context, 'Đã nhận $n phim từ file');
     } on PcSyncError catch (e) {
@@ -488,6 +489,21 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (s.state == PcJobState.failed &&
+                            q.job.page.startsWith('http'))
+                          IconButton(
+                            tooltip: 'Mở trang và bấm phát',
+                            icon: const Icon(Icons.open_in_browser),
+                            onPressed: () async {
+                              final fresh = await openFilmWindow(
+                                context,
+                                q.job.page,
+                                q.job.duration,
+                              );
+                              if (fresh != null)
+                                await _queue.useFreshLink(q, fresh);
+                            },
+                          ),
                         if (s.state == PcJobState.failed)
                           IconButton(
                             tooltip: 'Làm tiếp (giữ phần đã có)',

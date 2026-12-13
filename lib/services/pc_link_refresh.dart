@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'app_log.dart';
@@ -13,6 +14,71 @@ class FreshVideo {
   final String src;
   final Map<String, String> headers;
   final double duration;
+}
+
+Future<FreshVideo?> openFilmWindow(
+  BuildContext context,
+  String page,
+  double duration,
+) {
+  bool closing = false;
+  return showDialog<FreshVideo>(
+    context: context,
+    builder: (ctx) => Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Bấm phát phim để lấy lại link âm thanh'),
+        ),
+        body: InAppWebView(
+          initialUrlRequest: URLRequest(url: WebUri(page)),
+          initialSettings: InAppWebViewSettings(
+            javaScriptCanOpenWindowsAutomatically: false,
+            supportMultipleWindows: false,
+          ),
+          onCreateWindow: (_, _) async => false,
+          initialUserScripts: UnmodifiableListView([
+            UserScript(
+              source: kPageScript,
+              injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+              forMainFrameOnly: false,
+            ),
+          ]),
+          onWebViewCreated: (c) {
+            c.addJavaScriptHandler(handlerName: 'vsubPopup', callback: (_) {});
+            c.addJavaScriptHandler(
+              handlerName: 'vsub',
+              callback: (args) async {
+                final v = WebVideo.fromMessage(args.firstOrNull);
+                if (closing ||
+                    v == null ||
+                    !v.playable ||
+                    v.paused ||
+                    !v.src.startsWith('http') ||
+                    v.duration < 60 ||
+                    duration > 0 && (duration - v.duration).abs() > 5)
+                  return;
+                closing = true;
+                var cookies = '';
+                try {
+                  final list = await CookieManager.instance().getCookies(
+                    url: WebUri(v.src),
+                  );
+                  cookies = list.map((c) => '${c.name}=${c.value}').join('; ');
+                } catch (_) {
+                  /* Sites without cookies can still play. */
+                }
+                if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true)
+                  Navigator.pop(
+                    ctx,
+                    FreshVideo(v.src, v.headers(cookies), v.duration),
+                  );
+              },
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }
 
 /// Opens [page] in a hidden browser, starts its video muted (players

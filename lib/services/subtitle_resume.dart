@@ -1,3 +1,4 @@
+import 'audio_source.dart';
 import 'dart:async';
 
 import 'active_work.dart';
@@ -63,9 +64,9 @@ class SubtitleResume {
     if (running != null) {
       if (running.session.canFetchMissingAudio) {
         await ActiveWork.stop(running.session);
-        return SubtitleResumeResult.needsSource;
+      } else {
+        return SubtitleResumeResult.alreadyRunning;
       }
-      return SubtitleResumeResult.alreadyRunning;
     }
     final lease = await _audio.acquire(saved.id, includeHidden: hidden);
     var transferred = false;
@@ -76,12 +77,25 @@ class SubtitleResume {
         const [],
         1,
       ).isNotEmpty;
-      if (!hasChunks && saved.untranslated == 0) {
+      final cached =
+          hidden ||
+              saved.isWholeVideo ||
+              lease?.availability(duration: saved.duration).complete == true ||
+              !saved.page.startsWith('http')
+          ? null
+          : await AudioSource.usable(
+              saved.id,
+              language: saved.language,
+              duration: saved.duration,
+            );
+      if (running != null && cached == null)
+        return SubtitleResumeResult.needsSource;
+      if (cached == null && !hasChunks && saved.untranslated == 0) {
         return saved.isWholeVideo
             ? SubtitleResumeResult.complete
             : SubtitleResumeResult.needsSource;
       }
-      if (hasChunks && !await ensureRecognition()) {
+      if ((cached != null || hasChunks) && !await ensureRecognition()) {
         return SubtitleResumeResult.cancelled;
       }
       if (ActiveWork.find(saved.id) != null) {
@@ -90,14 +104,21 @@ class SubtitleResume {
       final session =
           _createSession?.call(saved, lease) ??
           SubtitleSession(
-            input: saved.source.isEmpty ? saved.page : saved.source,
+            input:
+                cached?.url ??
+                (saved.source.isEmpty ? saved.page : saved.source),
+            headers: cached?.outgoing ?? const {},
             videoId: saved.id,
             language: saved.language,
-            saved: saved,
+            saved: cached == null ? saved : saved.forSource(cached.url),
             retainedAudio: _audio,
-            retainedOnly: true,
-            retainedInput: lease,
+            retainedOnly: cached == null,
+            retainedInput: cached == null ? lease : null,
           );
+      if (cached != null) {
+        await lease?.close();
+        session.linkNotice = cached.label;
+      }
       session.duration = saved.duration;
       session.reachedEnd = saved.complete;
       session.audioHidden = hidden;

@@ -1,3 +1,4 @@
+import '../services/audio_source.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -908,6 +909,28 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
             'dài ${formatTime(video.duration)}, ${_seen.length} video trên '
             'trang) trên ${AppLog.url(video.page)}',
       );
+    }
+    if (video.playable &&
+        video.duration >= 60 &&
+        (changed || _video?.src != video.src || (_video?.duration ?? 0) < 60)) {
+      final page = _pageUrl;
+      unawaited(() async {
+        try {
+          final cookies = await CookieManager.instance().getCookies(
+            url: WebUri(video.src),
+          );
+          if (!mounted || _video?.src != video.src || _pageUrl != page) return;
+          await AudioSource(
+            video.src,
+            video.headers(
+              cookies.map((c) => '${c.name}=${c.value}').join('; '),
+            ),
+            duration: video.duration,
+          ).remember(SubtitleStore.idForVideo(page, video.src));
+        } catch (_) {
+          /* Private browsing may disable cookie access. */
+        }
+      }());
     }
     _video = video;
     final fileCues = _fileCues;

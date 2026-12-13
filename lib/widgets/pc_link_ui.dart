@@ -257,7 +257,13 @@ class PcWorkCard extends StatelessWidget {
 /// Work on them stops on the phone. True when saved.
 Future<bool> exportJobsFile(BuildContext context, List<SubsInfo> films) async {
   try {
-    final text = await PcLink.exportJobs(films);
+    await PcLink.instance.load();
+    if (!context.mounted) return false;
+    final code = PcLink.instance.paired
+        ? ''
+        : await askText(context, 'Mã ghép đôi trên máy tính');
+    if (code == null) return false;
+    final text = await PcLink.exportJobs(films, code: code);
     final saved = await FilePicker.saveFile(
       fileName: datedFileName('viec'),
       bytes: Uint8List.fromList(utf8.encode(text)),
@@ -269,7 +275,7 @@ Future<bool> exportJobsFile(BuildContext context, List<SubsInfo> films) async {
       toast(
         context,
         'Đã lưu file ${films.length} phim. Mở file này trong app máy tính '
-        '(file có cookie đăng nhập: chỉ chuyển giữa máy của bạn)',
+        '(đã mã hoá bằng mã ghép đôi)',
       );
     }
     return true;

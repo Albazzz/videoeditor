@@ -1,3 +1,4 @@
+import 'audio_source.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -177,6 +178,13 @@ class PcLink {
         await () async {
           final info = latest[f.id] ?? f;
           final fromCloud = isCloudPage(info.page);
+          final cached = fromCloud
+              ? null
+              : await AudioSource.usable(
+                  info.id,
+                  language: info.language,
+                  duration: info.duration,
+                );
           return PcJob(
             id: info.id,
             page: info.page,
@@ -187,12 +195,12 @@ class PcLink {
                         expires: const Duration(days: 7),
                       )
                       .toString()
-                : info.source,
+                : cached?.url ?? info.source,
             title: info.title,
             pageTitle: info.pageTitle,
             headers: fromCloud
                 ? const {}
-                : await _headersFor(info.page, info.source),
+                : cached?.outgoing ?? await _headersFor(info.page, info.source),
             duration: info.duration,
             language: info.language.isEmpty ? 'auto' : info.language,
             covered: info.covered,
@@ -202,13 +210,20 @@ class PcLink {
   }
 
   /// The films as a JSON file for the computer app (no Wi-Fi needed).
-  static Future<String> exportJobs(List<SubsInfo> films) async {
+  static Future<String> exportJobs(
+    List<SubsInfo> films, {
+    String code = '',
+  }) async {
+    await instance.load();
+    final secret = code.isEmpty ? instance._code : code;
+    if (normalizeCode(secret).replaceAll('-', '').length != 12)
+      throw const PcSyncError('Cần mã ghép đôi 12 ký tự của máy tính');
     final jobs = await prepare(films);
     for (final j in jobs) {
       ActiveWork.forgetStopped(j.id);
     }
     AppLog.i('máy tính', 'Xuất ${jobs.length} phim ra file cho máy tính');
-    return encodeJobsFile(jobs);
+    return sealJobsFile(jobs, secret);
   }
 
   /// Subtitles from the computer's JSON file go into the store. Returns how

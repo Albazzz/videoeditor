@@ -55,6 +55,19 @@ class _Computer implements PcSyncHandler {
 }
 
 void main() {
+  test('encrypted jobs hide headers and still accept v1', () async {
+    const job = PcJob(
+      id: 'x',
+      page: 'page',
+      source: 'media',
+      headers: {'Cookie': 'private-cookie'},
+    );
+    final code = newPairingCode();
+    final data = await sealJobsFile([job], code);
+    expect(data, isNot(contains('private-cookie')));
+    expect((await openJobsFile(data, code)).single.headers, job.headers);
+    expect((await openJobsFile(encodeJobsFile([job]), code)).single.id, 'x');
+  });
   test('pairing codes are typed loosely and written one way', () {
     final code = newPairingCode(Random(1));
     expect(code, matches(RegExp(r'^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$')));

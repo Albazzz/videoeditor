@@ -1,3 +1,5 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'audio_source.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -142,19 +144,41 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     return File(p.join(dir.path, 'pc_queue.json'));
   }
 
+  static const _secure = FlutterSecureStorage();
+  Future<SyncCipher> _cipher() async {
+    var code = await _secure.read(key: 'queueCipher');
+    if (code == null) {
+      code = newPairingCode() + newPairingCode() + newPairingCode();
+      await _secure.write(key: 'queueCipher', value: code);
+    }
+    return SyncCipher.forCode(code);
+  }
+
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
     try {
       final f = await _file();
       if (await f.exists()) {
-        for (final j in jsonDecode(await f.readAsString()) as List) {
+        final data = jsonDecode(await f.readAsString());
+        final rows = data is List
+            ? data
+            : (await (await _cipher()).open(
+                    base64Decode(data['encrypted']),
+                  ))?['queue']
+                  as List;
+        for (final j in rows) {
           final q = PcQueued.fromJson(j as Map<String, Object?>);
           _items[q.job.id] = q;
         }
+        if (data is List) await _save();
       }
     } catch (e) {
-      AppLog.e('máy tính', 'Không đọc được hàng chờ: $e');
+      _loaded = false;
+      AppLog.e('máy tính', 'Không đọc được hàng chờ đã lưu');
+      throw const PcSyncError(
+        'Không thể mở hàng chờ. Dữ liệu cũ vẫn được giữ.',
+      );
     }
     await _checkAudio();
     notifyListeners();
@@ -176,7 +200,13 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       final f = await _file();
       await f.parent.create(recursive: true);
       await f.writeAsString(
-        jsonEncode([for (final q in _items.values) q.toJson()]),
+        jsonEncode({
+          'encrypted': base64Encode(
+            await (await _cipher()).seal({
+              'queue': [for (final q in _items.values) q.toJson()],
+            }),
+          ),
+        }),
       );
     } catch (e) {
       AppLog.e('máy tính', 'Không lưu được hàng chờ: $e');
@@ -320,6 +350,17 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   }
 
   /// Puts a failed film back in line.
+  Future<void> useFreshLink(PcQueued q, FreshVideo link) async {
+    if (_items[q.job.id] != q || q.session != null) return;
+    q.job = _withSource(
+      q.job,
+      source: link.src,
+      headers: link.headers,
+      duration: link.duration,
+    );
+    await again(q.job.id);
+  }
+
   Future<void> retry(String id) => again(id);
 
   Future<void> _stop(PcQueued q) async {
@@ -411,6 +452,35 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     var job = q.job;
     q.detail = '';
     notifyListeners();
+    if (makeSession == null &&
+        job.page.startsWith('http') &&
+        job.source.startsWith('http') &&
+        !q.refreshed &&
+        !hasAudio(job.id)) {
+      final state = await AudioSource(job.source, job.headers).probe();
+      if (_items[job.id] != q) return;
+      if (state == LinkState.expired) {
+        q.detail = 'Link hết hạn, cần mở trang';
+        q.refreshed = true;
+        notifyListeners();
+        final fresh = await refreshLink(job);
+        if (_items[job.id] != q) return;
+        if (fresh == null) {
+          q.state = PcJobState.failed;
+          q.detail =
+              'Link hết hạn hoặc khoá theo IP. Mở trang hoặc làm trên điện thoại.';
+          await _finishRun(q);
+          return;
+        }
+        job = q.job = _withSource(
+          job,
+          source: fresh.src,
+          headers: fresh.headers,
+        );
+      } else if (state == LinkState.live) {
+        q.detail = 'Dùng link đã lưu';
+      }
+    }
     // Without the length a stream cut short looks finished.
     if (job.duration <= 0 && job.source.startsWith('http')) {
       q.detail = 'Đang đọc độ dài phim…';

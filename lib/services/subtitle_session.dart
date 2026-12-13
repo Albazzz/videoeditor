@@ -1,3 +1,5 @@
+import 'audio_source.dart';
+import 'net.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -232,6 +234,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   Future<void>? _audioTask;
   RetainedAudioLease? _retainedInput;
   bool needsAudioSource = false;
+  String linkNotice = '';
   String audioTitle = '';
   String audioPage = '';
   bool audioHidden = false;
@@ -565,14 +568,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   void updateSource(String src, {Map<String, String>? headers}) {
     if (_disposed || src.isEmpty || src == (_liveInput ?? input)) return;
     AppLog.i('phụ đề', 'Video có địa chỉ mới, các lượt sau dùng địa chỉ này');
+    headers ??= Net.headersFor(
+      Uri.parse(_liveInput ?? input),
+      Uri.parse(src),
+      _liveHeaders ?? this.headers,
+    );
     _liveInput = src;
-    if (headers != null) _liveHeaders = headers;
+    _liveHeaders = headers;
     _source = null;
     _resolving = null;
     // Runs in progress keep their relay; new ones get one with the new
     // headers. Old relays close with the session.
     final proxy = _proxy;
-    if (proxy != null && headers != null) {
+    if (proxy != null) {
       _oldProxies.add(proxy);
       _proxy = null;
     }
@@ -965,7 +973,25 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     // Recognised by content: some sites name the playlist master.txt.
     _hls = isHls || '$resolved $input'.contains('m3u8');
-    if (_noRelay) return _source = resolved;
+    if (!audioHidden && audioPage.startsWith('http')) {
+      unawaited(
+        AudioSource(
+          input,
+          headers,
+          audio: _hls ? resolved : '',
+          duration: duration,
+          language: language,
+        ).remember(videoId),
+      );
+    }
+    if (_noRelay) {
+      _liveHeaders = Net.headersFor(
+        Uri.parse(input),
+        Uri.parse(resolved),
+        headers,
+      );
+      return _source = resolved;
+    }
     // Both formats use the bounded relay, with direct fallback on failure.
     // HLS goes through the relay, which strips fake picture headers.
     final proxy = _proxy ??= await HlsProxy.start(

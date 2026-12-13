@@ -641,6 +641,28 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
 const kJobsFileFormat = 'vsub-jobs';
 const kResultsFileFormat = 'vsub-results';
 
+Future<String> sealJobsFile(List<PcJob> jobs, String code) async {
+  final cipher = await SyncCipher.forCode(code);
+  final bytes = await cipher.seal({
+    'jobs': [for (final j in jobs) j.toJson()],
+  });
+  return jsonEncode({
+    'format': kJobsFileFormat,
+    'version': 2,
+    'encrypted': base64Encode(bytes),
+  });
+}
+
+Future<List<PcJob>> openJobsFile(String text, String code) async {
+  final data = _readFile(text, kJobsFileFormat, 'file việc');
+  if (data['version'] != 2) return decodeJobsFile(text);
+  final cipher = await SyncCipher.forCode(code);
+  final clear = await cipher.open(base64Decode(data['encrypted'] as String));
+  if (clear == null)
+    throw const PcSyncError('Mã ghép đôi không khớp với file việc');
+  return [for (final j in clear['jobs'] as List) PcJob.fromJson(j)];
+}
+
 String encodeJobsFile(List<PcJob> jobs) =>
     const JsonEncoder.withIndent(' ').convert({
       'format': kJobsFileFormat,
