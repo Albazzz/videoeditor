@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -44,6 +45,99 @@ class VideoTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final small = theme.textTheme.bodySmall;
+    if (GridCard.of(context)) {
+      final duration = details.firstOrNull?.contains(':') == true
+          ? details.first
+          : null;
+      return Material(
+        color: theme.colorScheme.surfaceContainerLow,
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _Thumb(thumbnail),
+                    if (actions.isNotEmpty)
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Material(
+                          color: Colors.black54,
+                          shape: const CircleBorder(),
+                          child: PopupMenuButton<String>(
+                            iconColor: Colors.white,
+                            onSelected: onAction,
+                            itemBuilder: (_) => actions,
+                          ),
+                        ),
+                      ),
+                    if (place != null)
+                      Positioned(
+                        left: 5,
+                        bottom: 5,
+                        child: MediaBadge(place!.$2),
+                      ),
+                    if (duration != null)
+                      Positioned(
+                        right: 5,
+                        bottom: 5,
+                        child: MediaBadge(duration),
+                      ),
+                    if (watched != null)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: FutureBuilder(
+                          future: watched,
+                          builder: (context, snap) {
+                            final w = snap.data;
+                            return w == null || w.$2 <= 0
+                                ? const SizedBox.shrink()
+                                : LinearProgressIndicator(
+                                    value: (w.$1 / w.$2).clamp(0, 1),
+                                    minHeight: 3,
+                                  );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 9, 0),
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                child: Text(
+                  details
+                      .where((d) => d.isNotEmpty && d != duration)
+                      .join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: small,
+                ),
+              ),
+              if (status != null)
+                Expanded(child: SingleChildScrollView(child: status)),
+            ],
+          ),
+        ),
+      );
+    }
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -144,7 +238,7 @@ class _Thumb extends StatelessWidget {
         return Image.file(
           f,
           fit: BoxFit.cover,
-          cacheWidth: 240,
+          cacheWidth: GridCard.of(context) ? 640 : 240,
           errorBuilder: (_, _, _) => empty,
         );
       },

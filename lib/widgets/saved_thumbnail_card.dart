@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'package:flutter/material.dart';
 
 /// The photo remains in place while selecting; only its overlay changes.
@@ -12,18 +13,28 @@ class SavedThumbnailCard extends StatelessWidget {
     required this.selected,
     this.actions,
     this.sourceLabel,
+    this.duration,
+    this.badge,
+    this.progress,
+    this.compact,
   });
   final Widget picture, child;
   final Widget? actions;
   final VoidCallback? onTap, onLongPress;
   final bool picking, selected;
-  final String? sourceLabel;
+  final String? sourceLabel, duration, badge;
+  final double? progress;
+  final Widget? compact;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final grid = GridCard.of(context);
+    final tile = child is ListTile ? child as ListTile : null;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: grid
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(vertical: 10),
       child: Material(
         color: selected
             ? colors.secondaryContainer
@@ -47,6 +58,24 @@ class SavedThumbnailCard extends StatelessWidget {
                   onLongPress: onLongPress,
                   child: AspectRatio(aspectRatio: 16 / 9, child: picture),
                 ),
+                if (duration != null)
+                  Positioned(
+                    bottom: 6,
+                    right: 5,
+                    child: IgnorePointer(child: MediaBadge(duration!)),
+                  ),
+                if (badge != null)
+                  Positioned(
+                    left: 5,
+                    bottom: 6,
+                    right: duration == null ? 5 : 74,
+                    child: IgnorePointer(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: MediaBadge(badge!),
+                      ),
+                    ),
+                  ),
                 if (picking)
                   Positioned(
                     top: 8,
@@ -72,30 +101,56 @@ class SavedThumbnailCard extends StatelessWidget {
                   ),
               ],
             ),
-            if (sourceLabel case final String label when label.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.public,
-                      size: 15,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(color: colors.onSurfaceVariant),
+            if (grid && progress != null)
+              LinearProgressIndicator(value: progress, minHeight: 3),
+            if (!grid)
+              if (sourceLabel case final String label when label.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.public,
+                        size: 15,
+                        color: colors.onSurfaceVariant,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: colors.onSurfaceVariant),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            child,
+            if (grid && tile != null)
+              Expanded(
+                child: ClipRect(
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 9),
+                    minVerticalPadding: 4,
+                    dense: true,
+                    title: tile.title,
+                    titleTextStyle: Theme.of(context).textTheme.titleSmall,
+                    subtitle:
+                        compact ??
+                        tile.subtitle ??
+                        Text(
+                          sourceLabel ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    onTap: onTap,
+                    onLongPress: onLongPress,
+                  ),
+                ),
+              )
+            else
+              child,
           ],
         ),
       ),

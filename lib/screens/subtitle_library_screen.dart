@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -285,7 +286,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     fallbackKey: s.page,
     width: double.infinity,
     height: double.infinity,
-    cacheWidth: 960,
+    cacheWidth: 640,
     directory: _thumbs,
     placeholder: const ColoredBox(
       color: Color(0x223D7DFF),
@@ -609,7 +610,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     directory: _thumbs,
     width: double.infinity,
     height: double.infinity,
-    cacheWidth: 960,
+    cacheWidth: 640,
     placeholder: const ColoredBox(
       color: Color(0x22FFC107),
       child: Icon(Icons.star_outline),
@@ -800,6 +801,47 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             )
           : _picture(s),
       sourceLabel: Uri.tryParse(s.page)?.host,
+      duration: s.duration > 0 ? formatTime(s.duration) : null,
+      badge: _label(s),
+      progress: s.progress,
+      compact: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (entry != null)
+            Text(
+              '${entry.subtitles.any((sub) => sub.lines > 0) ? 'Có phụ đề' : 'Chưa có dòng phụ đề'}'
+              '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}'
+              '${entry.bookmark != null ? ' · Đã lưu trang' : ''}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            )
+          else
+            Text(
+              '${s.lines} dòng · ${kLanguages[s.language] ?? s.language}',
+              maxLines: 1,
+            ),
+          ValueListenableBuilder(
+            valueListenable: ActiveWork.all,
+            builder: (context, _, _) {
+              if (ActiveWork.find(s.id) != null) return const Text('Đang làm');
+              if (_picking ||
+                  !(entry?.subtitles.any((sub) => sub.canResume) ??
+                      s.canResume))
+                return const SizedBox.shrink();
+              return SizedBox(
+                height: 36,
+                child: TextButton(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: () => entry != null && entry.subtitles.length > 1
+                      ? _chooseSubtitle(entry, 'resume')
+                      : _resume(s),
+                  child: const Text('Làm tiếp'),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
       picking: _picking,
       selected: picked,
       actions: Visibility(
@@ -1028,7 +1070,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         directory: _thumbs,
         width: double.infinity,
         height: double.infinity,
-        cacheWidth: 960,
+        cacheWidth: 640,
         placeholder: const Icon(Icons.movie_outlined),
       ),
       picking: false,
@@ -1155,14 +1197,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ),
   );
 
-  List<Widget Function()> _mergedRows() {
+  MediaRows _mergedRows() {
     final shown = _visibleEntries;
-    final rows = <Widget Function()>[
+    final rows = MediaRows([
       _filters,
       () => const PcWorkCard(),
       () => const _ActiveCard(),
       () => const _StoppedCards(),
-    ];
+    ]);
     Widget entryRow(SavedLibraryEntry e) => e.subtitles.isEmpty
         ? _savedRow(e)
         : _webRow(e.subtitles.first, entry: e);
@@ -1185,7 +1227,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           );
         }
         for (final e in inside) {
-          rows.add(
+          rows.card(
             () => FolderGroupEntry(
               key: ValueKey(e.id),
               last: e == inside.last,
@@ -1205,7 +1247,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         ),
       );
       for (final e in top) {
-        rows.add(
+        rows.card(
           () => FolderGroupEntry(
             key: ValueKey(e.id),
             last: e == top.last,
@@ -1225,7 +1267,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (videos.isNotEmpty) {
       rows.add(() => const _Section('Video trong Thư viện'));
       for (final (item, count) in videos) {
-        rows.add(
+        rows.card(
           () =>
               IgnorePointer(ignoring: _picking, child: _videoRow(item, count)),
         );
@@ -1246,7 +1288,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }
 
   /// Rows of the list, built only as they scroll into view.
-  List<Widget Function()> _rows(List<SubsInfo> web) {
+  MediaRows _rows(List<SubsInfo> web) {
     if (widget.includeBookmarks) return _mergedRows();
     web = web
         .where(
@@ -1264,12 +1306,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               _audio.containsKey('file:${v.$1.file.absolute.path}'),
         )
         .toList();
-    final rows = <Widget Function()>[
+    final rows = MediaRows([
       _filters,
       () => const PcWorkCard(),
       () => const _ActiveCard(),
       () => const _StoppedCards(),
-    ];
+    ]);
     if (web.isNotEmpty) {
       rows
         ..add(() => const _Section('Từ web'))
@@ -1297,7 +1339,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         rows.add(() => _folderRow(folder, list.length));
         if (_expanded.contains(folder)) {
           for (final s in list) {
-            rows.add(
+            rows.card(
               () => FolderGroupEntry(last: s == list.last, child: _webRow(s)),
             );
           }
@@ -1312,7 +1354,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           ),
         );
         for (final s in top) {
-          rows.add(
+          rows.card(
             () => FolderGroupEntry(last: s == top.last, child: _webRow(s)),
           );
         }
@@ -1321,7 +1363,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (videos.isNotEmpty) {
       rows.add(() => const _Section('Video trong Thư viện'));
       for (final (item, count) in videos) {
-        rows.add(
+        rows.card(
           () =>
               IgnorePointer(ignoring: _picking, child: _videoRow(item, count)),
         );
@@ -1504,16 +1546,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                       children: [
                         if (widget.includeBookmarks) _searchHeader(),
                         Expanded(
-                          child: ListView.builder(
+                          child: MediaBrowser(
+                            rows: rows,
+                            screen: widget.includeBookmarks
+                                ? 'saved'
+                                : 'subtitles',
                             key: PageStorageKey(
                               widget.includeBookmarks
                                   ? 'bookmark-list'
                                   : 'subtitle-library-list',
                             ),
-                            physics: const AlwaysScrollableScrollPhysics(),
+
                             controller: _scroll,
-                            itemCount: rows.length,
-                            itemBuilder: (context, i) => rows[i](),
                           ),
                         ),
                       ],

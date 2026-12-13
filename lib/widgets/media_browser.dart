@@ -1,0 +1,170 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+typedef MakeRow = Widget Function();
+
+class MediaRows {
+  MediaRows([List<MakeRow> initial = const []]) : builders = [...initial];
+  final List<MakeRow> builders;
+  final cards = <int>{};
+  void add(MakeRow row) => builders.add(row);
+  void card(MakeRow row) {
+    cards.add(builders.length);
+    add(row);
+  }
+}
+
+class GridCard extends InheritedWidget {
+  const GridCard({super.key, required super.child});
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<GridCard>() != null;
+  @override
+  bool updateShouldNotify(GridCard oldWidget) => false;
+}
+
+class MediaBrowser extends StatefulWidget {
+  const MediaBrowser({
+    super.key,
+    required this.screen,
+    this.rows,
+    this.controller,
+    this.headers = const [],
+    this.itemCount = 0,
+    this.itemBuilder,
+    this.bottom = 20,
+  });
+  final String screen;
+  final MediaRows? rows;
+  final List<Widget> headers;
+  final int itemCount;
+  final IndexedWidgetBuilder? itemBuilder;
+  final ScrollController? controller;
+  final double bottom;
+  @override
+  State<MediaBrowser> createState() => _MediaBrowserState();
+}
+
+class _MediaBrowserState extends State<MediaBrowser> {
+  bool grid = true, touched = false;
+  String get pref => 'grid.${widget.screen}';
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted && !touched && prefs.getBool(pref) == false)
+        setState(() => grid = false);
+    });
+  }
+
+  Future<void> toggle() async {
+    final mode = !grid;
+    setState(() {
+      grid = mode;
+      touched = true;
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(pref, mode);
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final cols = box.maxWidth >= 1000
+          ? 4
+          : box.maxWidth >= 600
+          ? 3
+          : 2;
+      final width = (box.maxWidth - 24 - (cols - 1) * 10) / cols;
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final rows = widget.rows;
+      final count = rows?.builders.length ?? widget.itemCount;
+      Widget item(BuildContext c, int i) =>
+          rows == null ? widget.itemBuilder!(c, i) : rows.builders[i]();
+      final slivers = <Widget>[
+        SliverToBoxAdapter(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton.icon(
+                onPressed: toggle,
+                icon: Icon(
+                  grid ? Icons.view_list_outlined : Icons.grid_view_outlined,
+                  size: 19,
+                ),
+                label: Text(grid ? 'Danh sách' : 'Lưới'),
+              ),
+              const SizedBox(width: 8),
+            ],
+          ),
+        ),
+        if (widget.headers.isNotEmpty)
+          SliverList.list(children: widget.headers),
+      ];
+      for (int i = 0; i < count;) {
+        final start = i;
+        final cards = grid && (rows == null || rows.cards.contains(start));
+        do {
+          i++;
+        } while (i < count &&
+            cards == (grid && (rows == null || rows.cards.contains(i))));
+        if (cards) {
+          slivers.add(
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              sliver: SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  mainAxisExtent: width * 9 / 16 + 80 * scale.clamp(1, 3) + 48,
+                ),
+                itemCount: i - start,
+                itemBuilder: (c, j) => GridCard(child: item(c, start + j)),
+              ),
+            ),
+          );
+        } else {
+          slivers.add(
+            SliverList.builder(
+              itemCount: i - start,
+              itemBuilder: (c, j) => item(c, start + j),
+            ),
+          );
+        }
+      }
+      return CustomScrollView(
+        controller: widget.controller,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          ...slivers,
+          SliverToBoxAdapter(child: SizedBox(height: widget.bottom)),
+        ],
+      );
+    },
+  );
+}
+
+class MediaBadge extends StatelessWidget {
+  const MediaBadge(this.label, {super.key});
+  final String label;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.black87,
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 5),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    ),
+  );
+}

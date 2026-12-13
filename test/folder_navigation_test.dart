@@ -17,6 +17,7 @@ import 'package:video/services/retained_audio.dart';
 import 'package:video/services/subtitle_store.dart';
 import 'package:video/widgets/bookmarks_sheet.dart';
 import 'package:video/widgets/folder_group.dart';
+import 'package:video/widgets/media_browser.dart';
 import 'package:video/widgets/saved_thumbnail_card.dart';
 
 import 'browser_screen_test.dart' show FakeBrowserPlatform;
@@ -29,7 +30,59 @@ void main() {
   setUpAll(() async {
     supportDir = await Directory.systemTemp.createTemp('folder_support');
   });
-  tearDownAll(() => supportDir.delete(recursive: true));
+  tearDownAll(() async {
+    for (var i = 0; ; i++) {
+      try {
+        if (await supportDir.exists()) await supportDir.delete(recursive: true);
+        return;
+      } on PathAccessException {
+        if (i >= 5) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  });
+  testWidgets('428 pt: lazy grid, list preference and independent screens', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(428, 926);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    int built = 0;
+    Widget view(String key) => MaterialApp(
+      home: Scaffold(
+        body: MediaBrowser(
+          key: ValueKey(key),
+          screen: key,
+          itemCount: 1000,
+          itemBuilder: (_, i) {
+            built++;
+            return Text('Phim $i');
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(view('local'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('Phim 0')).dy,
+      tester.getTopLeft(find.text('Phim 1')).dy,
+    );
+    expect(
+      tester.getTopLeft(find.text('Phim 2')).dy,
+      greaterThan(tester.getTopLeft(find.text('Phim 1')).dy),
+    );
+    expect(built, lessThan(40));
+    await tester.tap(find.text('Danh sách'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SliverGrid), findsNothing);
+    await tester.pumpWidget(view('cloud'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SliverGrid), findsOneWidget);
+    await tester.pumpWidget(view('local'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lưới'), findsOneWidget);
+  });
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -557,7 +610,7 @@ void main() {
             .descendant(of: card, matching: find.byType(AspectRatio))
             .first;
         final photoSize = tester.getSize(photo);
-        expect(photoSize.width, greaterThan(250));
+        expect(photoSize.width, inInclusiveRange(160, 195));
         expect(photoSize.height, closeTo(photoSize.width * 9 / 16, 1));
         expect(tester.getBottomLeft(photo).dy, lessThanOrEqualTo(top));
         expect(before, greaterThan(0));

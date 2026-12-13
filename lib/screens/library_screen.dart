@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:io';
 
 import '../services/bookmarks.dart';
@@ -365,19 +366,25 @@ class _LocalListState extends State<_LocalList> {
       onRefresh: reload,
       child: ListenableBuilder(
         listenable: Listenable.merge([CloudUploads.instance, PcWifi.instance]),
-        builder: (context, _) => ListView.separated(
-          padding: const EdgeInsets.only(bottom: 96),
+        builder: (context, _) => MediaBrowser(
+          screen: 'local',
+          bottom: 96,
           itemCount: items.length,
-          separatorBuilder: (_, _) => const Divider(height: 1),
+
           itemBuilder: (context, i) {
             final item = items[i];
-            final size = item.file.existsSync() ? item.file.lengthSync() : 0;
+
             final job = CloudUploads.instance.jobFor(item.file.path);
             final send = PcWifi.instance.sends[item.file.path];
             return FutureBuilder(
-              future: LocalMediaCache.info(item.file),
+              future: (
+                LocalMediaCache.info(item.file),
+                item.file.stat(),
+                item.srtFile.exists(),
+              ).wait,
               builder: (context, snap) {
-                final info = snap.data;
+                final info = snap.data?.$1;
+                final size = snap.data?.$2.size ?? 0;
                 return VideoTile(
                   title: item.name,
                   thumbnail: LocalMediaCache.thumbnail(item.file),
@@ -386,7 +393,7 @@ class _LocalListState extends State<_LocalList> {
                       formatTime(info.duration),
                     formatBytes(size),
                     info?.resolution ?? '',
-                    if (item.srtFile.existsSync()) 'có phụ đề',
+                    if (snap.data?.$3 == true) 'có phụ đề',
                   ],
                   place: (
                     Icons.phone_iphone,

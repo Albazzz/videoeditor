@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'package:flutter/material.dart';
 
 /// A folder boundary shared by saved pages and the subtitle library.
@@ -69,6 +70,7 @@ class FolderGroupEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (GridCard.of(context)) return child;
     final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),

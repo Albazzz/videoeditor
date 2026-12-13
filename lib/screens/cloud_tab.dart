@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
@@ -184,9 +185,12 @@ class _CloudTabState extends State<CloudTab> {
         final videos = _cloud.videos;
         return RefreshIndicator(
           onRefresh: _refresh,
-          child: ListView(
-            padding: const EdgeInsets.only(bottom: 96),
-            children: [
+          child: MediaBrowser(
+            screen: 'cloud',
+            bottom: 96,
+            itemCount: _cloud.configured ? videos.length : 0,
+            itemBuilder: (_, i) => _tile(videos[i]),
+            headers: [
               _status(theme),
               if (_cloud.configured) CloudQuotaBar(quota: _cloud.quota),
               if (pending.isNotEmpty) ...[
@@ -217,7 +221,6 @@ class _CloudTabState extends State<CloudTab> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                for (final v in videos) ...[_tile(v), const Divider(height: 1)],
               ],
             ],
           ),

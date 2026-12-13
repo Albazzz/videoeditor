@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -121,9 +122,12 @@ class _WifiTabState extends State<WifiTab> {
         ];
         return RefreshIndicator(
           onRefresh: _wifi.refresh,
-          child: ListView(
-            padding: const EdgeInsets.only(bottom: 32),
-            children: [
+          child: MediaBrowser(
+            screen: 'wifi',
+            bottom: 96,
+            itemCount: _wifi.paired ? _wifi.files.length : 0,
+            itemBuilder: (_, i) => _tile(_wifi.files[i]),
+            headers: [
               _status(theme),
               for (final o in _wifi.offers)
                 Card(
@@ -180,10 +184,6 @@ class _WifiTabState extends State<WifiTab> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                for (final f in _wifi.files) ...[
-                  _tile(f),
-                  const Divider(height: 1),
-                ],
               ],
             ],
           ),

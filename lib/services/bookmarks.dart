@@ -255,6 +255,7 @@ class Bookmarks {
     await file.writeAsBytes(jpeg, flush: true);
     await FileImage(file).evict();
     await ResizeImage.resizeIfNeeded(192, null, FileImage(file)).evict();
+    await ResizeImage.resizeIfNeeded(640, null, FileImage(file)).evict();
     pictureChanges.value++;
     return name;
   }

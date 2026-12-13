@@ -1,3 +1,4 @@
+import '../widgets/media_browser.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -421,7 +422,7 @@ class _BookmarksViewState extends State<BookmarksView> {
     pictureKey: b.url,
     width: double.infinity,
     height: double.infinity,
-    cacheWidth: 960,
+    cacheWidth: 640,
     directory: _thumbs,
     placeholder: const ColoredBox(
       color: Color(0x22FFC107),
@@ -582,8 +583,8 @@ class _BookmarksViewState extends State<BookmarksView> {
   }
 
   /// Rows of the list, built only as they scroll into view.
-  List<Widget Function()> _rows(List<Bookmark> shown, bool searching) {
-    final rows = <Widget Function()>[];
+  MediaRows _rows(List<Bookmark> shown, bool searching) {
+    final rows = MediaRows();
     final needle = _filter.trim().toLowerCase();
     for (final folder in _folders) {
       final inside = shown.where((b) => b.folder == folder).toList();
@@ -604,7 +605,7 @@ class _BookmarksViewState extends State<BookmarksView> {
           );
         }
         for (final b in inside) {
-          rows.add(
+          rows.card(
             () => FolderGroupEntry(last: b == inside.last, child: _page(b)),
           );
         }
@@ -620,7 +621,7 @@ class _BookmarksViewState extends State<BookmarksView> {
         ),
       );
       for (final b in unfiled) {
-        rows.add(
+        rows.card(
           () => FolderGroupEntry(last: b == unfiled.last, child: _page(b)),
         );
       }
@@ -662,11 +663,10 @@ class _BookmarksViewState extends State<BookmarksView> {
           Expanded(
             child: _all == null
                 ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
+                : MediaBrowser(
+                    rows: rows,
+                    screen: 'browser',
                     key: const PageStorageKey('bookmark-list'),
-                    padding: const EdgeInsets.only(bottom: 16),
-                    itemCount: rows.length,
-                    itemBuilder: (context, i) => rows[i](),
                   ),
           ),
         ],

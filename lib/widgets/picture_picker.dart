@@ -190,28 +190,23 @@ class StoredPicture extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dir = directory;
-    File? file;
-    if (dir != null) {
-      final primary = File(p.join(dir, Bookmarks.thumbName(pictureKey)));
-      file = primary.existsSync()
-          ? primary
-          : fallbackKey == null
-          ? null
-          : File(p.join(dir, Bookmarks.thumbName(fallbackKey!)));
-    }
+    Widget photo(String key, Widget fallback) => dir == null
+        ? fallback
+        : Image.file(
+            File(p.join(dir, Bookmarks.thumbName(key))),
+            fit: BoxFit.cover,
+            cacheWidth: cacheWidth,
+            errorBuilder: (_, _, _) => fallback,
+          );
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: SizedBox(
         width: width,
         height: height,
-        child: file != null && file.existsSync() && file.lengthSync() > 0
-            ? Image.file(
-                file,
-                fit: BoxFit.cover,
-                cacheWidth: cacheWidth,
-                errorBuilder: (_, _, _) => placeholder,
-              )
-            : placeholder,
+        child: photo(
+          pictureKey,
+          fallbackKey == null ? placeholder : photo(fallbackKey!, placeholder),
+        ),
       ),
     );
   }
