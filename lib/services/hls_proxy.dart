@@ -251,13 +251,20 @@ class HlsProxy {
       ...headers,
       'Range': 'bytes=$start-$stop',
     }, limit: block);
+    var clientClosed = false;
+    unawaited(
+      req.response.done.then<void>(
+        (_) => clientClosed = true,
+        onError: (Object _) => clientClosed = true,
+      ),
+    );
     var first = true;
-    while (!_closed) {
+    while (!_closed && !clientClosed) {
       var to = offset + block - 1;
       if (requestedEnd != null && to > requestedEnd) to = requestedEnd;
       if (end != null && to > end) to = end;
       final response = await (pending.remove(offset) ?? load(offset, to));
-      if (_closed) return;
+      if (_closed || clientClosed) return;
       if (response.status != 200 && response.status != 206) {
         throw HttpException(
           'Máy chủ video trả ${response.status}',
@@ -310,8 +317,14 @@ class HlsProxy {
           pending.putIfAbsent(start, () => load(start, stop)..ignore());
         }
       }
-      req.response.add(response.bytes);
-      await req.response.flush();
+      try {
+        req.response.add(response.bytes);
+        await req.response.flush();
+      } on SocketException {
+        return;
+      } on HttpException {
+        return;
+      }
       offset += response.bytes.length;
       if (response.status == 200 ||
           response.bytes.isEmpty ||
@@ -319,7 +332,21 @@ class HlsProxy {
         break;
       }
     }
-    await req.response.close();
+    if (clientClosed) return;
+    if (end != null && offset <= end) {
+      try {
+        final s = await req.response.detachSocket(writeHeaders: false);
+        s.destroy();
+      } catch (_) {}
+      throw const HttpException('Nguồn video kết thúc sớm');
+    }
+    try {
+      await req.response.close();
+    } on SocketException {
+      // Client disconnected after reading what it needed (e.g., seek).
+    } on HttpException {
+      // Client disconnected before the full declared Content-Length.
+    }
   }
 
   Future<void> close() async {

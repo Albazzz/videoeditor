@@ -15,7 +15,7 @@ DownloadIssue downloadIssue(String raw) {
   }
   if (RegExp(r'429|503|chậm').hasMatch(s)) return DownloadIssue.slow;
   if (RegExp(
-    r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error',
+    r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error|content size below|broken pipe|end of file|reset by peer',
   ).hasMatch(s)) {
     return DownloadIssue.network;
   }

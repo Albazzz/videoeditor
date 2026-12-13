@@ -416,4 +416,36 @@ void main() {
     expect(seen.single.headers.value(HttpHeaders.ifRangeHeader), '"pc-etag"');
     expect(relay.problem.value, 'Nơi phát trả lỗi 400');
   });
+
+  test('non-XML R2 rejection falls back to body snippet or reason phrase', () async {
+    final server = await _server();
+    server.listen((req) async {
+      req.response.statusCode = HttpStatus.badRequest;
+      req.response.headers.set('cf-ray', 'ray123');
+      req.response.write('<html><body>400 Bad Request</body></html>');
+      await req.response.close();
+    });
+    final relay = _relay((_, _) async => _upstream(server));
+    final response = await _request(relay, range: 'bytes=0-1');
+    expect(response.statusCode, HttpStatus.badRequest);
+    await response.drain<void>();
+    expect(relay.problem.value, contains('R2 400 ray123: 400 Bad Request'));
+  });
+
+  test('R2Client.signObjectRequest signs host and range in headers', () async {
+    final server = await _server();
+    const config = R2Config(
+      accountId: 'account',
+      accessKeyId: 'fake-id',
+      secretAccessKey: 'fake-secret',
+      bucket: 'films',
+    );
+    final r2 = R2Client(config, endpoint: _upstream(server));
+    addTearDown(r2.close);
+    final req = r2.signObjectRequest('videos/test.mp4', range: 'bytes=0-1');
+    expect(req.url.query, isEmpty);
+    expect(req.url.path, '/films/videos/test.mp4');
+    expect(req.headers[HttpHeaders.rangeHeader], 'bytes=0-1');
+    expect(req.headers['Authorization'], contains('SignedHeaders=host;range;'));
+  });
 }

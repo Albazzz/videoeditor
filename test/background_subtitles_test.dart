@@ -104,4 +104,39 @@ void main() {
     progress.begin(Object());
     expect(progress.state.value.label, 'Sub: 0/1 hoàn thành');
   });
+
+  test(
+    'iOS permission denial stops repeated native updates until refreshNative',
+    () async {
+      const channel = MethodChannel('test/subtitle_denied');
+      var calls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls++;
+            throw PlatformException(
+              code: 'subtitle_progress',
+              message: 'iOS chưa cho phép hiển thị tiến trình nền',
+            );
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final progress = BackgroundSubtitles(channel: channel, enabled: true);
+      final job = Object();
+      progress.begin(job);
+      await progress.flush();
+      expect(calls, 1);
+
+      progress.update(job, active: true, fraction: 0.5);
+      await progress.flush();
+      progress.finish(job);
+      await progress.flush();
+      expect(calls, 1);
+
+      progress.refreshNative();
+      await progress.flush();
+      expect(calls, 2);
+    },
+  );
 }

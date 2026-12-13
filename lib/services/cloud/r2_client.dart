@@ -561,6 +561,27 @@ class R2Client {
     }
   }
 
+  /// Signed URL and headers for [key] using the same SigV4 header signing
+  /// as [readPrefix] and [getBytes].
+  ({Uri url, Map<String, String> headers}) signObjectRequest(
+    String key, {
+    String method = 'GET',
+    String? range,
+  }) {
+    final path = _path(key);
+    final extra = <String, String>{
+      'host': _hostHeader,
+      HttpHeaders.rangeHeader: ?range,
+    };
+    final signed = _signer.signHeaders(
+      method: method,
+      path: path,
+      headers: extra,
+      payloadHash: kEmptySha256,
+    );
+    return (url: _url(path, const {}), headers: {...extra, ...signed});
+  }
+
   /// A link the player (or a download) can read with Range requests until
   /// it expires. Signing costs nothing; each read is a Class B request.
   Uri presignGet(

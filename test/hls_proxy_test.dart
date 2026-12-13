@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import 'package:video/services/full_audio_download.dart';
 import 'package:video/services/hls_proxy.dart';
 
 /// A 1x1 PNG, as image hosts require at the start of every upload.
@@ -344,5 +345,43 @@ void main() {
     }
     expect(peak, greaterThanOrEqualTo(4));
     expect(requests, hasLength(6));
+  });
+
+  test('MP4 client disconnect mid-stream does not record a relay error', () async {
+    final data = Uint8List(512 * 1024);
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    origin.listen((req) async {
+      final range = RegExp(
+        r'bytes=(\d+)-(\d+)',
+      ).firstMatch(req.headers.value('range')!)!;
+      final start = int.parse(range[1]!);
+      final end = min(data.length - 1, int.parse(range[2]!));
+      req.response.statusCode = 206;
+      req.response.headers.set('content-range', 'bytes $start-$end/${data.length}');
+      req.response.contentLength = end - start + 1;
+      req.response.add(data.sublist(start, end + 1));
+      await req.response.close();
+    });
+    final relay = await HlsProxy.start({});
+    addTearDown(relay.close);
+    final url = Uri.parse(
+      relay.urlForFile('http://127.0.0.1:${origin.port}/big.mp4'),
+    );
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final req = await client.getUrl(url);
+    final res = await req.close();
+    final sub = res.listen((_) {});
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await sub.cancel();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(relay.lastError, isEmpty);
+    expect(
+      downloadIssue(
+        'HttpException: Content size below specified contentLength.',
+      ),
+      DownloadIssue.network,
+    );
   });
 }

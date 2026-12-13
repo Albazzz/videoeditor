@@ -25,7 +25,8 @@ class MediaRelay {
     Future<HttpServer> Function(int port)? bind,
     Future<Uri> Function(String page, String method)? resolve,
   }) : _bind = bind ?? _bindLoopback,
-       _resolve = resolve ?? _resolvePage {
+       _resolve = resolve ?? _resolvePage,
+       _customResolver = resolve != null {
     _http.connectionFactory = (uri, proxyHost, proxyPort) {
       final mark = Zone.current[_connectionMarker] as void Function()?;
       mark?.call();
@@ -54,6 +55,7 @@ class MediaRelay {
   Future<HttpServer>? _starting;
   final Future<HttpServer> Function(int port) _bind;
   final Future<Uri> Function(String page, String method) _resolve;
+  final bool _customResolver;
   final _playbacks = <int, PlaybackStats>{};
   int _nextPlayback = 0;
   final _http = HttpClient()
@@ -275,26 +277,26 @@ class MediaRelay {
     } finally {
       await body.cancel();
     }
+    final rawBody = utf8.decode(bytes.takeBytes(), allowMalformed: true);
     final detail = R2Error.fromXml(
-      utf8.decode(bytes.takeBytes(), allowMalformed: true),
+      rawBody,
       status: response.statusCode,
     );
+    final rawMessage = detail.message.isNotEmpty
+        ? detail.message
+        : response.headers.value('x-amz-error-message') ??
+              (rawBody.trim().isNotEmpty
+                  ? rawBody.replaceAll(RegExp(r'<[^>]+>'), ' ')
+                  : response.reasonPhrase);
+    final rawCode = detail.code.isNotEmpty
+        ? detail.code
+        : response.headers.value('x-amz-error-code') ??
+              response.headers.value('cf-ray') ??
+              '';
     return R2Error(
-      _safeR2Detail(
-        detail.message.isEmpty
-            ? response.headers.value('x-amz-error-message') ?? ''
-            : detail.message,
-        upstream,
-        limit: 240,
-      ),
+      _safeR2Detail(rawMessage, upstream, limit: 240),
       status: detail.status,
-      code: _safeR2Detail(
-        detail.code.isEmpty
-            ? response.headers.value('x-amz-error-code') ?? ''
-            : detail.code,
-        upstream,
-        limit: 80,
-      ),
+      code: _safeR2Detail(rawCode, upstream, limit: 80),
     );
   }
 
@@ -368,9 +370,24 @@ class MediaRelay {
     try {
       late HttpClientResponse up;
       for (var attempt = 1; attempt <= 2; attempt++) {
+        newConnection = false;
         final Uri url;
+        Map<String, String>? signedHeaders;
         try {
-          url = upstream = await _resolve(page, req.method);
+          if (cloud && !_customResolver && attempt == 1) {
+            final lib = CloudLibrary.instance;
+            await lib.load();
+            if (!lib.configured) throw StateError('unconfigured');
+            final signed = lib.client().signObjectRequest(
+              cloudKeyOf(page),
+              method: req.method,
+              range: upstreamRange,
+            );
+            url = upstream = signed.url;
+            signedHeaders = signed.headers;
+          } else {
+            url = upstream = await _resolve(page, req.method);
+          }
         } catch (_) {
           final message =
               previousR2Error ??
@@ -403,13 +420,20 @@ class MediaRelay {
         }
         if (cloud) {
           out.headers.removeAll(HttpHeaders.acceptEncodingHeader);
-          out.headers.removeAll(HttpHeaders.userAgentHeader);
+          if (signedHeaders != null) {
+            out.contentLength = 0;
+            for (final e in signedHeaders.entries) {
+              out.headers.set(e.key, e.value);
+            }
+          } else {
+            out.headers.removeAll(HttpHeaders.userAgentHeader);
+          }
           // Send the byte range on its own rather than forwarding If-Range.
           R2Usage.instance.count(R2OpClass.b);
         } else if (ifRange != null) {
           out.headers.set(HttpHeaders.ifRangeHeader, ifRange);
         }
-        if (upstreamRange != null) {
+        if (signedHeaders == null && upstreamRange != null) {
           out.headers.set(HttpHeaders.rangeHeader, upstreamRange);
         }
         up = await out.close().timeout(

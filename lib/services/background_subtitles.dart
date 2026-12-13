@@ -46,6 +46,7 @@ class BackgroundSubtitles {
   Timer? _soon;
   String? _sent;
   bool _cancelling = false;
+  bool _blocked = false;
 
   void initialize({
     required Future<void> Function() onCancel,
@@ -119,6 +120,7 @@ class BackgroundSubtitles {
   }
 
   void refreshNative() {
+    _blocked = false;
     _sent = null;
     if (_enabled) _send();
   }
@@ -153,17 +155,28 @@ class BackgroundSubtitles {
   }
 
   void _send() {
-    if (_cancelling) return;
+    if (_cancelling || _blocked) return;
     final snapshot = state.value;
     final signature =
         '${snapshot.completed}/${snapshot.total}/${snapshot.active}/${snapshot.progress}';
     if (_sent == signature) return;
     _sent = signature;
     _sending = _sending.then((_) async {
+      if (_blocked) return;
       try {
         await _channel.invokeMethod<void>('update', snapshot.payload);
       } on MissingPluginException {
         // Desktop and older builds still show the in-app count.
+      } on PlatformException catch (e) {
+        if (e.code == 'subtitle_progress') {
+          if (!_blocked) {
+            _blocked = true;
+            AppLog.e('sub nền', 'Chưa cập nhật được thông báo: $e');
+          }
+          return;
+        }
+        _sent = null;
+        AppLog.e('sub nền', 'Chưa cập nhật được thông báo: $e');
       } catch (e) {
         _sent = null;
         AppLog.e('sub nền', 'Chưa cập nhật được thông báo: $e');
