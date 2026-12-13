@@ -14,6 +14,7 @@ class WebVideo {
     this.muted = false,
     this.elementId = '',
     this.description = '',
+    this.gen = 0,
   });
 
   /// Stream URL (mp4 / m3u8). Empty or `blob:` when the site hides it.
@@ -34,7 +35,10 @@ class WebVideo {
   final int area;
   final bool muted;
   final String elementId;
-  String get reportKey => elementId.isEmpty ? src : '$elementId|$src';
+  final int gen;
+  String get reportKey => elementId.isEmpty
+      ? (gen == 0 ? src : '$src#$gen')
+      : (gen == 0 ? '$elementId|$src' : '$elementId|$src#$gen');
 
   /// How likely this is the film rather than an advert or a preview:
   /// big on screen, playing, with sound and longer than two minutes.
@@ -88,6 +92,7 @@ class WebVideo {
       area: num0(message['area']).toInt(),
       muted: message['muted'] == true,
       elementId: '${message['element'] ?? ''}',
+      gen: num0(message['gen']).toInt(),
     );
   }
 
@@ -133,6 +138,7 @@ const String kPageScript = r'''
     if (!v.__vsubId) v.__vsubId = frameId + ':' + (++nextElement);
     return v.__vsubId;
   }
+  function genOf(v) { return v.__vsubGen || 0; }
   function elementById(id) {
     var list = document.querySelectorAll('video');
     for (var i = 0; i < list.length; i++) if (elementId(list[i]) === id) return list[i];
@@ -141,12 +147,34 @@ const String kPageScript = r'''
   function note(u) {
     try {
       u = new URL(u, location.href).href;
-      if (/\.m3u8(\?|#|$)/i.test(u) && playlists.indexOf(u) < 0) {
-        playlists.push(u);
+      if (/\.m3u8(\?|#|$)/i.test(u)) {
+        var now = Date.now();
+        var hit = false;
+        for (var i = 0; i < playlists.length; i++) {
+          if (playlists[i].u === u) { playlists[i].t = now; hit = true; break; }
+        }
+        if (!hit) playlists.push({ u: u, t: now });
         playlist = playlists.length === 1 ? u : '';
       }
     } catch (e) {}
   }
+  document.addEventListener('emptied', function (ev) {
+    var v = ev && ev.target;
+    if (!v || v.tagName !== 'VIDEO') return;
+    v.__vsubGen = (v.__vsubGen || 0) + 1;
+    if (v === trackVideo || elementId(v) === cueElement) {
+      cues = [];
+      cueSource = '';
+      cueElement = '';
+      clearTrack();
+      if (track) { track.mode = 'disabled'; track = null; trackVideo = null; }
+      shown = '';
+      hide();
+    }
+    var cut = Date.now() - 2000;
+    playlists = playlists.filter(function (x) { return x.t >= cut; });
+    playlist = playlists.length === 1 ? playlists[0].u : '';
+  }, true);
   var open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (m, u) {
     note(u);
@@ -455,6 +483,7 @@ const String kPageScript = r'''
       window.flutter_inappwebview.callHandler('vsub', {
         src: src,
         element: elementId(v),
+        gen: genOf(v),
         t: v.currentTime || 0,
         paused: v.paused,
         dur: isFinite(v.duration) ? v.duration : 0,

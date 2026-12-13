@@ -80,6 +80,23 @@ test('changing the source of an existing video hides and clears its old track', 
   assert.equal(p.videos[0].tracks[0].cues.length, 0);
 });
 
+test('emptied event on a reused blob video clears old cues and bumps gen', () => {
+  const p = page();
+  p.videos.pop();
+  p.videos[0].src = 'blob:https://page.test/1';
+  p.videos[0].currentSrc = 'blob:https://page.test/1';
+  p.videos[0].tagName = 'VIDEO';
+  const [a] = p.report();
+  p.window.__vsubSend({ __vsub: 'cues', target: a.src, element: a.element,
+    list: [[1, 3, 'Old film', 'Old']] });
+  assert.equal(p.videos[0].tracks[0].cues.length, 1);
+  p.listeners.emptied({ target: p.videos[0] });
+  assert.equal(p.videos[0].tracks[0].cues.length, 0);
+  const [after] = p.report();
+  assert.equal(after.n, 0);
+  assert.equal(after.gen, 1);
+});
+
 test('a long press finds the link around a thumbnail inside other boxes', () => {
   const p = page();
   const a = { nodeType: 1, tagName: 'A', href: 'https://page.test/film/7',

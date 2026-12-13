@@ -568,4 +568,84 @@ void main() {
     expect(old.duration, 0);
     expect(old.progress, isNull);
   });
+
+  test('different episode media URLs on the same page never merge', () async {
+    const page = 'https://phim.example/xem';
+    expect(
+      sameFilm(
+        page: page,
+        duration: 1420,
+        title: 'Phim Bộ',
+        source: 'https://cdn.example/ep1.m3u8?token=1',
+        otherPage: page,
+        otherDuration: 1420,
+        otherTitle: 'Phim Bộ',
+        otherSource: 'https://cdn.example/ep2.m3u8?token=2',
+      ),
+      isFalse,
+    );
+    expect(
+      sameFilm(
+        page: page,
+        duration: 1420,
+        title: 'Phim Bộ',
+        source: 'https://cdn.example/vod/101/master.m3u8?token=1',
+        otherPage: page,
+        otherDuration: 1420,
+        otherTitle: 'Phim Bộ',
+        otherSource: 'https://cdn.example/vod/102/master.m3u8?token=2',
+      ),
+      isFalse,
+    );
+    expect(
+      sameFilm(
+        page: page,
+        duration: 1420,
+        title: 'Phim Bộ',
+        source: 'https://cdn.example/play?id=1&token=a',
+        otherPage: page,
+        otherDuration: 1420,
+        otherTitle: 'Phim Bộ',
+        otherSource: 'https://cdn.example/play?id=2&token=b',
+      ),
+      isFalse,
+    );
+    expect(
+      sameFilm(
+        page: page,
+        duration: 1420,
+        title: 'Phim Bộ',
+        source: 'https://cdn1.example/vod/720p/master.m3u8?token=a',
+        otherPage: page,
+        otherDuration: 1420,
+        otherTitle: 'Phim Bộ',
+        otherSource: 'https://cdn2.example/vod/1080p/master.m3u8?token=b',
+      ),
+      isTrue,
+    );
+
+    await SubtitleStore.save(
+      SavedSubs(
+        id: SubtitleStore.idForVideo(page, 'https://cdn.example/ep1.m3u8'),
+        title: 'Phim Bộ',
+        pageTitle: 'Phim Bộ',
+        page: page,
+        source: 'https://cdn.example/ep1.m3u8',
+        language: 'zh',
+        updated: DateTime(2026, 12, 1),
+        cues: const [Cue(start: 1, end: 2, text: 'Tập 1', source: '一')],
+        covered: const [(0, 600)],
+        duration: 1420,
+      ),
+    );
+    expect(
+      await SubtitleStore.loadVideo(
+        page,
+        'https://cdn.example/ep2.m3u8',
+        duration: 1420,
+        pageTitle: 'Phim Bộ',
+      ),
+      isNull,
+    );
+  });
 }

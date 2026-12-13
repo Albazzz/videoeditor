@@ -130,21 +130,28 @@ class ActiveWork {
     String page,
     double duration, {
     String pageTitle = '',
+    String source = '',
   }) {
     final exact = find(id);
     if (exact != null) return exact;
-    if (duration <= 0) return null;
     return _running.values.where((work) {
       final saver = work.saver;
-      return saver != null &&
-          sameFilm(
-            page: page,
-            duration: duration,
-            title: pageTitle,
-            otherPage: saver.page,
-            otherDuration: work.session.duration,
-            otherTitle: saver.pageTitle,
-          );
+      if (saver == null) return false;
+      if (duration <= 0) {
+        return _pageKey(saver.page) == _pageKey(page) &&
+            !differentMediaSource(source, saver.source) &&
+            (source.isEmpty || saver.source.isEmpty || source == saver.source);
+      }
+      return sameFilm(
+        page: page,
+        duration: duration,
+        title: pageTitle,
+        source: source,
+        otherPage: saver.page,
+        otherDuration: work.session.duration,
+        otherTitle: saver.pageTitle,
+        otherSource: saver.source,
+      );
     }).firstOrNull;
   }
 

@@ -57,6 +57,113 @@ String titleKey(String title) => title
     .where((w) => w.isNotEmpty)
     .join(' ');
 
+const _genericMediaNames = {
+  'master',
+  'index',
+  'playlist',
+  'chunklist',
+  'video',
+  'stream',
+  'media',
+  'manifest',
+  'out',
+  'play',
+  'hls',
+  'dash',
+};
+
+const _identityQueryKeys = {
+  'ep',
+  'episode',
+  'e',
+  'id',
+  'v',
+  'vid',
+  'video',
+  'part',
+  'p',
+  'clip',
+  'item',
+  'movie',
+  'film',
+};
+
+bool _looksOpaqueSegment(String s) {
+  if (s.length >= 20 && RegExp(r'^[0-9a-fA-F]+$').hasMatch(s)) return true;
+  if (s.length >= 24 &&
+      RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(s) &&
+      !s.contains('ep')) {
+    return true;
+  }
+  return false;
+}
+
+String _stripQualityTag(String s) => s
+    .replaceAll(
+      RegExp(
+        r'(?:^|[_-])(?:\d{3,4}p|[24]k|uhd|fhd|hd|sd|auto)(?=$|[_-])',
+        caseSensitive: false,
+      ),
+      '',
+    )
+    .toLowerCase();
+
+/// True when two HTTP media URLs clearly identify different videos/episodes
+/// (for instance `ep1.m3u8` vs `ep2.m3u8` or `?id=1` vs `?id=2`), rather than
+/// two signed/CDN addresses or qualities of the same video.
+bool differentMediaSource(String a, String b) {
+  if (a.isEmpty || b.isEmpty || a == b) return false;
+  final ua = Uri.tryParse(a), ub = Uri.tryParse(b);
+  if (ua == null || ub == null) return false;
+  if (!(ua.isScheme('http') || ua.isScheme('https')) ||
+      !(ub.isScheme('http') || ub.isScheme('https'))) {
+    return false;
+  }
+  for (final key in _identityQueryKeys) {
+    final va = ua.queryParameters[key];
+    final vb = ub.queryParameters[key];
+    if (va != null &&
+        vb != null &&
+        va.isNotEmpty &&
+        vb.isNotEmpty &&
+        va != vb) {
+      return true;
+    }
+  }
+  final segA = [for (final s in ua.pathSegments) if (s.isNotEmpty) s];
+  final segB = [for (final s in ub.pathSegments) if (s.isNotEmpty) s];
+  if (segA.isEmpty || segB.isEmpty) return false;
+  String stem(String name) {
+    final dot = name.lastIndexOf('.');
+    return (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+  }
+
+  final rawLastA = stem(segA.last), rawLastB = stem(segB.last);
+  final lastA = _stripQualityTag(rawLastA), lastB = _stripQualityTag(rawLastB);
+  if (!_genericMediaNames.contains(rawLastA) &&
+      !_genericMediaNames.contains(rawLastB) &&
+      !_looksOpaqueSegment(rawLastA) &&
+      !_looksOpaqueSegment(rawLastB) &&
+      lastA.isNotEmpty &&
+      lastB.isNotEmpty &&
+      lastA != lastB) {
+    return true;
+  }
+  if (segA.length == segB.length) {
+    for (var i = 0; i < segA.length - 1; i++) {
+      final rawA = segA[i].toLowerCase(), rawB = segB[i].toLowerCase();
+      final sa = _stripQualityTag(rawA), sb = _stripQualityTag(rawB);
+      if (sa.isEmpty && sb.isEmpty) continue;
+      if (rawA != rawB &&
+          !_looksOpaqueSegment(rawA) &&
+          !_looksOpaqueSegment(rawB)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// Whether a video seen now is the film that other subtitles (or running
 /// work) belong to, although its address changed (pages sign their links
 /// anew on every visit): the same page, the same length and, when both
@@ -67,11 +174,16 @@ bool sameFilm({
   required String page,
   required double duration,
   String title = '',
+  String source = '',
   required String otherPage,
   required double otherDuration,
   String otherTitle = '',
+  String otherSource = '',
 }) {
   if (SubtitleStore.pageKey(page) != SubtitleStore.pageKey(otherPage)) {
+    return false;
+  }
+  if (differentMediaSource(source, otherSource)) {
     return false;
   }
   if (isMediaPage(page)) {
@@ -532,9 +644,11 @@ class SubtitleStore {
             page: page,
             duration: duration,
             title: pageTitle,
+            source: source,
             otherPage: s.page,
             otherDuration: s.duration,
             otherTitle: s.pageTitle,
+            otherSource: s.source,
           )) {
         continue;
       }
@@ -571,6 +685,7 @@ class SubtitleStore {
         jsonEncode({
           'id': id,
           'page': page,
+          'source': source,
           'duration': duration,
           'title': pageTitle,
         }),
@@ -606,9 +721,11 @@ class SubtitleStore {
               page: page,
               duration: duration,
               title: pageTitle,
+              source: source,
               otherPage: candidate['page'] as String? ?? '',
               otherDuration: (candidate['duration'] as num?)?.toDouble() ?? 0,
               otherTitle: candidate['title'] as String? ?? '',
+              otherSource: candidate['source'] as String? ?? '',
             )) {
               final target = candidate['id'];
               if (target is String && await load(target) != null) {
