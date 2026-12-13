@@ -1,10 +1,15 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/models/cue.dart';
+import 'package:video/services/pc_link.dart';
 import 'package:video/services/pc_sync.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/pc_link_ui.dart';
 
 class _Computer implements PcSyncHandler {
   final jobs = <String, PcJob>{};
@@ -55,6 +60,8 @@ class _Computer implements PcSyncHandler {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
   test('v1 subtitle data and context round trip', () {
     final old = SavedSubs.fromJson({'id': 'movie'});
     expect(old.filmContext, isEmpty);
@@ -231,4 +238,133 @@ void main() {
     expect(merged.source, mine.source);
     expect(mergeFromPc(null, theirs), same(theirs));
   });
+
+  test(
+    'pcNeedsPhone remembers IP-locked failures and clears when done',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('pc_link_needs_phone');
+      SubtitleStore.overrideDir = dir;
+      final link = PcLink.instance..resetForTest();
+      addTearDown(() async {
+        link.resetForTest();
+        SubtitleStore.overrideDir = null;
+        await dir.delete(recursive: true);
+      });
+
+      const code = 'K7Q2-M9XD-4PWA';
+      final computer = _Computer();
+      var failIp = true;
+      final server = await PcSyncServer.start(
+        code,
+        _StatusOverrideHandler(
+          computer,
+          statusFor: (id, job) => failIp
+              ? PcJobStatus(
+                  id: id,
+                  title: job.title,
+                  state: PcJobState.failed,
+                  detail:
+                      'Link hết hạn hoặc khoá theo IP. Nên làm trên điện thoại.',
+                )
+              : PcJobStatus(
+                  id: id,
+                  title: job.title,
+                  state: PcJobState.done,
+                  progress: 1,
+                  lines: 1,
+                ),
+        ),
+        port: 0,
+        address: InternetAddress.loopbackIPv4,
+      );
+      addTearDown(server.close);
+
+      await link.pair('127.0.0.1:${server.port}', code);
+      final film = SubsInfo(
+        id: 'film-ip',
+        title: 'Phim khoá IP',
+        page: 'https://phim.example/ip',
+        source: 'https://cdn.example/ip.mp4',
+        language: 'ja',
+        updated: DateTime(2026, 12, 13),
+        lines: 0,
+        untranslated: 0,
+        covered: const [],
+      );
+      await link.send([film]);
+      await link.refresh();
+      expect(link.needsPhone('film-ip'), isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('pcNeedsPhone'), ['film-ip']);
+
+      failIp = false;
+      await link.refresh();
+      expect(link.needsPhone('film-ip'), isFalse);
+      expect(prefs.getStringList('pcNeedsPhone'), isEmpty);
+    },
+  );
+
+  testWidgets('sendToPc warns when film previously failed with IP lock', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({'pcCode': 'K7Q2-M9XD-4PWA'});
+    SharedPreferences.setMockInitialValues({
+      'pcNeedsPhone': ['film-ip'],
+      'pcAddress': '127.0.0.1:1',
+    });
+    final link = PcLink.instance..resetForTest();
+    addTearDown(link.resetForTest);
+    final film = SubsInfo(
+      id: 'film-ip',
+      title: 'Phim khoá IP',
+      page: 'https://phim.example/ip',
+      source: 'https://cdn.example/ip.mp4',
+      language: 'ja',
+      updated: DateTime(2026, 12, 13),
+      lines: 0,
+      untranslated: 0,
+      covered: const [],
+    );
+
+    late BuildContext ctx;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) {
+            ctx = c;
+            return const Scaffold(body: SizedBox.shrink());
+          },
+        ),
+      ),
+    );
+
+    final sendFuture = sendToPc(ctx, [film]);
+    await tester.pumpAndSettle();
+    expect(find.text('Nên làm trên điện thoại'), findsOneWidget);
+    await tester.tap(find.text('Huỷ'));
+    await tester.pumpAndSettle();
+    expect(await sendFuture, isFalse);
+  });
+}
+
+class _StatusOverrideHandler implements PcSyncHandler {
+  _StatusOverrideHandler(this.inner, {required this.statusFor});
+  final _Computer inner;
+  final PcJobStatus Function(String id, PcJob job) statusFor;
+
+  @override
+  String get name => inner.name;
+  @override
+  Future<int> addJobs(List<PcJob> list) => inner.addJobs(list);
+  @override
+  Future<List<PcJobStatus>> status(List<String> ids) async => [
+    for (final id in ids)
+      if (inner.jobs[id] case final job?) statusFor(id, job),
+  ];
+  @override
+  Future<SavedSubs?> result(String id) => inner.result(id);
+  @override
+  Future<void> forget(List<String> ids) => inner.forget(ids);
 }

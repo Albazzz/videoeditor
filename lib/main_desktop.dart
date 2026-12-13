@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/log_screen.dart';
+import 'screens/subtitle_library_screen.dart';
 import 'screens/translation_settings_screen.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
@@ -548,6 +549,19 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
       appBar: AppBar(
         title: const Text('Video Sub · Máy tính làm phụ đề'),
         actions: [
+          IconButton(
+            tooltip: 'Kho phụ đề',
+            icon: const Icon(Icons.subtitles_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const SubtitleLibraryScreen(
+                  desktop: true,
+                  includeBookmarks: true,
+                ),
+              ),
+            ),
+          ),
           IconButton(
             tooltip: 'Nhật ký',
             icon: const Icon(Icons.receipt_long),

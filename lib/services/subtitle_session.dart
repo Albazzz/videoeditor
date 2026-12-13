@@ -194,6 +194,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     RetainedAudioStore? retainedAudio,
     this.retainedOnly = false,
     this._retainedInput,
+    this.audioRetryDelay,
   }) : videoId = videoId ?? input,
        _language = VideoLanguage(
          saved?.language.isNotEmpty == true ? saved!.language : language,
@@ -226,6 +227,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       AsrWorker.spawn(await ModelStore.config(lang));
 
   final String input, videoId, filmDescription;
+  final Duration? audioRetryDelay;
   String filmContext = '';
   bool _planning = false, _writingContext = false;
   double _nextContext = 300;
@@ -741,6 +743,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       createFeed: _createFeed,
       nextGeneration: () => ++_nextGen,
       hidden: audioHidden,
+      retryDelay: audioRetryDelay,
       onProgress: (audio) {
         if (_disposed || stopped) return;
         if (audio.seconds > _availableAudio.seconds + .001) {

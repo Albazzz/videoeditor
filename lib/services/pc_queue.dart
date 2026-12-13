@@ -46,6 +46,8 @@ class PcQueued {
   String detail;
   PcRunMode mode;
   SubtitleSession? session;
+  Timer? retryTimer;
+  Completer<void>? finished;
 
   /// While translating again: lines done of all.
   int translated = 0, toTranslate = 0;
@@ -125,6 +127,10 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   /// Films whose audio is still kept on the computer.
   Set<String> _withAudio = {};
   bool hasAudio(String id) => _withAudio.contains(id);
+
+  /// Delay before retrying a job that failed due to network interruption.
+  @visibleForTesting
+  Duration networkRetryDelay = const Duration(minutes: 20);
 
   /// Builds the session for a job; tests put a fake pipeline here.
   @visibleForTesting
@@ -221,6 +227,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     await load();
     for (final job in jobs) {
       final old = _items[job.id];
+      old?.retryTimer?.cancel();
       if (old?.session != null) await _stop(old!);
       _items[job.id] = PcQueued(job);
       AppLog.i(
@@ -291,7 +298,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
           ? s.progressFraction
           : null,
       lines: s.cues.length,
-      detail: detail,
+      detail: q.detail == 'Dùng link đã lưu' ? '${q.detail} · $detail' : detail,
     );
   }
 
@@ -310,6 +317,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     for (final id in ids) {
       final q = _items.remove(id);
       if (q == null) continue;
+      q.retryTimer?.cancel();
       if (q.session != null) await _stop(q);
       // The phone has its copy now: free the computer's disk.
       await SubtitleStore.delete(id);
@@ -328,6 +336,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   Future<void> again(String id, {PcRunMode mode = PcRunMode.make}) async {
     final q = _items[id];
     if (q == null || q.session != null) return;
+    q.retryTimer?.cancel();
     if (mode == PcRunMode.redo) {
       await SubtitleStore.delete(id);
       _lines.remove(id);
@@ -370,6 +379,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   Future<void> _stop(PcQueued q) async {
     final s = q.session;
     q.session = null;
+    if (q.finished?.isCompleted == false) q.finished!.complete();
     if (s != null) await ActiveWork.stop(s);
   }
 
@@ -538,7 +548,16 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       videoId: job.id,
       duration: () => session.duration,
     );
-    void changed() => notifyListeners();
+    final finished = q.finished = Completer<void>();
+    void changed() {
+      final a = session.activity;
+      if (!finished.isCompleted &&
+          (a == SessionActivity.done || a == SessionActivity.failed)) {
+        finished.complete();
+      }
+      notifyListeners();
+    }
+
     session.addListener(changed);
     notifyListeners();
     var retryWithFreshLink = false, networkRetry = false;
@@ -551,11 +570,8 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       );
       await session.start(0);
       // Done when everything is heard and translated, or it gave up.
-      while (q.session == session) {
-        final a = session.activity;
-        if (a == SessionActivity.done || a == SessionActivity.failed) break;
-        await Future<void>.delayed(const Duration(seconds: 2));
-      }
+      changed();
+      await finished.future;
       if (q.session != session) return; // forgotten or replaced meanwhile
       await saver.save();
       _lines[job.id] = session.cues.length;
@@ -617,16 +633,10 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         unawaited(session.closeAudio().catchError((Object _) {}));
       }
     }
+    String? retryDetail;
     if (networkRetry && _items[job.id] == q) {
       q.detail += ' Thử lại sau 20 phút.';
-      final detail = q.detail;
-      Timer(const Duration(minutes: 20), () {
-        if (_items[job.id] == q &&
-            q.state == PcJobState.failed &&
-            q.detail == detail) {
-          unawaited(retry(job.id));
-        }
-      });
+      retryDetail = q.detail;
     }
     if (retryWithFreshLink &&
         _items[job.id] == q &&
@@ -653,11 +663,31 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       q
         ..state = PcJobState.failed
         ..detail =
-            '${friendlyFailure('không tải thêm được âm thanh')} '
+            'Link hết hạn hoặc khoá theo IP. Nên làm trên điện thoại. '
             '(Máy tính đã thử mở trang để lấy link mới nhưng không thấy phim.)';
     }
     if (q.mode == PcRunMode.redo) q.mode = PcRunMode.make;
     await _finishRun(q);
+    if (retryDetail != null &&
+        _items[job.id] == q &&
+        q.state == PcJobState.failed &&
+        q.detail == retryDetail) {
+      q.retryTimer = Timer(networkRetryDelay, () {
+        if (_items[job.id] == q &&
+            q.state == PcJobState.failed &&
+            q.detail == retryDetail) {
+          unawaited(retry(job.id));
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final q in _items.values) {
+      q.retryTimer?.cancel();
+    }
+    super.dispose();
   }
 
   static PcJob _withSource(

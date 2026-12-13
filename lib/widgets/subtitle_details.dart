@@ -160,6 +160,7 @@ Future<void> showSessionDetails(BuildContext context, SubtitleSession session) {
                             : () => showSubtitleRevision(
                                 context,
                                 videoId: session.videoId,
+                                filmContext: session.filmContext,
                                 language: session.language,
                                 currentCues: () => List.of(session.cues),
                                 onApply: (next) async {
@@ -198,6 +199,7 @@ Future<void> showSessionDetails(BuildContext context, SubtitleSession session) {
                   onTap: (index) => showSubtitleRevision(
                     context,
                     videoId: session.videoId,
+                    filmContext: session.filmContext,
                     language: session.language,
                     initialIndex: index,
                     initialCue: snapshot[index],

@@ -766,7 +766,7 @@ void main() {
       final attached = find.byTooltip('Dừng làm phụ đề (giữ các dòng đã có)');
       for (
         var attempt = 0;
-        attempt < 6 && attached.evaluate().isEmpty;
+        attempt < 20 && attached.evaluate().isEmpty;
         attempt++
       ) {
         await files();

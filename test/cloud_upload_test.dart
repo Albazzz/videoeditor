@@ -83,7 +83,11 @@ class FakeR2 {
     String contentType = 'application/octet-stream',
   }) {
     final id = 'up${++_ids}';
-    uploads[id] = _Upload(key, initiated ?? DateTime.now().toUtc(), contentType);
+    uploads[id] = _Upload(
+      key,
+      initiated ?? DateTime.now().toUtc(),
+      contentType,
+    );
     return id;
   }
 
@@ -105,7 +109,8 @@ class FakeR2 {
       final key = segs.skip(1).join('/');
       final q = req.uri.queryParameters;
       final m = req.method;
-      final type = req.headers.value(HttpHeaders.contentTypeHeader) ??
+      final type =
+          req.headers.value(HttpHeaders.contentTypeHeader) ??
           'application/octet-stream';
       final staged = key.startsWith('_vsub_optimization/');
       if (m == 'HEAD') {
@@ -236,7 +241,9 @@ class FakeR2 {
           final end = o.length <= 32768 ? o.length : 32768;
           res.statusCode = 206;
           res.headers.set('content-range', 'bytes 0-${end - 1}/${o.length}');
-          res.headers.contentType = ContentType.parse(contentTypes[key] ?? 'application/octet-stream');
+          res.headers.contentType = ContentType.parse(
+            contentTypes[key] ?? 'application/octet-stream',
+          );
           res.add(o.sublist(0, end));
           return res.close();
         }
@@ -269,8 +276,7 @@ class FakeR2 {
     final now = DateTime.now().toUtc().toIso8601String();
     final all = <String, (int, String)>{
       for (final e in fakeSizes.entries) e.key: (e.value, '"fake"'),
-      for (final e in objects.entries)
-        e.key: (e.value.length, _etag(e.value)),
+      for (final e in objects.entries) e.key: (e.value.length, _etag(e.value)),
     };
     final keys = all.keys.where((k) => k.startsWith(prefix)).toList()..sort();
     return _xml(
@@ -302,7 +308,9 @@ Future<void> settle(CloudUploads u) async {
   final clock = Stopwatch()..start();
   while (u.jobs.any((j) => j.state == UploadState.waiting || j.active)) {
     if (clock.elapsed > const Duration(seconds: 30)) {
-      fail('Uploads did not finish: ${[for (final j in u.jobs) '${j.name} ${j.state} ${j.error}']}');
+      fail(
+        'Uploads did not finish: ${[for (final j in u.jobs) '${j.name} ${j.state} ${j.error}']}',
+      );
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
@@ -343,32 +351,35 @@ void main() {
     } catch (_) {}
   });
 
-  test('Cloud bookmarks follow successful lists and keep moved folders', () async {
-    const key = 'videos/example.mp4';
-    const page = 'vsub-cloud:$key';
-    final mirror = CloudBookmarks(lib);
-    r2.objects[key] = _bytes(1000);
-    await lib.refresh(force: true);
-    await mirror.sync();
-    expect((await Bookmarks.load()).single.folder, 'Cloud');
-    await Bookmarks.createFolder('Riêng');
-    await Bookmarks.move(page, 'Riêng');
-    await lib.rename(lib.videos.single, 'Tên mới');
-    await mirror.sync();
-    expect((await Bookmarks.load()).single.title, 'Tên mới');
-    expect((await Bookmarks.load()).single.folder, 'Riêng');
+  test(
+    'Cloud bookmarks follow successful lists and keep moved folders',
+    () async {
+      const key = 'videos/example.mp4';
+      const page = 'vsub-cloud:$key';
+      final mirror = CloudBookmarks(lib);
+      r2.objects[key] = _bytes(1000);
+      await lib.refresh(force: true);
+      await mirror.sync();
+      expect((await Bookmarks.load()).single.folder, 'Cloud');
+      await Bookmarks.createFolder('Riêng');
+      await Bookmarks.move(page, 'Riêng');
+      await lib.rename(lib.videos.single, 'Tên mới');
+      await mirror.sync();
+      expect((await Bookmarks.load()).single.title, 'Tên mới');
+      expect((await Bookmarks.load()).single.folder, 'Riêng');
 
-    r2.objects.clear();
-    r2.failObjectList = true;
-    await expectLater(lib.refresh(force: true), throwsA(isA<R2Error>()));
-    await mirror.sync();
-    expect(await Bookmarks.contains(page), isTrue);
+      r2.objects.clear();
+      r2.failObjectList = true;
+      await expectLater(lib.refresh(force: true), throwsA(isA<R2Error>()));
+      await mirror.sync();
+      expect(await Bookmarks.contains(page), isTrue);
 
-    r2.failObjectList = false;
-    await lib.refresh(force: true);
-    await mirror.sync();
-    expect(await Bookmarks.contains(page), isFalse);
-  });
+      r2.failObjectList = false;
+      await lib.refresh(force: true);
+      await mirror.sync();
+      expect(await Bookmarks.contains(page), isFalse);
+    },
+  );
 
   test(
     'optimization preserves the original on quota, upload, HEAD and copy failures',
@@ -436,9 +447,8 @@ void main() {
     return f;
   }
 
-  Future<void> saveQueue(List<UploadJob> jobs) => queueFile.writeAsString(
-    jsonEncode([for (final j in jobs) j.toJson()]),
-  );
+  Future<void> saveQueue(List<UploadJob> jobs) =>
+      queueFile.writeAsString(jsonEncode([for (final j in jobs) j.toJson()]));
 
   test('a 2.5 MB file goes up in 3 parts, byte for byte', () async {
     final f = await video('Phim dài.mp4', 2621440);
@@ -485,22 +495,24 @@ void main() {
     expect(lib.videos.single.id, job.id);
   });
 
-  test('an upload that would pass the limit is refused before sending',
-      () async {
-    r2.fakeSizes['videos/old.mp4'] = R2Settings.instance.limitBytes - 1000000;
-    final f = await video('to.mp4', 2621440);
-    final u = uploads();
-    await u.add([f.path]);
-    await settle(u);
+  test(
+    'an upload that would pass the limit is refused before sending',
+    () async {
+      r2.fakeSizes['videos/old.mp4'] = R2Settings.instance.limitBytes - 1000000;
+      final f = await video('to.mp4', 2621440);
+      final u = uploads();
+      await u.add([f.path]);
+      await settle(u);
 
-    final job = u.jobs.single;
-    expect(job.state, UploadState.failed);
-    expect(job.error, startsWith('Không đủ chỗ trên Cloud'));
-    expect(r2.count('PutObject'), 0);
-    expect(r2.count('UploadPart'), 0);
-    expect(r2.count('CreateMultipartUpload'), 0);
-    expect(lib.quota.holds(job.id), isFalse);
-  });
+      final job = u.jobs.single;
+      expect(job.state, UploadState.failed);
+      expect(job.error, startsWith('Không đủ chỗ trên Cloud'));
+      expect(r2.count('PutObject'), 0);
+      expect(r2.count('UploadPart'), 0);
+      expect(r2.count('CreateMultipartUpload'), 0);
+      expect(lib.quota.holds(job.id), isFalse);
+    },
+  );
 
   test('an upload R2 no longer knows starts again and finishes', () async {
     final f = await video('cũ.mkv', 2621440, 11);
@@ -568,25 +580,26 @@ void main() {
     expect(lib.videos.single.id, id);
   });
 
-  test('a part failing twice with 500 is retried and the upload finishes',
-      () async {
-    r2
-      ..failPart = 2
-      ..failTimes = 2;
-    final f = await video('mạng yếu.mp4', 2621440, 9);
-    final u = uploads();
-    await u.add([f.path]);
-    await settle(u);
+  test(
+    'a part failing twice with 500 is retried and the upload finishes',
+    () async {
+      r2
+        ..failPart = 2
+        ..failTimes = 2;
+      final f = await video('mạng yếu.mp4', 2621440, 9);
+      final u = uploads();
+      await u.add([f.path]);
+      await settle(u);
 
-    final job = u.jobs.single;
-    expect(job.state, UploadState.done, reason: job.error);
-    expect(r2.count('UploadPart:2'), 3);
-    expect(r2.count('UploadPart'), 5);
-    expect(r2.objects[job.key], await f.readAsBytes());
-  });
+      final job = u.jobs.single;
+      expect(job.state, UploadState.done, reason: job.error);
+      expect(r2.count('UploadPart:2'), 3);
+      expect(r2.count('UploadPart'), 5);
+      expect(r2.objects[job.key], await f.readAsBytes());
+    },
+  );
 
-  test('deleting a video removes its 3 objects and frees the space',
-      () async {
+  test('deleting a video removes its 3 objects and frees the space', () async {
     final f = await video('xoá.mp4', 400000, 13);
     final thumb = File(p.join(tmp.path, 'thumb.jpg'));
     await thumb.writeAsBytes(_bytes(5000, 1));
@@ -661,22 +674,24 @@ void main() {
     },
   );
 
-  test('stale uploads that cannot be aborted or read do not break listing',
-      () async {
-    r2.denyAbort = true;
-    final stale = r2.newUpload(
-      'videos/stale.mp4',
-      initiated: DateTime.now().toUtc().subtract(const Duration(days: 2)),
-    );
-    r2.uploads[stale]!.parts[1] = _bytes(3000);
-    await lib.refresh(force: true);
-    expect(lib.problem, isEmpty);
-    expect(r2.count('AbortMultipartUpload'), 1);
-    expect(lib.quota.used, 3000);
+  test(
+    'stale uploads that cannot be aborted or read do not break listing',
+    () async {
+      r2.denyAbort = true;
+      final stale = r2.newUpload(
+        'videos/stale.mp4',
+        initiated: DateTime.now().toUtc().subtract(const Duration(days: 2)),
+      );
+      r2.uploads[stale]!.parts[1] = _bytes(3000);
+      await lib.refresh(force: true);
+      expect(lib.problem, isEmpty);
+      expect(r2.count('AbortMultipartUpload'), 1);
+      expect(lib.quota.used, 3000);
 
-    r2.denyMultipartList = true;
-    await lib.refresh(force: true);
-    expect(lib.problem, isEmpty);
-    expect(lib.quota.used, 0);
-  });
+      r2.denyMultipartList = true;
+      await lib.refresh(force: true);
+      expect(lib.problem, isEmpty);
+      expect(lib.quota.used, 0);
+    },
+  );
 }

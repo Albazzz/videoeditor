@@ -61,6 +61,7 @@ class PcLink {
     if (_loaded) return;
     _loaded = true;
     final prefs = await SharedPreferences.getInstance();
+    _needsPhone.addAll(prefs.getStringList('pcNeedsPhone') ?? []);
     address = prefs.getString('pcAddress') ?? '';
     try {
       _code = await _secure.read(key: 'pcCode') ?? '';
@@ -268,6 +269,8 @@ class PcLink {
     ).headers(cookies);
   }
 
+  final _needsPhone = <String>{};
+  bool needsPhone(String id) => _needsPhone.contains(id);
   bool _refreshing = false;
 
   /// Asks how the films are going and brings home those that are done.
@@ -282,10 +285,27 @@ class PcLink {
       final list = await client.status(sent.value.keys.toList());
       status.value = {for (final s in list) s.id: s};
       problem.value = '';
+      var warningsChanged = false;
+      for (final s in list) {
+        if (s.state == PcJobState.failed && s.detail.contains('khoá theo IP')) {
+          warningsChanged |= _needsPhone.add(s.id);
+        }
+        if (s.state == PcJobState.done) {
+          warningsChanged |= _needsPhone.remove(s.id);
+        }
+      }
+      if (warningsChanged) {
+        await (await SharedPreferences.getInstance()).setStringList(
+          'pcNeedsPhone',
+          _needsPhone.toList(),
+        );
+      }
       final finished = [
         for (final s in list)
           if (s.state == PcJobState.done ||
-              (s.state == PcJobState.failed && s.lines > 0))
+              (s.state == PcJobState.failed &&
+                  s.lines > 0 &&
+                  !s.detail.contains('Thử lại sau 20 phút')))
             s,
       ];
       final gone = <String>[];
@@ -353,5 +373,17 @@ class PcLink {
   void unwatch() {
     _poll?.cancel();
     _poll = null;
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    unwatch();
+    _loaded = false;
+    address = '';
+    _code = '';
+    _needsPhone.clear();
+    sent.value = const {};
+    status.value = const {};
+    problem.value = '';
   }
 }

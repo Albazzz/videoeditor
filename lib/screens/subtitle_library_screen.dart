@@ -88,10 +88,11 @@ class SubtitleLibraryScreen extends StatefulWidget {
     super.key,
     this.visit = 0,
     this.includeBookmarks = false,
+    this.desktop = false,
   });
 
   final int visit;
-  final bool includeBookmarks;
+  final bool includeBookmarks, desktop;
 
   @override
   State<SubtitleLibraryScreen> createState() => _SubtitleLibraryScreenState();
@@ -810,7 +811,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   /// "Làm tiếp" when part of the film is still missing. A long press starts
   /// picking several.
   Widget _webRow(SubsInfo s, {SavedLibraryEntry? entry}) {
-    final web = _canOpen(s.page);
+    final web = !widget.desktop && _canOpen(s.page);
     final id = entry?.id ?? s.id;
     final picked = _picked.contains(id);
     final audio = _audio[s.id];
@@ -1482,7 +1483,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       title: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(widget.includeBookmarks ? 'Trang đã lưu' : 'Kho phụ đề'),
+          Text(
+            widget.includeBookmarks && !widget.desktop
+                ? 'Trang đã lưu'
+                : 'Kho phụ đề',
+          ),
           if (widget.includeBookmarks
               ? _entries.isNotEmpty
               : web != null && web.isNotEmpty)

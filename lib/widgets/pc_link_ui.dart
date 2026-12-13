@@ -122,6 +122,29 @@ Future<bool> sendToPc(BuildContext context, List<SubsInfo> films) async {
   if (!link.paired) {
     if (!context.mounted || !await pairWithPc(context)) return false;
   }
+  if (films.any((s) => link.needsPhone(s.id))) {
+    if (!context.mounted) return false;
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nên làm trên điện thoại'),
+        content: const Text(
+          'Máy tính từng không mở được link của phim này. Link có thể hết hạn hoặc bị khoá theo IP.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Vẫn gửi'),
+          ),
+        ],
+      ),
+    );
+    if (send != true) return false;
+  }
   try {
     final n = await link.send(films);
     if (context.mounted) {

@@ -688,10 +688,11 @@ class OpenRouterTranslator implements Translator {
         out[group[j]] = again[j];
       }
     }
-    if (!forPage)
+    if (!forPage) {
       for (final i in suspiciousTranslations(lines, out)) {
         out[i] = null;
       }
+    }
     return _review(lines, out);
   }
 
@@ -1257,6 +1258,11 @@ List<String?> parseTranslations(String content, int count) {
     return out;
   }
   if (decoded is Map) {
+    // A zero-based or shifted set cannot be aligned reliably.
+    for (final key in decoded.keys) {
+      final i = int.tryParse('$key');
+      if (i != null && (i < 1 || i > count)) return out;
+    }
     var numbered = false;
     for (final e in decoded.entries) {
       final i = int.tryParse('${e.key}'.trim());

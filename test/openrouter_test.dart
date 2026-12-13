@@ -337,6 +337,9 @@ void main() {
     expect(parseTranslations('{"vi":["a","b"]}', 2), ['a', 'b']);
     expect(parseTranslations('["x"]', 1), ['x']);
     expect(parseTranslations('no json', 1), [null]);
+    expect(parseTranslations('{"0":"a","1":"b"}', 2), [null, null]);
+    expect(parseTranslations('{"1":"a","3":"c"}', 2), [null, null]);
+    expect(parseTranslations('{"2":"b"}', 1), [null]);
   });
 
   test('requests are sized by text, never cutting a line', () {

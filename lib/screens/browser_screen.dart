@@ -1058,6 +1058,30 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
                   (saved.duration - video.duration).abs() > 5)) {
         return;
       }
+      if (saved != null &&
+          saved.id != id &&
+          video.playable &&
+          video.duration >= 60) {
+        unawaited(() async {
+          try {
+            final cookies = await CookieManager.instance().getCookies(
+              url: WebUri(video.src),
+            );
+            if (!mounted || _pageUrl != page || _video?.src != video.src) {
+              return;
+            }
+            await AudioSource(
+              video.src,
+              video.headers(
+                cookies.map((c) => '${c.name}=${c.value}').join('; '),
+              ),
+              duration: video.duration,
+            ).remember(saved.id);
+          } catch (_) {
+            /* Keep the old source if the web view is unavailable. */
+          }
+        }());
+      }
       _autoPage = page;
       if (resume != null && video.time < 10) _offerResume(resume);
       if (saved == null || saved.cues.isEmpty) return;
@@ -1543,9 +1567,15 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         _session?.videoId ??
         _fileStoreId ??
         SubtitleStore.idForVideo(page, video.src);
+    final filmContext =
+        _session?.filmContext ??
+        (await SubtitleStore.load(id))?.filmContext ??
+        '';
+    if (!mounted || _video?.src != video.src || _pageUrl != page) return;
     await showSubtitleRevision(
       context,
       videoId: id,
+      filmContext: filmContext,
       language: _session?.language ?? _fileLanguage,
       currentCues: () => _video?.src == video.src && _pageUrl == page
           ? List.of(_session?.cues ?? _fileCues ?? [])

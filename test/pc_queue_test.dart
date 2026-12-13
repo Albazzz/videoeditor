@@ -1,14 +1,20 @@
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video/models/cue.dart';
+import 'package:video/services/audio_feed.dart';
+import 'package:video/services/hls.dart';
 import 'package:video/services/pc_queue.dart';
 import 'package:video/services/pc_sync.dart';
-import 'package:video/models/cue.dart';
-import 'package:video/services/hls.dart';
+import 'package:video/services/retained_audio.dart';
+import 'package:video/services/subtitle_session.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/services/translator.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
   late Directory dir;
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -17,7 +23,14 @@ void main() {
   });
   tearDown(() async {
     SubtitleStore.overrideDir = null;
-    await dir.delete(recursive: true);
+    for (var i = 0; i < 10; i++) {
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   });
 
   test('films wait in line, survive a restart and can be dropped', () async {
@@ -130,4 +143,73 @@ void main() {
     expect(q.mode, PcRunMode.redo);
     expect(q.state, PcJobState.queued);
   });
+
+  test('network failure schedules 20-minute retry and runs again', () async {
+    final file = File('${dir.path}/q_retry.json');
+    final audioDir = Directory('${dir.path}/audio');
+    final store = RetainedAudioStore(baseDirectory: () async => audioDir);
+    var attempts = 0;
+    final queue = PcQueue(atOnce: 1, file: file)
+      ..networkRetryDelay = const Duration(milliseconds: 300)
+      ..makeSession = (job) {
+        attempts++;
+        return SubtitleSession(
+          input: job.source,
+          videoId: job.id,
+          language: 'ja',
+          parallel: false,
+          retainedAudio: store,
+          temporaryDirectory: () async => dir,
+          translator: PassthroughTranslator(),
+          createFeed: () => _FailingFeed(),
+          audioRetryDelay: Duration.zero,
+        );
+      };
+    addTearDown(queue.dispose);
+
+    const job = PcJob(
+      id: 'film-net',
+      page: 'https://phim.example/net',
+      source: 'https://cdn.example/net.mp4',
+      title: 'Phim lỗi mạng',
+      duration: 60,
+    );
+    await queue.addJobs([job]);
+    final q = queue.items.single;
+    for (var i = 0; i < 200 && q.retryTimer == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(attempts, 1);
+    expect(q.state, PcJobState.failed);
+    expect(q.detail, contains('Thử lại sau 20 phút.'));
+    expect(q.retryTimer?.isActive, isTrue);
+
+    for (var i = 0; i < 100 && attempts < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(attempts, greaterThanOrEqualTo(2));
+    await queue.forget(['film-net']);
+    expect(q.retryTimer?.isActive, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+}
+
+class _FailingFeed extends AudioFeed {
+  @override
+  Future<void> start({
+    required String input,
+    required String outDir,
+    Map<String, String> headers = const {},
+    double startSec = 0,
+    double? lengthSec,
+    bool hls = false,
+  }) async {
+    error = 'SocketException: Connection reset by peer';
+    done = true;
+  }
+
+  @override
+  Future<void> stop() async {
+    done = true;
+  }
 }

@@ -482,10 +482,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ))?.language ??
                   'auto'
             : await VideoLibrary.subtitleLanguage(widget.item!));
+    final filmContext =
+        _session?.filmContext ??
+        (await SubtitleStore.load(id))?.filmContext ??
+        '';
     if (!mounted) return;
     await showSubtitleRevision(
       context,
       videoId: id,
+      filmContext: filmContext,
       language: language,
       currentCues: () => List.of(_session?.cues ?? _cues),
       onApply: (next) async {
