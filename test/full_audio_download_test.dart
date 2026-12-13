@@ -178,7 +178,7 @@ void main() {
   }
 
   test(
-    'no model, recognizer or translation starts before full audio; seeks do not restart downloading',
+    'recognition and translation start on finalized chunks during download; seeks do not restart downloading',
     () async {
       final feed = _Feed();
       feeds.add(feed);
@@ -201,7 +201,7 @@ void main() {
         },
         createWorker: (_) async {
           workers++;
-          return _Worker();
+          return _Worker(emitSegments: true);
         },
       )..duration = 38;
       sessions.add(session);
@@ -213,15 +213,15 @@ void main() {
       expect(session.audioAvailability.complete, false);
       expect(session.progressFraction, greaterThan(0));
       expect(session.progressFraction, lessThan(1));
-      expect(workers, 0);
-      expect(translator.preparations, 0);
-      expect(translator.calls, 0);
+      await _until(() => workers == 1 && translator.calls > 0);
+      expect(translator.preparations, 1);
+      expect(feed.done, false);
       for (var i = 0; i < 3; i++) {
         session.updatePosition(30);
       }
       expect(starts, 1);
       await feed.finish(38);
-      await _until(() => workers == 1 && translator.preparations == 1);
+      await _until(() => session.audioAvailability.complete && workers >= 2);
       expect(session.audioAvailability.percent, 100);
       expect(starts, 1);
     },

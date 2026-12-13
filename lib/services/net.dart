@@ -39,6 +39,7 @@ class Net {
     http.Client? client,
     Duration timeout = const Duration(seconds: 30),
     int? maxBytes,
+    void Function()? onBusy,
   }) async {
     for (var attempt = 0; ; attempt++) {
       try {
@@ -49,6 +50,7 @@ class Net {
           timeout: timeout,
           maxBytes: maxBytes,
         );
+        if (res.status == 429 || res.status == 503) onBusy?.call();
         if (attempt >= 2 ||
             !{408, 429, 500, 502, 503, 504}.contains(res.status)) {
           return res;

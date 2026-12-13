@@ -1,9 +1,24 @@
 import 'dart:async';
 
 import 'audio_availability.dart';
+
 import 'audio_feed.dart';
 import 'retained_audio.dart';
 import 'video_pipeline.dart';
+
+enum DownloadIssue { network, expired, slow, other }
+
+DownloadIssue downloadIssue(String raw) {
+  final s = raw.toLowerCase();
+  if (RegExp(r'401|403|404|410|invalid data|text/html|<html').hasMatch(s))
+    return DownloadIssue.expired;
+  if (RegExp(r'429|503|chậm').hasMatch(s)) return DownloadIssue.slow;
+  if (RegExp(
+    r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error',
+  ).hasMatch(s))
+    return DownloadIssue.network;
+  return DownloadIssue.other;
+}
 
 /// Owns the single download slot until one video's entire audio is verified.
 /// Recognition, seeks and recognizer preemption never own this writer.
@@ -22,7 +37,8 @@ class FullAudioDownload {
     required this.onStatus,
     this.onRetry,
     this.hidden = false,
-    this.retryDelay = const Duration(seconds: 2),
+    this.retryDelay,
+    this.onChunks,
   });
 
   final String videoId;
@@ -38,7 +54,8 @@ class FullAudioDownload {
   final void Function(String) onStatus;
   final void Function(String)? onRetry;
   final bool hidden;
-  final Duration retryDelay;
+  final Duration? retryDelay;
+  final void Function(List<RetainedAudioChunk>)? onChunks;
   final _cancelled = Completer<void>();
   AudioFeed? _feed;
   Future<RetainedAudioLease?>? _task;
@@ -63,13 +80,23 @@ class FullAudioDownload {
   }
 
   Future<AudioAvailability> _inspect() async {
-    final available = await store.availability(
-      videoId,
-      duration: duration(),
-      includeHidden: hidden,
-    );
-    onProgress(available);
-    return available;
+    final lease = await store.acquire(videoId, includeHidden: hidden);
+    try {
+      final available =
+          lease?.availability(duration: duration()) ??
+          AudioAvailability(duration: duration());
+      onProgress(available);
+      // The archive keeps these finalized files alive through writer shutdown.
+      if (downloading &&
+          !cancelled &&
+          !available.complete &&
+          available.seconds >= 8 &&
+          lease != null)
+        onChunks?.call(lease.chunks);
+      return available;
+    } finally {
+      await lease?.close();
+    }
   }
 
   Future<void> _wait(Duration delay) =>
@@ -102,6 +129,7 @@ class FullAudioDownload {
     );
     try {
       var failures = 0;
+      Duration delay = Duration.zero;
       while (!cancelled) {
         audio = await _inspect();
         if (audio.complete) {
@@ -128,7 +156,7 @@ class FullAudioDownload {
           final directory = await archive.createRun(gen, gap.$1);
           if (cancelled) return null;
           feed = _feed = createFeed();
-          onStatus('Đang tải trọn âm thanh · chưa bắt đầu nhận dạng và dịch');
+          onStatus('Đang tải âm thanh · nhận dạng khi có đoạn đầu');
           await feed.start(
             input: input,
             outDir: directory.path,
@@ -172,15 +200,29 @@ class FullAudioDownload {
         } catch (e) {
           if (cancelled) return null;
           onRetry?.call('$e');
-          if (++failures >= 3) rethrow;
-          onStatus('Tải âm thanh bị gián đoạn, đang nối lại (lần $failures/3)');
+          final issue = downloadIssue('$e');
+          final transient =
+              issue == DownloadIssue.network || issue == DownloadIssue.slow;
+          if (++failures > (transient ? 3 : 2)) rethrow;
+          delay =
+              retryDelay ??
+              (transient
+                  ? Duration(minutes: const [1, 3, 10][failures - 1])
+                  : Duration(seconds: failures * 2));
+          final reason = switch (issue) {
+            DownloadIssue.slow => 'Máy chủ chậm',
+            DownloadIssue.network => 'Mạng bị gián đoạn',
+            DownloadIssue.expired => 'Link hết hạn hoặc bị khoá theo IP',
+            _ => 'Tải bị gián đoạn',
+          };
+          onStatus('$reason · thử lại sau ${delay.inSeconds} giây');
         } finally {
           // Do not give the next video a slot before this writer has stopped.
           await feed?.stop();
           _feed = null;
           connecting = false;
         }
-        if (failures > 0) await _wait(retryDelay * failures);
+        if (failures > 0) await _wait(delay);
       }
       return null;
     } finally {

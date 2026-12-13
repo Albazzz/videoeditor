@@ -10,6 +10,7 @@ import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
 import 'pc_link_refresh.dart';
+import 'full_audio_download.dart';
 import 'pc_sync.dart';
 import 'retained_audio.dart';
 import 'subtitle_session.dart';
@@ -76,6 +77,10 @@ String friendlyFailure(String raw) {
   final r = raw.toLowerCase();
   const again =
       'Mở phim đó trên điện thoại cho chạy vài giây rồi gửi lại để có link mới.';
+  if (downloadIssue(raw) == DownloadIssue.network)
+    return 'Mạng gián đoạn. Sẽ tải tiếp phần còn thiếu.';
+  if (downloadIssue(raw) == DownloadIssue.slow)
+    return 'Máy chủ chậm hoặc quá tải.';
   if (r.contains('không tải thêm được âm thanh') ||
       r.contains('invalid data found') ||
       r.contains('timeoutexception')) {
@@ -449,7 +454,7 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     void changed() => notifyListeners();
     session.addListener(changed);
     notifyListeners();
-    var retryWithFreshLink = false;
+    var retryWithFreshLink = false, networkRetry = false;
     try {
       ActiveWork.begin(
         job.id,
@@ -476,10 +481,20 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
           audio.fraction != null &&
           !audio.complete &&
           audio.seconds < session.duration - 30;
-      if (failed && session.cues.isEmpty && !q.refreshed) {
+      final issue = downloadIssue(session.error ?? '');
+      networkRetry =
+          failed &&
+          (issue == DownloadIssue.network || issue == DownloadIssue.slow);
+      if (failed &&
+          !networkRetry &&
+          (session.cues.isEmpty || issue == DownloadIssue.expired) &&
+          !q.refreshed) {
         retryWithFreshLink = true;
       }
-      if (failed && session.cues.isEmpty) {
+      if (failed &&
+          (session.cues.isEmpty ||
+              networkRetry ||
+              issue == DownloadIssue.expired)) {
         q.state = PcJobState.failed;
         q.detail = friendlyFailure(session.error ?? session.stage);
       } else if (short) {
@@ -514,6 +529,16 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         session.dispose();
         unawaited(session.closeAudio().catchError((Object _) {}));
       }
+    }
+    if (networkRetry && _items[job.id] == q) {
+      q.detail += ' Thử lại sau 20 phút.';
+      final detail = q.detail;
+      Timer(const Duration(minutes: 20), () {
+        if (_items[job.id] == q &&
+            q.state == PcJobState.failed &&
+            q.detail == detail)
+          unawaited(retry(job.id));
+      });
     }
     if (retryWithFreshLink &&
         _items[job.id] == q &&

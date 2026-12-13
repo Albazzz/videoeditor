@@ -221,6 +221,14 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   // This session started a download but will finish using its saved chunks.
   bool _useSavedAudio = false;
   FullAudioDownload? _download;
+  List<RetainedAudioChunk> _partial = const [];
+  final _elapsed = Stopwatch();
+  final _recognizing = Stopwatch();
+  bool _firstLine = false, _firstTranslation = false, _loggedFinish = false;
+  void _timing(String step) => AppLog.i(
+    'tốc độ',
+    '$step · ${_elapsed.elapsedMilliseconds} ms từ lúc bắt đầu',
+  );
   Future<void>? _audioTask;
   RetainedAudioLease? _retainedInput;
   bool needsAudioSource = false;
@@ -336,6 +344,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _resolving = null;
         _source = null;
         _feedError = '';
+        if (!retainedOnly && !_useSavedAudio && !audioAvailability.complete) {
+          _recognitionReady = false;
+          _partial = const [];
+        }
         error = null;
         finished = false;
         paused = false;
@@ -376,7 +388,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       !_disposed &&
       !stopped &&
       !retrying &&
-      !_recognitionReady &&
+      _audioTask != null &&
       !_useSavedAudio &&
       _download != null &&
       (audioAvailability.seconds > 0 || translatedCount < cues.length);
@@ -413,7 +425,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
 
   SessionActivity get activity {
     if (error != null) return SessionActivity.failed;
-    if (!_recognitionReady && _audioTask != null) {
+    if (_audioTask != null) {
       return SessionActivity.working;
     }
     if ((finished || needsAudioSource) &&
@@ -616,6 +628,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> start(double at) async {
     if (_disposed || _started) return;
     _started = true;
+    _elapsed.start();
     _position = math.max(0, at);
     WidgetsBinding.instance.addObserver(this);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -640,7 +653,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       archive: _audioArchive!,
       duration: () => duration,
       source: () => _resolving ??= _audioSource(),
-      headers: () => _hls && !_noRelay ? const {} : (_liveHeaders ?? headers),
+      headers: () =>
+          _proxy != null && !_noRelay ? const {} : (_liveHeaders ?? headers),
       hls: () => _hls,
       createFeed: _createFeed,
       nextGeneration: () => ++_nextGen,
@@ -652,6 +666,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         }
         _availableAudio = audio;
         notifyListeners();
+      },
+      onChunks: (chunks) {
+        if (_disposed ||
+            stopped ||
+            _useSavedAudio ||
+            _partial.length == chunks.length)
+          return;
+        _partial = chunks;
+        if (!_recognitionReady) {
+          _recognitionReady = true;
+          _prepareTranslator();
+        }
+        _schedule();
       },
       onStatus: (message) {
         if (!_disposed && !stopped && !_useSavedAudio) _set(message);
@@ -688,10 +715,13 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         await lease?.close();
         return;
       }
+      _timing('Tải âm thanh ${_hls ? "HLS" : "file"}');
+      _partial = const [];
       _retainedInput = lease;
       _availableAudio =
           lease?.availability(duration: duration) ??
           AudioAvailability(duration: duration);
+      final prepare = !_recognitionReady;
       _recognitionReady = true;
       needsAudioSource = false;
       _set(
@@ -699,7 +729,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
             ? 'Đã tải đủ âm thanh · bắt đầu nhận dạng và dịch'
             : 'Đang xử lý phần âm thanh đã lưu',
       );
-      _prepareTranslator();
+      if (prepare) _prepareTranslator();
+      _audioTask = null;
       _schedule();
     } catch (e, st) {
       if (!identical(_retainedInput, lease)) await lease?.close();
@@ -861,6 +892,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _pendingCues.remove(id);
         if (text != null) _failedTranslations.remove(key);
         if (text != null && text != cue.source) {
+          if (!_firstTranslation) {
+            _firstTranslation = true;
+            _timing('Câu dịch đầu tiên');
+          }
           _replaceText(cue.start, cue.source, text);
         }
         if (engine != _translator && _translatorReady) _queueCue(cue, lang);
@@ -931,12 +966,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     // Recognised by content: some sites name the playlist master.txt.
     _hls = isHls || '$resolved $input'.contains('m3u8');
     if (_noRelay) return _source = resolved;
-    // A plain file is read by ffmpeg directly (one fast stream); the relay
-    // (small ranged reads through iOS networking) only once the server has
-    // turned ffmpeg away.
-    if (!_hls && !_fileRelay) return _source = resolved;
+    // Both formats use the bounded relay, with direct fallback on failure.
     // HLS goes through the relay, which strips fake picture headers.
-    final proxy = _proxy ??= await HlsProxy.start(headers);
+    final proxy = _proxy ??= await HlsProxy.start(
+      headers,
+      credentialOrigin: Uri.parse(input),
+    );
     if (_disposed || stopped || _useSavedAudio) {
       await proxy.close();
       throw const TranslationCancelled();
@@ -977,14 +1012,17 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         if (!_runs.containsKey(i)) i,
     ];
     final plans = planRetainedAudio(
-      _retainedInput?.chunks ?? const [],
+      _retainedInput?.chunks ?? _partial,
       covered,
       [for (final r in _runs.values) (r.base, r.end!)],
       free.length,
       position: _position,
     );
     if (plans.isEmpty && _runs.isEmpty) {
+      if (_audioTask != null) return;
       if (hasWholeVideo) {
+        if (!finished)
+          _timing('Nhận dạng ${_recognizing.elapsedMilliseconds} ms hoạt động');
         finished = true;
         reachedEnd = true;
         needsAudioSource = false;
@@ -1071,11 +1109,13 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       await worker.dispose();
       return;
     }
+    _recognizing.start();
     r.worker = worker;
     r.sub = worker.events.listen((e) => _onEvent(r, e));
     worker.reset(r.gen, r.base);
     lastActivity = r.lastChunk = DateTime.now();
     r.poll = Timer.periodic(const Duration(milliseconds: 400), (_) => _pump(r));
+    _pump(r);
     _set(
       r.retained == null
           ? 'Đang nghe và dịch…'
@@ -1120,6 +1160,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       case AsrSegment() when isFiller(event.text):
         _fillers++;
       case AsrSegment():
+        if (!_firstLine) {
+          _firstLine = true;
+          _timing('Câu gốc đầu tiên');
+        }
         _linesHeard++;
         final detected = _language.observe(event.lang, event.end - event.start);
         if (detected) {
@@ -1158,6 +1202,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           final at = r.processedUntil;
           _retire(r);
           _pauseAt(at);
+        } else {
+          _pump(r);
         }
       case AsrError():
         _fail(event.message, StackTrace.current);
@@ -1183,6 +1229,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   void _retire(_Run r) {
     if (!identical(_runs[r.slot], r)) return;
     _runs.remove(r.slot);
+    if (_runs.isEmpty) _recognizing.stop();
     _lastProcessed = r.processedUntil;
     if (r.processedUntil > r.base) _covered.add((r.base, r.processedUntil));
     r.poll?.cancel();
@@ -1303,6 +1350,15 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     _retranslate();
     notifyListeners();
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_loggedFinish && finished && activity == SessionActivity.done) {
+      _timing('Tổng thời gian phim');
+      _loggedFinish = true;
+    }
+    super.notifyListeners();
   }
 
   void requestStop() {

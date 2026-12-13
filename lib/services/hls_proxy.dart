@@ -162,18 +162,21 @@ class HlsProxy {
   Future<NetResponse> _segment(Uri uri, Map<String, String> headers) async {
     final key = uri.toString();
     final piece = _pieces[key] ??= _fetchPiece(uri, headers);
-    // While this one plays, the next piece is already on its way.
-    final next = _following[key];
-    if (next != null && !_pieces.containsKey(next)) {
-      final nextUri = Uri.parse(next);
-      _pieces[next] = _fetchPiece(
-        nextUri,
-        Net.headersFor(_credentialOrigin!, nextUri, _headers),
-      )..ignore();
+    var next = _following[key];
+    for (var i = 0; i < _window && next != null; i++) {
+      if (next == key) break;
+      if (!_pieces.containsKey(next)) {
+        if (_pieces.length >= 9) break;
+        final u = Uri.parse(next);
+        _pieces[next] = _fetchPiece(
+          u,
+          Net.headersFor(_credentialOrigin!, u, _headers),
+        )..ignore();
+      }
+      next = _following[next];
     }
-    while (_pieces.length > 4) {
-      _pieces.remove(_pieces.keys.first);
-    }
+    // A seek can leave old speculative reads unconsumed.
+    if (_pieces.length > 9) _pieces.remove(_pieces.keys.first);
     try {
       return await piece;
     } finally {
@@ -181,9 +184,36 @@ class HlsProxy {
     }
   }
 
-  Future<NetResponse> _fetchPiece(Uri uri, Map<String, String> headers) async {
+  int _window = 4, _successes = 0;
+  double _rate = 0;
+  void _backOff() {
+    _window = max(1, _window ~/ 2);
+    _successes = 0;
+  }
+
+  Future<NetResponse> _fetchPiece(
+    Uri uri,
+    Map<String, String> headers, {
+    int? limit,
+  }) async {
     final watch = Stopwatch()..start();
-    final res = await Net.fetch(uri, headers);
+    final res = await Net.fetch(
+      uri,
+      headers,
+      maxBytes: limit ?? 8 * 1024 * 1024,
+      timeout: const Duration(seconds: 60),
+      onBusy: _backOff,
+    );
+    final speed = res.bytes.length / max(1, watch.elapsedMilliseconds);
+    if (res.status == 200 || res.status == 206) {
+      if (speed < _rate * .45 || watch.elapsed.inSeconds >= 45) {
+        _backOff();
+      } else if (++_successes >= _window) {
+        _window = min(8, _window + 1);
+        _successes = 0;
+      }
+      _rate = _rate == 0 ? speed : _rate * .8 + speed * .2;
+    }
     final seconds = watch.elapsed.inSeconds;
     if (seconds >= 15 &&
         DateTime.now().difference(_slowNoted) > const Duration(minutes: 1)) {
@@ -216,15 +246,17 @@ class HlsProxy {
     // Big enough that a film is not thousands of round trips.
     const block = 4 * 1024 * 1024;
     int? end;
+    final pending = <int, Future<NetResponse>>{};
+    Future<NetResponse> load(int start, int stop) => _fetchPiece(target, {
+      ...headers,
+      'Range': 'bytes=$start-$stop',
+    }, limit: block);
     var first = true;
     while (!_closed) {
       var to = offset + block - 1;
       if (requestedEnd != null && to > requestedEnd) to = requestedEnd;
       if (end != null && to > end) to = end;
-      final response = await Net.fetch(target, {
-        ...headers,
-        'Range': 'bytes=$offset-$to',
-      }, maxBytes: block);
+      final response = await (pending.remove(offset) ?? load(offset, to));
       if (_closed) return;
       if (response.status != 200 && response.status != 206) {
         throw HttpException(
@@ -267,6 +299,15 @@ class HlsProxy {
           throw const HttpException('Máy chủ không hỗ trợ tua video');
         } else {
           req.response.contentLength = response.bytes.length;
+        }
+      }
+      if (end != null && response.status == 206) {
+        if (response.bytes.length != to - offset + 1) pending.clear();
+        for (int i = 0; i < _window; i++) {
+          final start = offset + response.bytes.length + i * block;
+          if (start > end) break;
+          final stop = min(start + block - 1, end);
+          pending.putIfAbsent(start, () => load(start, stop)..ignore());
         }
       }
       req.response.add(response.bytes);
