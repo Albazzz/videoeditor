@@ -281,4 +281,20 @@ void main() {
     expect(asked, isTrue);
     expect(picked, isNull);
   });
+
+  test('moveMany moves multiple bookmarks in one update', () async {
+    await Bookmarks.createFolder('Bộ');
+    await Bookmarks.add('https://x.example/1', '1');
+    await Bookmarks.add('https://x.example/2', '2');
+    await Bookmarks.add('https://x.example/3', '3');
+    final before = Bookmarks.changes.value;
+    await Bookmarks.moveMany(['https://x.example/1', 'https://x.example/3'], 'Bộ');
+    expect(Bookmarks.changes.value, before + 1);
+    final all = await Bookmarks.load();
+    expect(
+      all.where((b) => b.folder == 'Bộ').map((b) => b.title).toSet(),
+      {'1', '3'},
+    );
+    expect(all.firstWhere((b) => b.title == '2').folder, '');
+  });
 }

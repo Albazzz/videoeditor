@@ -76,11 +76,26 @@ class Bookmarks {
   static String key(String url) =>
       url.startsWith('vsub-cloud:') ? url : url.split('#').first;
 
+  static String? _cachedBookmarksRaw;
+  static List<Bookmark>? _cachedBookmarks;
+  static String? _cachedSubFoldersRaw;
+  static Map<String, String>? _cachedSubFolders;
+  static List<String>? _cachedExtraFoldersRaw;
+  static List<String>? _cachedFolders;
+
   static Future<List<Bookmark>> load() async {
     final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_key) ?? '[]';
+    if (_cachedBookmarks != null && identical(_cachedBookmarksRaw, raw)) {
+      return List.of(_cachedBookmarks!);
+    }
     try {
-      final list = jsonDecode(prefs.getString(_key) ?? '[]') as List;
-      return [for (final j in list) ?Bookmark.fromJson(j)];
+      final list = jsonDecode(raw) as List;
+      final out = [for (final j in list) ?Bookmark.fromJson(j)];
+      _cachedBookmarksRaw = raw;
+      _cachedBookmarks = List.unmodifiable(out);
+      _cachedFolders = null;
+      return out;
     } catch (_) {
       return [];
     }
@@ -88,7 +103,11 @@ class Bookmarks {
 
   static Future<void> _write(List<Bookmark> all) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, jsonEncode([for (final b in all) b.toJson()]));
+    final encoded = jsonEncode([for (final b in all) b.toJson()]);
+    await prefs.setString(_key, encoded);
+    _cachedBookmarksRaw = prefs.getString(_key) ?? encoded;
+    _cachedBookmarks = List.unmodifiable(all);
+    _cachedFolders = null;
     changes.value++;
   }
 
@@ -135,25 +154,44 @@ class Bookmarks {
 
   static Future<List<String>> folders() async {
     final prefs = await SharedPreferences.getInstance();
-    return (<String>{
-      ...?prefs.getStringList('bookmarkFolders'),
+    final extra = prefs.getStringList('bookmarkFolders');
+    final bRaw = prefs.getString(_key) ?? '[]';
+    final sRaw = prefs.getString(_subtitleKey);
+    if (_cachedFolders != null &&
+        identical(_cachedExtraFoldersRaw, extra) &&
+        identical(_cachedBookmarksRaw, bRaw) &&
+        identical(_cachedSubFoldersRaw, sRaw)) {
+      return List.of(_cachedFolders!);
+    }
+    final out = (<String>{
+      ...?extra,
       for (final b in await load())
         if (b.folder.isNotEmpty) b.folder,
       ..._subtitleFolders(prefs).values,
     }).toList()..sort();
+    _cachedExtraFoldersRaw = extra;
+    _cachedFolders = List.unmodifiable(out);
+    return out;
   }
 
   static const _subtitleKey = 'subtitleFolders';
 
   static Map<String, String> _subtitleFolders(SharedPreferences prefs) {
+    final raw = prefs.getString(_subtitleKey);
+    if (_cachedSubFolders != null && identical(_cachedSubFoldersRaw, raw)) {
+      return Map.of(_cachedSubFolders!);
+    }
     try {
-      final raw = prefs.getString(_subtitleKey);
       final data = raw == null ? null : jsonDecode(raw);
       if (data is Map) {
-        return {
+        final out = {
           for (final e in data.entries)
             if ('${e.value}'.isNotEmpty) '${e.key}': '${e.value}',
         };
+        _cachedSubFoldersRaw = raw;
+        _cachedSubFolders = Map.unmodifiable(out);
+        _cachedFolders = null;
+        return out;
       }
     } catch (_) {}
     return {};
@@ -303,6 +341,22 @@ class Bookmarks {
       update(url, title: title);
   static Future<void> move(String url, String folder) =>
       update(url, folder: folder);
+  static Future<void> moveMany(Iterable<String> urls, String folder) =>
+      _change((prefs) async {
+        final target = urls.map(key).toSet();
+        if (target.isEmpty) return;
+        if (folder.isNotEmpty && !(await folders()).contains(folder)) return;
+        final all = await load();
+        var touched = false;
+        for (var i = 0; i < all.length; i++) {
+          if (target.contains(key(all[i].url)) && all[i].folder != folder) {
+            all[i] = all[i].copyWith(folder: folder);
+            touched = true;
+          }
+        }
+        if (touched) await _write(all);
+        await prefs.setString('lastBookmarkFolder', folder);
+      });
   static Future<void> update(
     String url, {
     String? title,
