@@ -20,6 +20,7 @@ import '../widgets/subtitle_resume.dart';
 import '../widgets/subtitle_pipeline_progress.dart';
 import '../widgets/session_progress.dart';
 import '../services/translator.dart';
+import '../services/translation_reports.dart';
 import '../services/video_library.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/common.dart';
@@ -1749,6 +1750,11 @@ class _SubtitleViewState extends State<_SubtitleView> {
             ),
             ListTile(
               leading: const Icon(Icons.edit_outlined),
+              title: const Text('Báo dịch sai'),
+              onTap: () => Navigator.pop(context, 'report'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
               title: const Text('Sửa bằng tay'),
               onTap: () => Navigator.pop(context, 'edit'),
             ),
@@ -1757,6 +1763,18 @@ class _SubtitleViewState extends State<_SubtitleView> {
       ),
     );
     if (!mounted) return;
+    if (action == 'report') {
+      try {
+        await TranslationReports.add(
+          cues,
+          index,
+          saved?.language ?? await VideoLibrary.subtitleLanguage(widget.item!),
+        );
+        if (mounted) toast(context, 'Đã lưu trên máy. Bấm ⋯ để xuất báo cáo.');
+      } catch (_) {
+        if (mounted) toast(context, 'Không lưu được báo cáo');
+      }
+    }
     if (action == 'revise') await _revise(index: index);
     if (action == 'edit') await _editLine(index);
   }
@@ -1855,6 +1873,14 @@ class _SubtitleViewState extends State<_SubtitleView> {
                   await _changeLanguage();
                 case 'rename':
                   await _rename();
+                case 'reports':
+                  try {
+                    final message = await TranslationReports.export();
+                    if (context.mounted) toast(context, message);
+                  } catch (_) {
+                    if (context.mounted)
+                      toast(context, 'Không xuất được báo cáo');
+                  }
                 case 'export':
                   await _export(context);
                 case 'delete':
@@ -1862,6 +1888,13 @@ class _SubtitleViewState extends State<_SubtitleView> {
               }
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'reports',
+                child: ListTile(
+                  leading: Icon(Icons.flag_outlined),
+                  title: Text('Xuất báo cáo dịch sai'),
+                ),
+              ),
               if (_canOpen(saved?.page ?? ''))
                 const PopupMenuItem(
                   value: 'restart',

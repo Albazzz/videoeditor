@@ -90,7 +90,23 @@ abstract class Translator {
     if (!force && !appSettings.translate) return PassthroughTranslator();
     final cloud = appSettings.aiProvider;
     if (cloud != null && appSettings.useCloud) {
+      final other = cloud == kVercel ? kOpenRouter : kVercel;
       return OpenRouterTranslator(
+        review: !forPage && appSettings.aiReview,
+        fallback:
+            appSettings.aiFallback &&
+                !forPage &&
+                appSettings.keyFor(other).isNotEmpty
+            ? OpenRouterTranslator(
+                provider: other,
+                model: appSettings.modelFor(other),
+                apiKey: appSettings.keyFor(other),
+                videoId: videoId,
+                contextBefore: contextBefore,
+                additionalInstruction: additionalInstruction,
+                systemPrompt: appSettings.aiPrompt,
+              )
+            : null,
         provider: cloud,
         apiKey: appSettings.keyFor(cloud),
         model: appSettings.modelFor(cloud),

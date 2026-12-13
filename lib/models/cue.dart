@@ -5,8 +5,10 @@ class Cue {
     required this.end,
     required this.text,
     this.source = '',
+    this.trace = const {},
   });
 
+  final Map<String, String> trace;
   final double start;
   final double end;
 

@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/translator.dart';
+import 'package:video/services/translation_reports.dart';
+import 'package:video/models/cue.dart';
 
 /// A fake OpenRouter that "translates" by tagging each numbered line.
 MockClient fakeServer({
@@ -65,6 +67,55 @@ OpenRouterTranslator make(http.Client client, {int maxLines = 3}) =>
 
 void main() {
   setUp(OpenRouterTranslator.resetRateLimits);
+  test(
+    'report contains three neighbours on each side and request provenance',
+    () {
+      final cues = [
+        for (int i = 0; i < 10; i++)
+          Cue(
+            start: i.toDouble(),
+            end: i + 1.0,
+            text: 'vi $i',
+            source: 'en $i',
+            trace: const {'provider': 'test', 'model': 'm', 'request': 'req'},
+          ),
+      ];
+      final report = TranslationReports.build(cues, 4, 'en');
+      expect(report['before'], hasLength(3));
+      expect(report['after'], hasLength(3));
+      expect(report['request'], 'req');
+      expect(report['source'], 'en 4');
+    },
+  );
+  test('429 transfers one batch to backup', () async {
+    final calls = <Map<String, Object?>>[];
+    final backup = OpenRouterTranslator(
+      apiKey: '',
+      model: 'backup',
+      provider: kVercel,
+      client: fakeServer(seen: calls),
+    );
+    final t = OpenRouterTranslator(
+      apiKey: '',
+      model: 'primary',
+      fallback: backup,
+      client: fakeServer(failFirst: [429]),
+      gatherFor: Duration.zero,
+    );
+    addTearDown(t.dispose);
+    expect(await t.translate('I am here', 'en', start: 0), 'VI:I am here');
+    expect(calls.single['model'], 'backup');
+    expect(t.traceFor('I am here', 'VI:I am here')['provider'], kVercel.id);
+  });
+  test('duplicate long translations of different lines need review', () {
+    expect(
+      suspiciousTranslations(
+        ['Where were you?', 'How are you?'],
+        ['Bạn đang ở đâu?', 'Bạn đang ở đâu?'],
+      ),
+      {0, 1},
+    );
+  });
   test('Retry-After accepts seconds, dates and provider error text', () {
     final now = DateTime.utc(2026, 11, 17);
     expect(retryAfter('1.5', ''), const Duration(milliseconds: 1500));

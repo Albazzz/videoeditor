@@ -1,5 +1,6 @@
 import '../models/cue.dart';
 import 'translator.dart';
+import 'openrouter_translator.dart';
 
 class CueRevision {
   CueRevision(this.videoId, this.before, this.after, {this.skipped = 0});
@@ -74,6 +75,9 @@ class CueRevision {
           start: before[i].start,
           end: before[i].end,
           source: before[i].source,
+          trace: translator is OpenRouterTranslator
+              ? translator.traceFor(before[i].source, text)
+              : const {},
           text: text,
         ),
       );

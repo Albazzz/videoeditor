@@ -352,7 +352,13 @@ class SavedSubs implements SubsHeader {
     // same as the shown line (not translated yet).
     'cues': [
       for (final c in cues)
-        [_ms(c.start), _ms(c.end), c.text, if (c.source != c.text) c.source],
+        [
+          _ms(c.start),
+          _ms(c.end),
+          c.text,
+          if (c.source != c.text || c.trace.isNotEmpty) c.source,
+          if (c.trace.isNotEmpty) c.trace,
+        ],
     ],
   };
 
@@ -381,6 +387,9 @@ class SavedSubs implements SubsHeader {
             start: d((c as List)[0]),
             end: d(c[1]),
             text: c[2] as String,
+            trace: c.length > 4 && c[4] is Map
+                ? Map<String, String>.from(c[4])
+                : const {},
             source: c.length > 3 ? c[3] as String : c[2] as String,
           ),
       ],

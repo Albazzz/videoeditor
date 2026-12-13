@@ -64,6 +64,21 @@ class AppSettings extends ChangeNotifier {
 
   /// Custom prompt for AI translation. Empty uses [kDefaultAiPrompt].
   String customAiPrompt = '';
+  bool aiFallback = false, aiReview = false, filmPlanning = false;
+  void setAiOption(String key, bool value) {
+    switch (key) {
+      case 'aiFallback':
+        aiFallback = value;
+      case 'aiReview':
+        aiReview = value;
+      case 'filmPlanning':
+        filmPlanning = value;
+      default:
+        throw ArgumentError(key);
+    }
+    _prefs?.setBool(key, value);
+    notifyListeners();
+  }
 
   /// The active AI system prompt, falling back to [kDefaultAiPrompt].
   String get aiPrompt =>
@@ -113,6 +128,9 @@ class AppSettings extends ChangeNotifier {
     subBg = prefs.getDouble('subBg') ?? 0.72;
     subWhole = prefs.getBool('subWhole') ?? true;
     translateEngine = prefs.getString('translateEngine') ?? 'device';
+    aiFallback = prefs.getBool('aiFallback') ?? false;
+    aiReview = prefs.getBool('aiReview') ?? false;
+    filmPlanning = prefs.getBool('filmPlanning') ?? false;
     customAiPrompt = prefs.getString('customAiPrompt') ?? '';
     openRouterModel =
         prefs.getString('openRouterModel') ?? kDefaultOpenRouterModel;

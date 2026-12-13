@@ -242,7 +242,7 @@ class PageTranslator {
   final Translator Function() _make;
   Translator? _engine;
 
-  final _memo = <String, String>{};
+  final _memo = <(String, String), String>{};
 
   /// Lines being translated right now (for the bar on the page).
   final busy = ValueNotifier<int>(0);
@@ -271,7 +271,7 @@ class PageTranslator {
     final out = <String, String>{};
     final missing = <String>[];
     for (final t in texts) {
-      final hit = _memo[t];
+      final hit = _memo[(page, t)];
       if (hit != null) {
         out[t] = hit;
       } else {
@@ -307,7 +307,9 @@ class PageTranslator {
     }
     if (_disposed) return {};
     if (_memo.length > 20000) _memo.clear();
-    _memo.addAll(out);
+    for (final e in out.entries) {
+      _memo[(page, e.key)] = e.value;
+    }
     translated += out.length;
     return out;
   }

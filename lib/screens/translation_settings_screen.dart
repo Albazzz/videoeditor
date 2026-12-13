@@ -256,6 +256,22 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             ),
           ),
           if (provider != null) ...[
+            SwitchListTile(
+              title: const Text('Dùng nhà cung cấp dự phòng'),
+              subtitle: const Text(
+                'Khi gặp lỗi 429, gửi câu sang OpenRouter hoặc Vercel nếu bạn đã lưu cả hai key.',
+              ),
+              value: appSettings.aiFallback,
+              onChanged: (v) => appSettings.setAiOption('aiFallback', v),
+            ),
+            SwitchListTile(
+              title: const Text('Tự kiểm bản dịch'),
+              subtitle: const Text(
+                'Rà lại tên, xưng hô và nghĩa. Tốn thêm một lượt AI mỗi nhóm câu.',
+              ),
+              value: appSettings.aiReview,
+              onChanged: (v) => appSettings.setAiOption('aiReview', v),
+            ),
             const Divider(),
             ListTile(
               leading: const Icon(Icons.key),

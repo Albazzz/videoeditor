@@ -886,10 +886,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     final engine = _translator;
     final translationEpoch = _translationEpoch;
+    final requestKey = cue.source.length <= 4 ? key : '$key|${cue.start}';
     final future = _translations.putIfAbsent(
-      key,
+      requestKey,
       () => _doTranslate(engine, cue, lang).whenComplete(() {
-        if (translationEpoch == _translationEpoch) _translations.remove(key);
+        if (translationEpoch == _translationEpoch)
+          _translations.remove(requestKey);
       }),
     );
     unawaited(
@@ -1327,6 +1329,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       start: cues[i].start,
       end: cues[i].end,
       text: text,
+      trace: _translator is OpenRouterTranslator
+          ? (_translator as OpenRouterTranslator).traceFor(source, text)
+          : const {},
       source: source,
     );
     cueRevision++;

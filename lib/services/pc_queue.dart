@@ -18,6 +18,7 @@ import 'retained_audio.dart';
 import 'subtitle_session.dart';
 import 'subtitle_store.dart';
 import 'translator.dart';
+import 'openrouter_translator.dart';
 
 /// What the computer does with a film.
 enum PcRunMode {
@@ -426,6 +427,12 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
             end: saved.cues[i].end,
             text: (i < out.length ? out[i] : null) ?? saved.cues[i].text,
             source: sources[i],
+            trace:
+                translator is OpenRouterTranslator &&
+                    i < out.length &&
+                    out[i] != null
+                ? translator.traceFor(sources[i], out[i]!)
+                : saved.cues[i].trace,
           ),
       ];
       await SubtitleStore.save(saved.withCues(cues));
