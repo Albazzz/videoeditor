@@ -514,6 +514,41 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('drop a page into a folder and suggest the same site', (
+    tester,
+  ) async {
+    await Bookmarks.add('https://sample.example/a', 'Movie');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: BookmarksView(onOpen: (_) {})),
+      ),
+    );
+    await settleFiles(tester);
+    final photo = find
+        .descendant(
+          of: find.ancestor(
+            of: find.text('Movie'),
+            matching: find.byType(SavedThumbnailCard),
+          ),
+          matching: find.byType(AspectRatio),
+        )
+        .first;
+    final gesture = await tester.startGesture(tester.getCenter(photo));
+    await tester.pump(const Duration(milliseconds: 650));
+    await gesture.moveTo(tester.getCenter(find.text('Phim')));
+    await tester.pump();
+    await gesture.up();
+    await settleFiles(tester);
+    expect(
+      (await Bookmarks.load()).firstWhere((e) => e.title == 'Movie').folder,
+      'Phim',
+    );
+    expect(
+      await Bookmarks.suggestedFolder('https://sample.example/b', 'Other'),
+      'Phim',
+    );
+  });
+
   for (final subtitles in [false, true]) {
     testWidgets(
       '${subtitles ? 'subtitles' : 'saved pages'} selection keeps scroll and folders until explicitly opened',

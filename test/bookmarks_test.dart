@@ -119,11 +119,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Chuyển vào thư mục…'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.tap(find.text('Ra ngoài cùng'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Ngoài cùng').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Lưu'));
+    await tester.tap(find.text('Chuyển'));
     await tester.pumpAndSettle();
     expect((await Bookmarks.load()).single.folder, '');
   });
@@ -257,7 +255,7 @@ void main() {
     await tester.tap(find.text('Lưu'));
     await tester.pumpAndSettle();
     expect(find.text('Lưu trang vào đâu?'), findsOneWidget);
-    expect(find.text('Ngoài cùng'), findsOneWidget);
+    expect(find.text('Ra ngoài cùng'), findsOneWidget);
     // A new folder can be made right there and is then chosen.
     await tester.tap(find.text('Thư mục mới…'));
     await tester.pumpAndSettle();

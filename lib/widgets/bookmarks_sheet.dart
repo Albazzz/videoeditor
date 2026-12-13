@@ -42,12 +42,13 @@ Future<String?> showBookmarks(BuildContext context) {
 Future<(String, String)?> askBookmarkPlace(
   BuildContext context,
   String title, {
+  String page = '',
   Uint8List? initialPicture,
   CapturePicture? capture,
   ValueChanged<Uint8List?>? onPicture,
 }) async {
-  final folders = await Bookmarks.folders();
-  var folder = await Bookmarks.lastFolder();
+  final folders = await Bookmarks.recentFolders();
+  var folder = await Bookmarks.suggestedFolder(page, title);
   if (!context.mounted) return null;
   var picture = initialPicture;
   var busy = false;
@@ -124,7 +125,7 @@ Future<(String, String)?> askBookmarkPlace(
   return result;
 }
 
-String _folderName(String folder) => folder.isEmpty ? 'Ngoài cùng' : folder;
+String _folderName(String folder) => folder.isEmpty ? 'Ra ngoài cùng' : folder;
 
 Future<String?> _askName(
   BuildContext context,
@@ -369,7 +370,8 @@ class _BookmarksViewState extends State<BookmarksView> {
         final title = await _askName(context, 'Đổi tên trang', b.title);
         if (title != null) await Bookmarks.rename(b.url, title);
       case 'move':
-        await editBookmark(context, b, editName: false);
+        final folder = await pickFolder(context, current: b.folder);
+        if (folder != null) await Bookmarks.move(b.url, folder);
       case 'newtab':
         requestOpenPages([b.url]);
       case 'remove':
@@ -436,6 +438,16 @@ class _BookmarksViewState extends State<BookmarksView> {
     final audio = _audioPages.contains(SubtitleStore.pageKey(b.url));
     final picked = _picked.contains(b.url);
     return SavedThumbnailCard(
+      move: (folder) async {
+        final urls = picked ? _picked.toList() : [b.url];
+        for (final url in urls) {
+          await Bookmarks.move(url, folder);
+        }
+        if (!mounted) return;
+        _picked.clear();
+        if (folder.isNotEmpty) _expanded.add(folder);
+        await _load();
+      },
       picture: _picture(b),
       sourceLabel: b.host,
       picking: _picking,
@@ -719,7 +731,7 @@ Future<String?> pickFolder(
   String title = 'Chuyển vào thư mục',
   String current = '',
 }) async {
-  final folders = await Bookmarks.folders();
+  final folders = await Bookmarks.recentFolders();
   if (!context.mounted) return null;
   var folder = folders.contains(current) ? current : '';
   return showDialog<String>(

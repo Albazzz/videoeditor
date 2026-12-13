@@ -106,6 +106,32 @@ class Bookmarks {
     });
   }
 
+  static Future<String> suggestedFolder(String page, String title) async {
+    final host = Uri.tryParse(page)?.host.toLowerCase();
+    final name = titleKey(title);
+    final scores = <String, int>{};
+    for (final b in await load()) {
+      if (b.folder.isEmpty) continue;
+      final common = titleKey(b.title).split(' ').take(3).join(' ');
+      final same =
+          host != null &&
+          host.isNotEmpty &&
+          Uri.tryParse(b.url)?.host.toLowerCase() == host;
+      final series = common.length >= 5 && name.startsWith(common);
+      if (same || series)
+        scores[b.folder] = (scores[b.folder] ?? 0) + (series ? 10 : 1);
+    }
+    if (scores.isEmpty) return lastFolder();
+    return scores.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+  }
+
+  static Future<List<String>> recentFolders() async {
+    final list = await folders();
+    final last = await lastFolder();
+    if (list.remove(last)) list.insert(0, last);
+    return list;
+  }
+
   static Future<List<String>> folders() async {
     final prefs = await SharedPreferences.getInstance();
     return (<String>{
@@ -149,6 +175,7 @@ class Bookmarks {
           }
         }
         await prefs.setString(_subtitleKey, jsonEncode(map));
+        await prefs.setString('lastBookmarkFolder', folder);
       });
 
   static Future<bool> createFolder(String name) => _change((prefs) async {

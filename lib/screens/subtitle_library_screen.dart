@@ -755,12 +755,35 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (mounted) await _reload();
   }
 
+  Future<void> _drop(
+    String folder,
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+  ) async {
+    final selected = _picked.contains(entry?.id ?? sub?.id);
+    final pages = selected
+        ? _pickedBookmarks
+        : [if (entry?.bookmark != null) entry!.bookmark!];
+    final subs = selected
+        ? _pickedEntries
+        : entry?.subtitles ?? [if (sub != null) sub];
+    await Bookmarks.moveSubtitles(subs.map((s) => s.id), folder);
+    for (final page in pages) {
+      await Bookmarks.move(page.url, folder);
+    }
+    if (!mounted) return;
+    _picked.clear();
+    if (folder.isNotEmpty) _expanded.add(folder);
+    await _reload();
+  }
+
   Widget _savedRow(SavedLibraryEntry e) {
     final b = e.bookmark!;
     final picked = _picked.contains(e.id);
     void tap() => _picking ? _toggle(e.id) : requestOpenPage(b.url);
     return SavedThumbnailCard(
       key: ValueKey(e.id),
+      move: (f) => _drop(f, e, null),
       picture: _bookmarkPicture(b),
       sourceLabel: b.host,
       picking: _picking,
@@ -794,6 +817,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final audio = _audio[s.id];
     return SavedThumbnailCard(
       key: entry == null ? null : ValueKey(entry.id),
+      move: (f) => _drop(f, entry, s),
       picture: entry?.bookmark != null
           ? _bookmarkPicture(
               entry!.bookmark!,

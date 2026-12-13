@@ -1,4 +1,5 @@
-import '../widgets/media_browser.dart';
+import 'media_browser.dart';
+import 'folder_group.dart';
 import 'package:flutter/material.dart';
 
 /// The photo remains in place while selecting; only its overlay changes.
@@ -17,6 +18,7 @@ class SavedThumbnailCard extends StatelessWidget {
     this.badge,
     this.progress,
     this.compact,
+    this.move,
   });
   final Widget picture, child;
   final Widget? actions;
@@ -25,6 +27,46 @@ class SavedThumbnailCard extends StatelessWidget {
   final String? sourceLabel, duration, badge;
   final double? progress;
   final Widget? compact;
+  final Future<void> Function(String)? move;
+
+  Widget _image(BuildContext context) {
+    final drag = move;
+    final image = InkWell(
+      onTap: onTap,
+      onLongPress: drag == null ? onLongPress : null,
+      child: AspectRatio(aspectRatio: 16 / 9, child: picture),
+    );
+    if (drag == null) return image;
+    final data = FolderMove(drag);
+    const feedback = Material(
+      color: Colors.transparent,
+      child: Chip(
+        avatar: Icon(Icons.drive_file_move_outline),
+        label: Text('Chuyển vào thư mục'),
+      ),
+    );
+    final desktop = {
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }.contains(Theme.of(context).platform);
+    if (desktop)
+      return Draggable<FolderMove>(
+        data: data,
+        feedback: feedback,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        child: image,
+      );
+    return LongPressDraggable<FolderMove>(
+      data: data,
+      feedback: feedback,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      onDraggableCanceled: (_, _) {
+        if (context.mounted) onLongPress?.call();
+      },
+      child: image,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -53,11 +95,7 @@ class SavedThumbnailCard extends StatelessWidget {
           children: [
             Stack(
               children: [
-                InkWell(
-                  onTap: onTap,
-                  onLongPress: onLongPress,
-                  child: AspectRatio(aspectRatio: 16 / 9, child: picture),
-                ),
+                _image(context),
                 if (duration != null)
                   Positioned(
                     bottom: 6,

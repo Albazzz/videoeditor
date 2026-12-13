@@ -415,6 +415,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       final place = await askBookmarkPlace(
         context,
         title,
+        page: page,
         initialPicture: picture,
         capture: _captureRegion,
         onPicture: (v) => picture = v,
@@ -600,6 +601,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         final place = await askBookmarkPlace(
           context,
           link.text.isEmpty ? (Uri.tryParse(link.href)?.host ?? '') : link.text,
+          page: link.href,
           onPicture: (v) => picture = v,
         );
         if (place == null) return;
@@ -1616,6 +1618,27 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     }
   }
 
+  String? _suggestedFor;
+  Future<void> _offerFolder(SubtitleSession session) async {
+    final page = _pageUrl;
+    final folder = await Bookmarks.suggestedFolder(page, _saver?.title ?? '');
+    if (folder.isEmpty ||
+        (await Bookmarks.subtitleFolders()).containsKey(session.videoId) ||
+        await Bookmarks.contains(page) ||
+        !mounted ||
+        session != _session)
+      return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã làm xong phụ đề · Đưa vào $folder?'),
+        action: SnackBarAction(
+          label: 'Chuyển',
+          onPressed: () => Bookmarks.moveSubtitles([session.videoId], folder),
+        ),
+      ),
+    );
+  }
+
   void _onSession() {
     final session = _session;
     if (mounted && session?.stopped == true) {
@@ -1642,6 +1665,10 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
           _sentCues[key] = (cue.end, cue.text);
         }
       }
+    }
+    if (session.readyToFinish && _suggestedFor != session.videoId) {
+      _suggestedFor = session.videoId;
+      unawaited(_offerFolder(session));
     }
     if (session.languageLocked && _notifiedLanguage != session.language) {
       _notifiedLanguage = session.language;
