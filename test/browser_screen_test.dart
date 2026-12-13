@@ -810,4 +810,52 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('tapping CC multiple times while starting creates one session', (
+    tester,
+  ) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('cc_double_tap_'),
+    ))!;
+    SubtitleStore.overrideDir = root;
+    Bookmarks.overrideThumbDir = Directory('${root.path}/thumbs');
+    addTearDown(() async {
+      for (final w in ActiveWork.all.value.toList()) {
+        await ActiveWork.stop(w.session);
+      }
+      SubtitleStore.overrideDir = null;
+      Bookmarks.overrideThumbDir = null;
+      await root.delete(recursive: true);
+    });
+    await open(tester);
+    final controller = platform.views.single.controller;
+    controller.visit('https://phim.example/tap-cc', 'Tap CC');
+    controller.reportVideo(
+      source: 'https://cdn.example/tap.mp4',
+      duration: 180,
+    );
+    await tester.pump();
+
+    final cc = find.byTooltip('Làm phụ đề');
+    expect(cc, findsOneWidget);
+    await tester.tap(cc);
+    await tester.tap(cc, warnIfMissed: false);
+    await tester.tap(cc, warnIfMissed: false);
+    for (var i = 0; i < 25 && ActiveWork.all.value.isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    expect(ActiveWork.all.value.length, 1);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() async {
+      for (final w in ActiveWork.all.value.toList()) {
+        await ActiveWork.stop(w.session);
+      }
+    });
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 }

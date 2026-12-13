@@ -32,6 +32,7 @@ import '../widgets/folder_group.dart';
 import 'downloads_screen.dart';
 import 'retained_audio_screen.dart';
 import '../widgets/subtitle_details.dart';
+import '../widgets/context_approval_sheet.dart';
 import '../widgets/subtitle_revision.dart';
 import '../widgets/video_language.dart';
 
@@ -159,16 +160,53 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     super.dispose();
   }
 
+  void _applyFolderLocal(
+    Iterable<String> subIds,
+    Iterable<String> urls,
+    String folder,
+  ) {
+    final movedIds = subIds.toSet();
+    final movedUrls = urls.map(Bookmarks.key).toSet();
+    setState(() {
+      if (folder.isNotEmpty && !_folders.contains(folder)) {
+        _folders = [..._folders, folder]..sort();
+      }
+      if (folder.isNotEmpty) _expanded.add(folder);
+      final nextFolderOf = Map<String, String>.from(_folderOf);
+      for (final id in movedIds) {
+        if (folder.isEmpty) {
+          nextFolderOf.remove(id);
+        } else {
+          nextFolderOf[id] = folder;
+        }
+      }
+      _folderOf = nextFolderOf;
+      if (widget.includeBookmarks) {
+        _bookmarks = [
+          for (final b in _bookmarks)
+            movedUrls.contains(Bookmarks.key(b.url))
+                ? b.copyWith(folder: folder)
+                : b,
+        ];
+        _entries = mergeSavedLibrary(
+          _bookmarks,
+          _web ?? const [],
+          _folderOf,
+        );
+      }
+    });
+  }
+
   /// Work running elsewhere saves every few seconds: refresh a little
   /// later, not on every save.
   void _changedSoon() {
     _soon ??= Timer(const Duration(seconds: 3), () {
       _soon = null;
-      if (mounted) unawaited(_reload());
+      if (mounted) unawaited(_reload(includeVideos: false));
     });
   }
 
-  Future<void> _reload() async {
+  Future<void> _reload({bool includeVideos = true}) async {
     final revision = ++_reloadRevision;
     // Summaries only (no lines are unpacked): fast even with many films.
     final results = await Future.wait<Object>([
@@ -202,6 +240,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _picked.removeWhere((id) => !web.any((s) => s.id == id));
       }
     });
+    if (!includeVideos) return;
     // Library videos after: the web list is already on screen.
     final items = (await VideoLibrary.list(
       hidden: false,
@@ -319,6 +358,71 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
   }
 
+  Future<void> _retranslateSaved(SubsInfo info) async {
+    final loaded = await SubtitleStore.load(info.id);
+    if (loaded == null || !mounted) return;
+    if (loaded.cues.isEmpty) {
+      toast(context, 'Chưa có câu gốc để dịch lại');
+      return;
+    }
+    var current = loaded;
+    await showSubtitleRevision(
+      context,
+      videoId: current.id,
+      language: current.language,
+      all: true,
+      title: _name(info),
+      filmContext: current.filmContext,
+      currentCues: () => List.of(ActiveWork.find(current.id)?.session.cues ?? current.cues),
+      onContextChanged: (text) async {
+        final latest = await SubtitleStore.load(current.id) ?? current;
+        current = latest.withContext(text);
+        await SubtitleStore.save(current);
+        ActiveWork.find(current.id)?.session.editContext(text);
+      },
+      onApply: (next) async {
+        final latest = await SubtitleStore.load(current.id) ?? current;
+        current = latest.withCues(next);
+        await SubtitleStore.save(current);
+        ActiveWork.find(current.id)?.session.applyCues(next);
+      },
+    );
+    if (mounted) await _reload(includeVideos: false);
+  }
+
+  Future<void> _relistenSaved(SubsInfo info) async {
+    if (!await confirmMany(
+      context,
+      'Nhận dạng lại từ âm thanh đã lưu?',
+      'Giữ nguyên ${_size(_audio[info.id] ?? 0)} âm thanh đã lưu của "${_name(info)}" '
+          'và nghe nhận dạng lại từ đầu, không tải lại âm thanh từ web.',
+    )) {
+      return;
+    }
+    await ActiveWork.stop(ActiveWork.find(info.id)?.session);
+    final latest = await SubtitleStore.load(info.id);
+    if (latest == null || !mounted) return;
+    await SubtitleStore.save(
+      SavedSubs(
+        id: latest.id,
+        title: latest.title,
+        page: latest.page,
+        source: latest.source,
+        language: latest.language,
+        updated: DateTime.now(),
+        cues: const [],
+        covered: const [],
+        duration: latest.duration,
+        complete: false,
+        imported: false,
+        pageTitle: latest.pageTitle,
+        filmContext: latest.filmContext,
+      ),
+    );
+    if (mounted) await _resume(info);
+    if (mounted) await _reload(includeVideos: false);
+  }
+
   Future<void> _webAction(SubsInfo s, String action) async {
     switch (action) {
       case 'picture':
@@ -338,6 +442,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         requestOpenPage(s.page);
       case 'resume':
         _resume(s);
+      case 'retranslate':
+        await _retranslateSaved(s);
+      case 'relisten':
+        await _relistenSaved(s);
       case 'prefer':
         final session = ActiveWork.find(s.id)?.session;
         if (session != null) session.preferred = !session.preferred;
@@ -353,8 +461,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         );
         if (folder == null) return;
         await Bookmarks.moveSubtitles([s.id], folder);
-        if (folder.isNotEmpty) _expanded.add(folder);
-        await _reload();
+        _applyFolderLocal([s.id], const [], folder);
+        return;
       case 'rename':
         final name = await askText(context, 'Đổi tên', initial: s.title);
         if (name == null || name.isEmpty) return;
@@ -509,11 +617,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'folder':
         final folder = await pickFolder(context);
         if (folder == null) return;
-        await Bookmarks.moveSubtitles([for (final s in chosen) s.id], folder);
-        for (final b in saved) {
-          await Bookmarks.move(b.url, folder);
-        }
-        if (folder.isNotEmpty) _expanded.add(folder);
+        final subIds = [for (final s in chosen) s.id];
+        final urls = [for (final b in saved) b.url];
+        await Bookmarks.moveSubtitles(subIds, folder);
+        await Bookmarks.moveMany(urls, folder);
+        if (!mounted) return;
+        _picked.clear();
+        _applyFolderLocal(subIds, urls, folder);
+        return;
       case 'audio':
         final withAudio = [
           for (final s in chosen)
@@ -642,6 +753,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     const PopupMenuItem(value: 'view', child: Text('Xem / sửa phụ đề')),
     if (e.subtitles.any((s) => s.canResume && ActiveWork.find(s.id) == null))
       const PopupMenuItem(value: 'resume', child: Text('Làm tiếp phụ đề')),
+    if (e.subtitles.any((s) => s.lines > 0 && !s.imported))
+      const PopupMenuItem(
+        value: 'retranslate',
+        child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
+      ),
+    if (e.subtitles.any((s) => _audio.containsKey(s.id) && !s.imported))
+      const PopupMenuItem(
+        value: 'relisten',
+        child: Text('Nhận dạng lại từ âm thanh đã lưu'),
+      ),
     if (e.subtitles.any((s) => ActiveWork.find(s.id) != null)) ...[
       const PopupMenuItem(value: 'prefer', child: Text('Ưu tiên phụ đề')),
       const PopupMenuItem(value: 'stop', child: Text('Dừng làm phụ đề')),
@@ -673,6 +794,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         .where(
           (s) => switch (action) {
             'resume' => s.canResume && ActiveWork.find(s.id) == null,
+            'retranslate' => s.lines > 0 && !s.imported,
+            'relisten' => _audio.containsKey(s.id) && !s.imported,
             'stop' || 'prefer' => ActiveWork.find(s.id) != null,
             'audio' => _audio.containsKey(s.id),
             'pc' || 'pcfile' => _canSend(s),
@@ -739,9 +862,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'page:folder':
         final folder = await pickFolder(context, current: e.folder);
         if (folder == null) return;
+        final subIds = e.subtitles.map((s) => s.id).toList();
         if (b != null) await Bookmarks.move(b.url, folder);
-        await Bookmarks.moveSubtitles(e.subtitles.map((s) => s.id), folder);
-        if (folder.isNotEmpty) _expanded.add(folder);
+        await Bookmarks.moveSubtitles(subIds, folder);
+        if (mounted) _applyFolderLocal(subIds, [if (b != null) b.url], folder);
+        return;
       case 'page:save':
         final place = await askBookmarkPlace(context, e.title);
         if (place == null) return;
@@ -767,14 +892,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         ? _pickedBookmarks
         : [if (entry?.bookmark != null) entry!.bookmark!];
     final subs = selected ? _pickedEntries : entry?.subtitles ?? [?sub];
-    await Bookmarks.moveSubtitles(subs.map((s) => s.id), folder);
-    for (final page in pages) {
-      await Bookmarks.move(page.url, folder);
-    }
+    final subIds = subs.map((s) => s.id).toList();
+    final urls = [for (final page in pages) page.url];
+    await Bookmarks.moveSubtitles(subIds, folder);
+    await Bookmarks.moveMany(urls, folder);
     if (!mounted) return;
     _picked.clear();
-    if (folder.isNotEmpty) _expanded.add(folder);
-    await _reload();
+    _applyFolderLocal(subIds, urls, folder);
   }
 
   Widget _savedRow(SavedLibraryEntry e) {
@@ -911,6 +1035,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                       value: 'resume',
                       child: Text('Làm tiếp'),
                     ),
+                  if (s.lines > 0 && !s.imported)
+                    const PopupMenuItem(
+                      value: 'retranslate',
+                      child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
+                    ),
+                  if (audio != null && !s.imported)
+                    const PopupMenuItem(
+                      value: 'relisten',
+                      child: Text('Nhận dạng lại từ âm thanh đã lưu'),
+                    ),
                   if (running)
                     CheckedPopupMenuItem(
                       value: 'prefer',
@@ -1002,6 +1136,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             ValueListenableBuilder(
               valueListenable: ActiveWork.all,
               builder: (context, _, _) {
+                final waitingApproval =
+                    entry?.subtitles
+                        .map((sub) => ActiveWork.find(sub.id))
+                        .whereType<ActiveWork>()
+                        .where((w) => w.session.awaitingApproval)
+                        .firstOrNull ??
+                    (ActiveWork.find(s.id)?.session.awaitingApproval == true
+                        ? ActiveWork.find(s.id)
+                        : null);
                 final running =
                     entry?.subtitles.any(
                       (sub) => ActiveWork.find(sub.id) != null,
@@ -1017,7 +1160,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   maintainState: true,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: running
+                    child: waitingApproval != null
+                        ? TextButton.icon(
+                            onPressed: () => showContextApproval(
+                              context,
+                              waitingApproval.session,
+                              title: waitingApproval.title,
+                            ),
+                            icon: const Icon(
+                              Icons.rate_review_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('Duyệt để dịch'),
+                          )
+                        : running
                         ? const Text('Đang làm')
                         : TextButton(
                             onPressed: () =>
@@ -1757,8 +1913,16 @@ class _SubtitleViewState extends State<_SubtitleView> {
       initialCue: selected,
       onlyMissing: onlyMissing,
       filmContext: saved?.filmContext ?? '',
+      title: title,
       all: all,
       currentCues: () => List.of(ActiveWork.find(id)?.session.cues ?? cues),
+      onContextChanged: saved == null
+          ? null
+          : (value) async {
+              final latest = await SubtitleStore.load(saved!.id) ?? saved!;
+              ActiveWork.find(saved!.id)?.session.editContext(value);
+              await _store(latest.withContext(value));
+            },
       onApply: _storeCues,
     );
   }

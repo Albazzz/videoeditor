@@ -783,4 +783,79 @@ void main() {
       expect(customMsgs.first['content'], 'Dịch theo văn phong hài hước');
     },
   );
+
+  test(
+    'summarize uses dedicated summary model and provider while translation keeps its model',
+    () async {
+      final calls = <(Uri, String)>[];
+      final t = OpenRouterTranslator(
+        provider: kVercel,
+        apiKey: 'vercel-key',
+        model: 'mistral/mistral-small',
+        summaryModel: kDefaultSummaryModel,
+        summaryProvider: kOpenRouter,
+        summaryApiKey: 'or-key',
+        gatherFor: Duration.zero,
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          calls.add((req.url, '${body['model']}'));
+          final content = ((body['messages'] as List).first as Map)['content']
+              as String;
+          if (content.contains('Viết bối cảnh phim')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {'content': 'Tóm tắt bởi Gemini 2.5'},
+                    },
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': jsonEncode({'1': 'Xin chào'}),
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      addTearDown(t.dispose);
+
+      final summary = await t.summarize('Phim X', '', ['Hello']);
+      expect(summary, 'Tóm tắt bởi Gemini 2.5');
+      expect(
+        calls.first,
+        (Uri.parse(kOpenRouter.endpoint), 'google/gemini-2.5-flash'),
+      );
+
+      final overrideSummary = await t.summarize(
+        'Phim X',
+        '',
+        ['Hello'],
+        modelOverride: 'google/gemini-2.5-pro',
+        fresh: true,
+      );
+      expect(overrideSummary, 'Tóm tắt bởi Gemini 2.5');
+      expect(calls[1].$2, 'google/gemini-2.5-pro');
+
+      t.setFilmContext(summary);
+      expect(await t.translate('Hello', 'en', start: 0), 'Xin chào');
+      expect(
+        calls.last,
+        (Uri.parse(kVercel.endpoint), 'mistral/mistral-small'),
+      );
+    },
+  );
 }

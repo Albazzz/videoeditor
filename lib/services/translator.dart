@@ -92,9 +92,13 @@ abstract class Translator {
     final cloud = appSettings.aiProvider;
     if (cloud != null && appSettings.useCloud) {
       final other = cloud == kVercel ? kOpenRouter : kVercel;
+      final sumProv = appSettings.summaryProviderFor(cloud);
       return OpenRouterTranslator(
         filmContext: filmContext,
         review: !forPage && appSettings.aiReview,
+        summaryModel: appSettings.summaryModelFor(sumProv),
+        summaryProvider: sumProv,
+        summaryApiKey: appSettings.keyFor(sumProv),
         fallback:
             appSettings.aiFallback &&
                 !forPage &&

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
 import '../services/audio_availability.dart';
+import 'context_approval_sheet.dart';
 
 /// Downloaded audio, recognised time and translated lines are separate stages.
 class SubtitlePipelineProgress extends StatelessWidget {
@@ -55,6 +56,15 @@ class SubtitlePipelineProgress extends StatelessWidget {
               'Đã xử lý phần có sẵn. Có thể tải tiếp âm thanh còn thiếu từ '
               '${AudioAvailability.clock(audio.firstMissing)}.',
               style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (session.activity == SessionActivity.awaitingApproval)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: FilledButton.icon(
+                onPressed: () => showContextApproval(context, session),
+                icon: const Icon(Icons.rate_review_outlined),
+                label: const Text('Xem & Duyệt bối cảnh để dịch'),
+              ),
             ),
           if (session.activity == SessionActivity.stuck)
             Text(

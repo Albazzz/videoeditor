@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/subtitle_session.dart';
+import 'context_approval_sheet.dart';
 import 'session_progress.dart';
 
 /// Shows at a glance whether subtitles are being made: a turning circle
@@ -30,6 +31,8 @@ class ActivityIcon extends StatefulWidget {
       'Hơn 20 giây chưa có gì mới: có thể mạng chậm hoặc đang chờ dịch. '
           'App tự nối lại sau 1 phút',
     SessionActivity.paused => 'Tạm nghỉ: phụ đề đã sẵn trước chỗ đang xem',
+    SessionActivity.awaitingApproval =>
+      'Đã tóm tắt xong — chạm để duyệt bối cảnh trước khi dịch',
     SessionActivity.done => 'Xong',
     SessionActivity.failed => 'Đã dừng vì lỗi, xem Chi tiết phụ đề',
   };
@@ -75,6 +78,11 @@ class _ActivityIconState extends State<ActivityIcon> {
         size: s,
         color: Colors.lightBlueAccent,
       ),
+      SessionActivity.awaitingApproval => Icon(
+        Icons.rate_review,
+        size: s,
+        color: Colors.amberAccent,
+      ),
       SessionActivity.done => Icon(
         Icons.check_circle,
         size: s,
@@ -90,8 +98,9 @@ class _ActivityIconState extends State<ActivityIcon> {
     if (!widget.tappable) return child;
     return InkResponse(
       radius: s,
-      onTap: () =>
-          showSessionProgress(context, widget.session, title: widget.title),
+      onTap: () => widget.session.awaitingApproval
+          ? showContextApproval(context, widget.session, title: widget.title)
+          : showSessionProgress(context, widget.session, title: widget.title),
       child: Tooltip(message: ActivityIcon.describe(a), child: child),
     );
   }

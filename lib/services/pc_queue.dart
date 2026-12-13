@@ -280,7 +280,9 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     // The fetching counts too: it is the longest part.
     final audio = s.audioAvailability;
     final String detail;
-    if (s.downloadingAudio) {
+    if (s.awaitingApproval) {
+      detail = 'Đã tóm tắt xong — chờ duyệt bối cảnh trên máy tính';
+    } else if (s.downloadingAudio) {
       final share = audio.fraction;
       final minutes = (audio.seconds / 60).floor();
       detail =

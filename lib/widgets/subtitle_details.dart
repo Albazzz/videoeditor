@@ -6,6 +6,7 @@ import '../services/subtitle_session.dart';
 import '../services/active_work.dart';
 import '../services/app_settings.dart';
 import 'common.dart';
+import 'context_approval_sheet.dart';
 import 'subtitle_revision.dart';
 import '../screens/retained_audio_screen.dart';
 
@@ -120,6 +121,15 @@ Future<void> showSessionDetails(BuildContext context, SubtitleSession session) {
                       ),
                       const SizedBox(height: 8),
                       Text(session.languageNotice),
+                      if (session.awaitingApproval) ...[
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          onPressed: () =>
+                              showContextApproval(context, session),
+                          icon: const Icon(Icons.rate_review_outlined),
+                          label: const Text('Xem & Duyệt bối cảnh để dịch'),
+                        ),
+                      ],
                       SessionRetryButton(session: session),
                       TextButton.icon(
                         icon: const Icon(Icons.lock_outline),

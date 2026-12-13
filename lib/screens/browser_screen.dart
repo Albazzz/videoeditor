@@ -33,6 +33,7 @@ import '../services/web_navigation.dart';
 import '../widgets/activity_icon.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/browser_history_sheet.dart';
+import '../widgets/context_approval_sheet.dart';
 import '../widgets/browser_tabs_sheet.dart';
 import '../widgets/common.dart';
 import '../widgets/link_menu.dart';
@@ -317,6 +318,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   String _autoPage = '';
   (String, String)? _shortVideoChecked;
   bool _autoBusy = false;
+  bool _startingSubtitles = false;
   DateTime _lastPositionSave = DateTime(0);
 
   /// Latest report of every video on the page (adverts included).
@@ -410,7 +412,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     } else {
       Uint8List? picture;
       try {
-        picture = await Bookmarks.loadThumb(page) ?? await _capturePage();
+        picture = await Bookmarks.loadThumb(page);
       } catch (_) {}
       if (!mounted) return;
       final place = await askBookmarkPlace(
@@ -897,7 +899,8 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     final changed = _video?.reportKey != video.reportKey;
     if (changed &&
         (_session != null || _fileCues != null) &&
-        (_session != null ? _sessionSrc : _fileSource) != video.src) {
+        ((_session != null ? _sessionSrc : _fileSource) != video.src ||
+            video.gen != (_video?.gen ?? 0))) {
       _detachSubtitles();
       _autoPage = '';
     }
@@ -960,9 +963,11 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
             page: _pageUrl,
             duration: video.duration,
             title: _titleNow,
+            source: video.src,
             otherPage: _saver?.page ?? _pageUrl,
             otherDuration: session.duration,
             otherTitle: _saver?.pageTitle ?? '',
+            otherSource: _sessionSrc,
           );
       final other = !same;
       if (other != _otherVideo) setState(() => _otherVideo = other);
@@ -1026,11 +1031,12 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         page,
         video.duration,
         pageTitle: _titleNow,
+        source: video.src,
       );
       if (running != null &&
           mounted &&
           page == _pageUrl &&
-          _video?.src == video.src) {
+          _video?.reportKey == video.reportKey) {
         _attachWork(running, video);
         return;
       }
@@ -1047,7 +1053,10 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       if (!mounted ||
           !widget.active ||
           page != _pageUrl ||
-          _video?.src != video.src) {
+          _video?.reportKey != video.reportKey ||
+          (video.duration > 0 &&
+              (_video?.duration ?? 0) > 0 &&
+              (video.duration - _video!.duration).abs() > 2)) {
         return;
       }
       // A short film may have its own subtitles; a pre-roll must not use
@@ -1305,157 +1314,171 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   Future<void> _startSubtitles() async {
     final video = _video;
     AppLog.i('web', 'Bấm CC${video == null ? ' (chưa thấy video)' : ''}');
-    if (video == null) return;
-    final (page, title) = await _pageInfo();
-    unawaited(_keepPagePicture(page));
-    final lookupId = SubtitleStore.idForVideo(page, video.src);
-    final running = ActiveWork.findVideo(
-      lookupId,
-      page,
-      video.duration,
-      pageTitle: title,
-    );
-    if (running != null) {
-      _attachWork(running, video);
-      return;
-    }
-    final saved = await SubtitleStore.loadVideo(
-      page,
-      video.src,
-      duration: video.duration,
-      pageTitle: title,
-    );
-    if (!mounted || _video?.src != video.src || page != _pageUrl) return;
-    final id = saved?.id ?? lookupId;
-    final selectedWork = ActiveWork.find(id);
-    if (selectedWork != null) {
-      _attachWork(selectedWork, video);
-      return;
-    }
-
-    if (saved != null &&
-        saved.cues.isNotEmpty &&
-        _session == null &&
-        _fileCues == null) {
-      _showFileCues(
-        saved.cues,
-        page,
-        saved.language,
-        imported: saved.imported,
-        storeId: saved.id,
-      );
-      _canCarryOn = saved.canResume;
-    }
-    if (saved != null && saved.imported) {
-      toast(context, 'Dùng phụ đề đã nhập từ file');
-      return;
-    }
-    if (!video.playable) {
-      final result = await resumeStoredSubtitles(
-        context,
-        id,
-        openSource: false,
-      );
-      if (!mounted || _video?.src != video.src || page != _pageUrl) return;
-      final work = ActiveWork.find(id);
-      if (work != null) {
-        _attachWork(work, video);
-      } else if (result == SubtitleResumeResult.needsSource) {
-        toast(
-          context,
-          'Chưa có thêm âm thanh để dịch và trang đang giấu luồng video',
-        );
-      }
-      return;
-    }
-    // An advert before the film is often what plays when CC is pressed.
-    if (video.duration > 0 && video.duration < 90) {
-      final go = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Có thể là quảng cáo'),
-          content: Text(
-            'Video đang chạy chỉ dài ${video.duration.round()} giây, nhiều '
-            'khả năng là quảng cáo trước phim. Đợi phim chính chạy rồi bấm '
-            'CC lại.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Vẫn làm'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Đợi phim'),
-            ),
-          ],
-        ),
-      );
-      if (go != true || !mounted) return;
-    }
-    var cookies = '';
+    if (video == null || _startingSubtitles || _session != null) return;
+    setState(() => _startingSubtitles = true);
     try {
-      final list = await CookieManager.instance().getCookies(
-        url: WebUri(video.src),
+      final (page, title) = await _pageInfo();
+      final lookupId = SubtitleStore.idForVideo(page, video.src);
+      final running = ActiveWork.findVideo(
+        lookupId,
+        page,
+        video.duration,
+        pageTitle: title,
+        source: video.src,
       );
-      cookies = list.map((c) => '${c.name}=${c.value}').join('; ');
-    } catch (_) {}
-    if (!mounted || _session != null) return;
-    if (_video?.src != video.src || _pageUrl != page) return;
-    final alreadyRunning = ActiveWork.findVideo(
-      id,
-      page,
-      video.duration,
-      pageTitle: title,
-    );
-    if (alreadyRunning != null) {
-      _attachWork(alreadyRunning, video);
-      return;
+      if (running != null) {
+        _attachWork(running, video);
+        return;
+      }
+      final saved = await SubtitleStore.loadVideo(
+        page,
+        video.src,
+        duration: video.duration,
+        pageTitle: title,
+      );
+      if (!mounted ||
+          _session != null ||
+          _video?.src != video.src ||
+          page != _pageUrl) {
+        return;
+      }
+      final id = saved?.id ?? lookupId;
+      final selectedWork = ActiveWork.find(id);
+      if (selectedWork != null) {
+        _attachWork(selectedWork, video);
+        return;
+      }
+
+      if (saved != null &&
+          saved.cues.isNotEmpty &&
+          _session == null &&
+          _fileCues == null) {
+        _showFileCues(
+          saved.cues,
+          page,
+          saved.language,
+          imported: saved.imported,
+          storeId: saved.id,
+        );
+        _canCarryOn = saved.canResume;
+      }
+      if (saved != null && saved.imported) {
+        toast(context, 'Dùng phụ đề đã nhập từ file');
+        return;
+      }
+      if (!video.playable) {
+        final result = await resumeStoredSubtitles(
+          context,
+          id,
+          openSource: false,
+        );
+        if (!mounted || _video?.src != video.src || page != _pageUrl) return;
+        final work = ActiveWork.find(id);
+        if (work != null) {
+          _attachWork(work, video);
+        } else if (result == SubtitleResumeResult.needsSource) {
+          toast(
+            context,
+            'Chưa có thêm âm thanh để dịch và trang đang giấu luồng video',
+          );
+        }
+        return;
+      }
+      // An advert before the film is often what plays when CC is pressed.
+      if (video.duration > 0 && video.duration < 90) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Có thể là quảng cáo'),
+            content: Text(
+              'Video đang chạy chỉ dài ${video.duration.round()} giây, nhiều '
+              'khả năng là quảng cáo trước phim. Đợi phim chính chạy rồi bấm '
+              'CC lại.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Vẫn làm'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Đợi phim'),
+              ),
+            ],
+          ),
+        );
+        if (go != true || !mounted) return;
+      }
+      var cookies = '';
+      try {
+        final list = await CookieManager.instance().getCookies(
+          url: WebUri(video.src),
+        );
+        cookies = list.map((c) => '${c.name}=${c.value}').join('; ');
+      } catch (_) {}
+      if (!mounted || _session != null) return;
+      if (_video?.src != video.src || _pageUrl != page) return;
+      final alreadyRunning = ActiveWork.findVideo(
+        id,
+        page,
+        video.duration,
+        pageTitle: title,
+        source: video.src,
+      );
+      if (alreadyRunning != null) {
+        _attachWork(alreadyRunning, video);
+        return;
+      }
+      _send({'__vsub': 'clear'});
+      _send(appSettings.subtitleOpts);
+      final session = SubtitleSession(
+        input: video.src,
+        videoId: id,
+        language: appSettings.language,
+        headers: video.headers(cookies),
+        filmDescription: video.description,
+        saved: saved?.forSource(video.src),
+        mode: _mode,
+      )..addListener(_onSession);
+      session.duration = video.duration;
+      if (saved != null) _sendAllCues(saved.cues);
+      _saver = SessionSaver(
+        session: session,
+        page: saved?.page ?? page,
+        source: video.src,
+        videoId: id,
+        title: saved?.title.isNotEmpty == true ? saved!.title : title,
+        pageTitle: saved?.pageTitle.isNotEmpty == true
+            ? saved!.pageTitle
+            : title,
+        duration: () => session.duration,
+      );
+      setState(() {
+        _session = session;
+        _sessionSrc = video.src;
+        _otherVideo = false;
+        // The session shows these lines (and more) from now on.
+        _fileCues = null;
+        _canCarryOn = false;
+      });
+      ActiveWork.begin(
+        id,
+        saved?.title.isNotEmpty == true
+            ? saved!.title
+            : title.isEmpty
+            ? (Uri.tryParse(page)?.host ?? page)
+            : title,
+        session,
+        saver: _saver,
+      );
+      if (saved != null) {
+        toast(context, 'Dùng lại ${saved.cues.length} dòng phụ đề đã lưu');
+      }
+      unawaited(session.start(_video?.time ?? video.time));
+      unawaited(_keepPagePicture(page));
+    } finally {
+      if (mounted) setState(() => _startingSubtitles = false);
     }
-    _send({'__vsub': 'clear'});
-    _send(appSettings.subtitleOpts);
-    final session = SubtitleSession(
-      input: video.src,
-      videoId: id,
-      language: appSettings.language,
-      headers: video.headers(cookies),
-      filmDescription: video.description,
-      saved: saved?.forSource(video.src),
-      mode: _mode,
-    )..addListener(_onSession);
-    session.duration = video.duration;
-    if (saved != null) _sendAllCues(saved.cues);
-    _saver = SessionSaver(
-      session: session,
-      page: saved?.page ?? page,
-      source: video.src,
-      videoId: id,
-      title: saved?.title.isNotEmpty == true ? saved!.title : title,
-      pageTitle: saved?.pageTitle.isNotEmpty == true ? saved!.pageTitle : title,
-      duration: () => session.duration,
-    );
-    setState(() {
-      _session = session;
-      _sessionSrc = video.src;
-      _otherVideo = false;
-      // The session shows these lines (and more) from now on.
-      _fileCues = null;
-      _canCarryOn = false;
-    });
-    ActiveWork.begin(
-      id,
-      saved?.title.isNotEmpty == true
-          ? saved!.title
-          : title.isEmpty
-          ? (Uri.tryParse(page)?.host ?? page)
-          : title,
-      session,
-      saver: _saver,
-    );
-    if (saved != null) {
-      toast(context, 'Dùng lại ${saved.cues.length} dòng phụ đề đã lưu');
-    }
-    session.start(_video?.time ?? video.time);
   }
 
   /// CC with lines on the page: show or hide them; work goes on.
@@ -2253,12 +2276,24 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
             IconButton(
               tooltip: 'Phụ đề',
               color: active && !_hidden ? Colors.lightBlueAccent : Colors.white,
-              icon: Icon(
-                active && !_hidden
-                    ? Icons.closed_caption
-                    : Icons.closed_caption_outlined,
-              ),
-              onPressed: active ? _toggleVisible : _startSubtitles,
+              icon: _startingSubtitles
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(
+                      active && !_hidden
+                          ? Icons.closed_caption
+                          : Icons.closed_caption_outlined,
+                    ),
+              onPressed: _startingSubtitles
+                  ? null
+                  : active
+                  ? _toggleVisible
+                  : _startSubtitles,
             ),
           ],
         ),
@@ -2718,6 +2753,19 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  if (session?.awaitingApproval == true)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => showContextApproval(
+                          context,
+                          session!,
+                          title: widget.tab.label,
+                        ),
+                        icon: const Icon(Icons.rate_review_outlined, size: 18),
+                        label: const Text('Duyệt để dịch'),
+                      ),
+                    ),
                   if (session != null) SessionRetryButton(session: session),
                   if (session?.canFetchMissingAudio == true && video.playable)
                     TextButton(
@@ -2894,16 +2942,25 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
                       tooltip: 'Làm tiếp phần còn thiếu',
                       color: Colors.green,
                       icon: const Icon(Icons.play_circle, size: 26),
-                      onPressed: _startSubtitles,
+                      onPressed: _startingSubtitles ? null : _startSubtitles,
                     ),
                   IconButton.filledTonal(
                     tooltip: active
                         ? (_hidden ? 'Hiện phụ đề' : 'Ẩn phụ đề')
                         : 'Làm phụ đề',
                     isSelected: active && !_hidden,
-                    icon: const Icon(Icons.closed_caption_outlined),
+                    icon: _startingSubtitles
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.closed_caption_outlined),
                     selectedIcon: const Icon(Icons.closed_caption),
-                    onPressed: active ? _toggleVisible : _startSubtitles,
+                    onPressed: _startingSubtitles
+                        ? null
+                        : active
+                        ? _toggleVisible
+                        : _startSubtitles,
                   ),
                 ],
               ),

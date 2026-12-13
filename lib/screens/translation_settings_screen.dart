@@ -186,6 +186,146 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     }
   }
 
+  String _summaryLabel(AiProvider translateProvider) {
+    final sumProv = appSettings.summaryProviderFor(translateProvider);
+    final id = appSettings.summaryModelFor(sumProv);
+    final all = [...kSummaryModels, ...sumProv.models];
+    final known = all.where((m) => m.id == id).firstOrNull?.name;
+    final modelText = appSettings.summaryModel == AppSettings.kSameSummaryModel
+        ? 'Giống model dịch (${known ?? id})'
+        : (known != null ? '$known ($id)' : id);
+    if (sumProv.id != translateProvider.id) {
+      return '${sumProv.name} · $modelText';
+    }
+    return modelText;
+  }
+
+  Future<void> _chooseSummaryModel(AiProvider translateProvider) async {
+    var engine = appSettings.summaryEngine;
+    var selected = appSettings.summaryModel;
+    final custom = TextEditingController(
+      text: selected == AppSettings.kSameSummaryModel ? '' : selected,
+    );
+    final bothKeys =
+        appSettings.openRouterKey.isNotEmpty && appSettings.vercelKey.isNotEmpty;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final activeProv =
+              aiProviderById(engine) ?? translateProvider;
+          final options = <OpenRouterModel>[
+            ...kSummaryModels,
+            for (final m in activeProv.models)
+              if (!kSummaryModels.any((x) => x.id == m.id)) m,
+          ];
+          return AlertDialog(
+            title: const Text('Model tóm tắt bối cảnh'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (bothKeys) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: engine,
+                        decoration: const InputDecoration(
+                          labelText: 'Nhà cung cấp tóm tắt',
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text('Theo nhà cung cấp đang dịch'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'openrouter',
+                            child: Text('OpenRouter'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'vercel',
+                            child: Text('Vercel AI Gateway'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) update(() => engine = v);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    RadioGroup<String>(
+                      groupValue: selected,
+                      onChanged: (v) {
+                        if (v != null) {
+                          update(() {
+                            selected = v;
+                            if (v != AppSettings.kSameSummaryModel) {
+                              custom.text = v;
+                            }
+                          });
+                        }
+                      },
+                      child: Column(
+                        children: [
+                          const RadioListTile<String>(
+                            contentPadding: EdgeInsets.zero,
+                            value: AppSettings.kSameSummaryModel,
+                            title: Text('Giống model dịch'),
+                            subtitle: Text('Dùng đúng model đang chọn để dịch'),
+                          ),
+                          for (final m in options)
+                            RadioListTile<String>(
+                              contentPadding: EdgeInsets.zero,
+                              value: m.id,
+                              title: Text(m.name),
+                              subtitle: Text(m.note),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: custom,
+                      autocorrect: false,
+                      decoration: const InputDecoration(
+                        labelText: 'Hoặc gõ tên model khác',
+                        hintText: 'vd. google/gemini-2.5-pro',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (v) => update(() {
+                        selected = v.trim();
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Huỷ'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Lưu'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final typed = custom.text.trim();
+    custom.dispose();
+    if (ok != true || !mounted) return;
+    appSettings.setSummaryEngine(engine);
+    if (selected == AppSettings.kSameSummaryModel) {
+      appSettings.setSummaryModel(AppSettings.kSameSummaryModel);
+    } else {
+      appSettings.setSummaryModel(typed.isNotEmpty ? typed : kDefaultSummaryModel);
+    }
+  }
+
   Future<void> _test(AiProvider provider) async {
     setState(() {
       _testing = true;
@@ -259,11 +399,30 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             SwitchListTile(
               title: const Text('Bối cảnh phim · Dịch kỹ'),
               subtitle: const Text(
-                'AI đọc lời gốc và mô tả trang. iPhone đợi nghe 5 phút đầu rồi cập nhật mỗi 20 phút. Máy tính nghe hết trước khi dịch. Với 40 lượt dịch, riêng bối cảnh thêm khoảng 12.000–24.000 token đầu vào, cộng chi phí đọc lời gốc và soạn tóm tắt theo giá model.',
+                'Đợi tải hết âm thanh và nhận dạng xong toàn bộ lời thoại, '
+                'tóm tắt bối cảnh (mặc định Gemini 2.5 Flash) rồi mới dịch bằng model dịch.',
               ),
               value: appSettings.filmPlanning,
               onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
             ),
+            if (appSettings.filmPlanning) ...[
+              SwitchListTile(
+                title: const Text('Duyệt tóm tắt trước khi dịch'),
+                subtitle: const Text(
+                  'Sau khi tóm tắt xong, tạm dừng cho bạn xem, sửa tên/xưng hô '
+                  'rồi bấm Duyệt mới gửi câu đi dịch.',
+                ),
+                value: appSettings.contextApproval,
+                onChanged: (v) => appSettings.setAiOption('contextApproval', v),
+              ),
+              ListTile(
+                leading: const Icon(Icons.auto_awesome_outlined),
+                title: const Text('Model tóm tắt bối cảnh'),
+                subtitle: Text(_summaryLabel(provider)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chooseSummaryModel(provider),
+              ),
+            ],
             SwitchListTile(
               title: const Text('Dùng nhà cung cấp dự phòng'),
               subtitle: const Text(

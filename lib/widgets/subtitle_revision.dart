@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/cue.dart';
 import '../services/app_settings.dart';
+import '../services/openrouter_translator.dart';
 import '../services/subtitle_revision.dart';
 import '../services/translator.dart';
 import 'common.dart';
@@ -12,10 +13,12 @@ Future<void> showSubtitleRevision(
   required String language,
   required List<Cue> Function() currentCues,
   required Future<void> Function(List<Cue>) onApply,
+  Future<void> Function(String contextText)? onContextChanged,
   int? initialIndex,
   Cue? initialCue,
   bool onlyMissing = false,
   String filmContext = '',
+  String title = '',
   bool all = false,
 }) => showModalBottomSheet<void>(
   context: context,
@@ -26,10 +29,12 @@ Future<void> showSubtitleRevision(
     language: language,
     currentCues: currentCues,
     onApply: onApply,
+    onContextChanged: onContextChanged,
     initialIndex: initialIndex,
     initialCue: initialCue,
     onlyMissing: onlyMissing,
     filmContext: filmContext,
+    title: title,
     all: all,
   ),
 );
@@ -40,19 +45,22 @@ class _RevisionSheet extends StatefulWidget {
     required this.language,
     required this.currentCues,
     required this.onApply,
+    this.onContextChanged,
     this.initialIndex,
     this.initialCue,
     this.onlyMissing = false,
     required this.filmContext,
+    this.title = '',
     required this.all,
   });
-  final String videoId, language, filmContext;
+  final String videoId, language, filmContext, title;
   final bool all;
 
   /// Opened from "N câu chưa dịch": only those lines, never the rest.
   final bool onlyMissing;
   final List<Cue> Function() currentCues;
   final Future<void> Function(List<Cue>) onApply;
+  final Future<void> Function(String)? onContextChanged;
   final int? initialIndex;
   final Cue? initialCue;
   @override
@@ -70,6 +78,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
               c.source == widget.initialCue!.source,
         );
   final _instruction = TextEditingController();
+  late final _filmContext = TextEditingController(text: widget.filmContext);
   late final _from = TextEditingController(text: '${(_initialIndex ?? 0) + 1}');
   late final _to = TextEditingController(text: '${(_initialIndex ?? 0) + 1}');
   // Lines still in the original language (translation failed or timed
@@ -89,10 +98,14 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       : _missingCount > 0
       ? 'missing'
       : 'all';
+  late String _summaryModel = () {
+    final p = appSettings.aiProvider;
+    return p == null ? kDefaultSummaryModel : appSettings.summaryModelFor(p);
+  }();
   Translator? _translator;
   CueRevision? _draft;
   String? _error;
-  bool _busy = false, _applied = false;
+  bool _busy = false, _summarizing = false, _applied = false;
   int _done = 0;
 
   @override
@@ -105,9 +118,133 @@ class _RevisionSheetState extends State<_RevisionSheet> {
   void dispose() {
     unawaited(_translator?.dispose());
     _instruction.dispose();
+    _filmContext.dispose();
     _from.dispose();
     _to.dispose();
     super.dispose();
+  }
+
+  Future<void> _summarizeContext({String? modelOverride}) async {
+    if (_busy || _summarizing) return;
+    if (!appSettings.useCloud) {
+      setState(
+        () => _error =
+            'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để tóm tắt bối cảnh.',
+      );
+      return;
+    }
+    final cues = widget.currentCues();
+    final lines = [
+      for (final c in cues)
+        if (c.source.trim().isNotEmpty) c.source.trim(),
+    ];
+    if (lines.isEmpty) {
+      setState(() => _error = 'Chưa có lời gốc để tóm tắt.');
+      return;
+    }
+    final t = Translator.create(force: true, videoId: widget.videoId);
+    if (t is! OpenRouterTranslator) {
+      await t.dispose();
+      return;
+    }
+    setState(() {
+      _summarizing = true;
+      _error = null;
+    });
+    try {
+      final text = await t.summarize(
+        widget.title,
+        '',
+        lines,
+        modelOverride: modelOverride ?? _summaryModel,
+        fresh: true,
+      );
+      if (mounted && text.isNotEmpty) {
+        _filmContext.text = text;
+        if (modelOverride != null) _summaryModel = modelOverride;
+        await widget.onContextChanged?.call(text);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Chưa tóm tắt được: $e');
+    } finally {
+      await t.dispose();
+      if (mounted) setState(() => _summarizing = false);
+    }
+  }
+
+  Future<void> _pickSummaryModel() async {
+    final provider = appSettings.aiProvider;
+    final options = <OpenRouterModel>[
+      ...kSummaryModels,
+      if (provider != null)
+        for (final m in provider.models)
+          if (!kSummaryModels.any((x) => x.id == m.id)) m,
+    ];
+    final custom = TextEditingController(text: _summaryModel);
+    var selected = _summaryModel;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: const Text('Chọn model tóm tắt'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RadioGroup<String>(
+                    groupValue: selected,
+                    onChanged: (v) {
+                      if (v != null) {
+                        update(() {
+                          selected = v;
+                          custom.text = v;
+                        });
+                      }
+                    },
+                    child: Column(
+                      children: [
+                        for (final m in options)
+                          RadioListTile<String>(
+                            contentPadding: EdgeInsets.zero,
+                            value: m.id,
+                            title: Text(m.name),
+                            subtitle: Text(m.note),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: custom,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Hoặc nhập model khác',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => selected = v.trim(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, custom.text.trim()),
+              child: const Text('Tóm tắt bằng model này'),
+            ),
+          ],
+        ),
+      ),
+    );
+    custom.dispose();
+    if (chosen == null || chosen.isEmpty || !mounted) return;
+    await _summarizeContext(modelOverride: chosen);
   }
 
   Future<void> _generate() async {
@@ -146,11 +283,15 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       for (var i = (first - 4).clamp(0, cues.length); i < first; i++)
         (cues[i].source, cues[i].text),
     ];
+    final editedContext = _filmContext.text.trim();
+    if (editedContext != widget.filmContext.trim()) {
+      await widget.onContextChanged?.call(editedContext);
+    }
     final translator = Translator.create(
       force: true,
       videoId: widget.videoId,
       additionalInstruction: _instruction.text.trim(),
-      filmContext: widget.filmContext,
+      filmContext: editedContext,
       contextBefore: nearby,
     );
     _translator = translator;
@@ -299,6 +440,41 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                       ],
                     ],
                   ),
+                if (_scope == 'all' || _scope == 'missing') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _filmContext,
+                    enabled: !_busy && !_summarizing,
+                    minLines: 3,
+                    maxLines: 6,
+                    maxLength: 2400,
+                    decoration: const InputDecoration(
+                      labelText: 'Bối cảnh phim (có thể sửa hoặc tóm tắt lại)',
+                      hintText:
+                          'Nhân vật, xưng hô, thuật ngữ…',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (_summarizing) const LinearProgressIndicator(),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        onPressed: _busy || _summarizing
+                            ? null
+                            : () => _summarizeContext(),
+                        icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                        label: Text('Tóm tắt ($_summaryModel)'),
+                      ),
+                      TextButton(
+                        onPressed: _busy || _summarizing
+                            ? null
+                            : _pickSummaryModel,
+                        child: const Text('Đổi model tóm tắt…'),
+                      ),
+                    ],
+                  ),
+                ],
                 TextField(
                   controller: _instruction,
                   enabled: !_busy,

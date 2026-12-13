@@ -731,4 +731,24 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'card menu offers retranslate without redownloading when recognized lines exist',
+    (tester) async {
+      await seedSubtitles(tester, sets: 1);
+      await openHome(tester);
+      await tester.tap(find.text('Trang lưu'));
+      await settleFiles(tester);
+      await tester.enterText(find.byType(TextField).first, 'Tập trong');
+      await settleFiles(tester);
+      await openMergedMenu(tester);
+      expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsOneWidget);
+      await tester.tap(find.text('Dịch lại (giữ câu gốc & âm thanh)'));
+      await settleFiles(tester);
+      expect(find.text('Dịch lại phụ đề'), findsOneWidget);
+      expect(find.text('Đổi model tóm tắt…'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

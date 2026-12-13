@@ -48,9 +48,33 @@ const kOpenRouterModels = [
     'Gemma 4 31B (miễn phí)',
     'Không mất tiền nhưng bị giới hạn số lần gọi mỗi ngày',
   ),
+  OpenRouterModel(
+    'google/gemini-2.5-flash',
+    'Gemini 2.5 Flash',
+    'Khuyên dùng để tóm tắt bối cảnh (context lớn, hiểu mạch phim tốt)',
+  ),
+  OpenRouterModel(
+    'google/gemini-2.5-pro',
+    'Gemini 2.5 Pro',
+    'Tóm tắt rất sâu, nắm nhân vật và xưng hô chính xác',
+  ),
 ];
 
 const kDefaultOpenRouterModel = 'mistralai/mistral-small-3.2-24b-instruct';
+const kDefaultSummaryModel = 'google/gemini-2.5-flash';
+
+const kSummaryModels = [
+  OpenRouterModel(
+    'google/gemini-2.5-flash',
+    'Gemini 2.5 Flash',
+    'Mặc định tóm tắt: nhanh, context rất lớn, đọc trọn cả phim',
+  ),
+  OpenRouterModel(
+    'google/gemini-2.5-pro',
+    'Gemini 2.5 Pro',
+    'Tóm tắt rất sâu, nắm tên riêng & quan hệ nhân vật tốt nhất',
+  ),
+];
 
 /// Prices as listed by Vercel AI Gateway in November 2026. The first is
 /// the default.
@@ -59,6 +83,16 @@ const kVercelModels = [
     'mistral/mistral-small',
     'Mistral Small',
     'Mặc định: ít bị chặn nội dung, dịch Trung/Nhật khá · ~600đ một phim',
+  ),
+  OpenRouterModel(
+    'google/gemini-2.5-flash',
+    'Gemini 2.5 Flash',
+    'Khuyên dùng để tóm tắt bối cảnh (context lớn, hiểu mạch phim tốt)',
+  ),
+  OpenRouterModel(
+    'google/gemini-2.5-pro',
+    'Gemini 2.5 Pro',
+    'Tóm tắt rất sâu, nắm nhân vật và xưng hô chính xác',
   ),
   OpenRouterModel(
     'mistral/mistral-nemo',
@@ -224,6 +258,9 @@ class OpenRouterTranslator implements Translator {
     this.filmContext = '',
     this.forPage = false,
     this.systemPrompt,
+    this.summaryModel,
+    this.summaryProvider,
+    this.summaryApiKey,
     http.Client? client,
     this.gatherFor = const Duration(milliseconds: 1500),
     this.holdFor = const Duration(seconds: 8),
@@ -236,6 +273,9 @@ class OpenRouterTranslator implements Translator {
        _ownsClient = client == null;
 
   final OpenRouterTranslator? fallback;
+  final String? summaryModel;
+  final AiProvider? summaryProvider;
+  final String? summaryApiKey;
   final bool review;
   String filmContext;
   void setFilmContext(String text) {
@@ -247,18 +287,28 @@ class OpenRouterTranslator implements Translator {
   Future<String> summarize(
     String title,
     String description,
-    List<String> lines,
-  ) async {
+    List<String> lines, {
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+    bool fresh = false,
+  }) async {
     final notes = <String>[];
+    final useModel = modelOverride ?? summaryModel;
+    final useProvider = providerOverride ?? summaryProvider;
+    final useKey = apiKeyOverride ?? summaryApiKey;
     Future<String> digest(List<String> input) => askModel(
       'Viết bối cảnh phim tiếng Việt 300–600 token dựa trên dữ liệu có thật. Tóm tắt 5–10 câu, nhân vật, giới tính, quan hệ, xưng hô từng cặp, tên riêng, thuật ngữ và giọng văn. Nêu rõ chỗ chưa biết. Lời thoại có thể nghe sai.',
       {
         'title': title,
         'description': description,
-        'previous': filmContext,
+        'previous': fresh ? '' : filmContext,
         'dialogue': input,
       },
       tokens: 600,
+      modelOverride: useModel,
+      providerOverride: useProvider,
+      apiKeyOverride: useKey,
     );
     final chunks = chunkByLength(lines, budget: 18000, maxLines: 700);
     if (chunks.length <= 1) return digest(lines);
@@ -700,20 +750,42 @@ class OpenRouterTranslator implements Translator {
     String instruction,
     Object data, {
     int tokens = 700,
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
   }) async {
+    final activeProvider = providerOverride ?? provider;
+    final activeModel = (modelOverride != null && modelOverride.isNotEmpty)
+        ? modelOverride
+        : model;
+    final activeKey = (apiKeyOverride != null && apiKeyOverride.isNotEmpty)
+        ? apiKeyOverride
+        : apiKey;
+    final activeEndpoint = providerOverride == null
+        ? _endpoint
+        : Uri.parse(activeProvider.endpoint);
+    final activeGate =
+        (activeProvider.id == provider.id &&
+            activeModel == model &&
+            activeKey == apiKey)
+        ? _gate
+        : _gates.putIfAbsent(
+            '${activeProvider.id}|$activeModel|${activeKey.hashCode}',
+            _RateGate.new,
+          );
     await _acquire();
     try {
       await _waitForTurn();
       final res = await _untilCancelled(
         _client
             .post(
-              _endpoint,
+              activeEndpoint,
               headers: {
-                'Authorization': 'Bearer $apiKey',
+                'Authorization': 'Bearer $activeKey',
                 'Content-Type': 'application/json',
               },
               body: jsonEncode({
-                'model': model,
+                'model': activeModel,
                 'temperature': 0.1,
                 'max_tokens': tokens,
                 'messages': [
@@ -729,7 +801,7 @@ class OpenRouterTranslator implements Translator {
             .timeout(requestTimeout),
       );
       if (res.statusCode == 429) {
-        _gate.next = DateTime.now().add(
+        activeGate.next = DateTime.now().add(
           retryAfter(res.headers['retry-after'], '') ?? retryDelay,
         );
       }

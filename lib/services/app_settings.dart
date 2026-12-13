@@ -64,7 +64,14 @@ class AppSettings extends ChangeNotifier {
 
   /// Custom prompt for AI translation. Empty uses [kDefaultAiPrompt].
   String customAiPrompt = '';
-  bool aiFallback = false, aiReview = false, filmPlanning = false;
+  bool aiFallback = false,
+      aiReview = false,
+      filmPlanning = true,
+      contextApproval = true;
+  static const kSameSummaryModel = '__same__';
+  String summaryEngine = '';
+  String summaryModel = kDefaultSummaryModel;
+
   void setAiOption(String key, bool value) {
     switch (key) {
       case 'aiFallback':
@@ -73,10 +80,37 @@ class AppSettings extends ChangeNotifier {
         aiReview = value;
       case 'filmPlanning':
         filmPlanning = value;
+      case 'contextApproval':
+        contextApproval = value;
       default:
         throw ArgumentError(key);
     }
     _prefs?.setBool(key, value);
+    notifyListeners();
+  }
+
+  AiProvider summaryProviderFor(AiProvider translateProvider) {
+    final p = aiProviderById(summaryEngine);
+    if (p != null && keyFor(p).isNotEmpty) return p;
+    return translateProvider;
+  }
+
+  String summaryModelFor(AiProvider translateProvider) {
+    if (summaryModel == kSameSummaryModel || summaryModel.trim().isEmpty) {
+      return modelFor(translateProvider);
+    }
+    return summaryModel.trim();
+  }
+
+  void setSummaryEngine(String value) {
+    summaryEngine = value;
+    _prefs?.setString('summaryEngine', value);
+    notifyListeners();
+  }
+
+  void setSummaryModel(String value) {
+    summaryModel = value.trim().isEmpty ? kDefaultSummaryModel : value.trim();
+    _prefs?.setString('summaryModel', summaryModel);
     notifyListeners();
   }
 
@@ -130,7 +164,10 @@ class AppSettings extends ChangeNotifier {
     translateEngine = prefs.getString('translateEngine') ?? 'device';
     aiFallback = prefs.getBool('aiFallback') ?? false;
     aiReview = prefs.getBool('aiReview') ?? false;
-    filmPlanning = prefs.getBool('filmPlanning') ?? false;
+    filmPlanning = prefs.getBool('filmPlanning') ?? true;
+    contextApproval = prefs.getBool('contextApproval') ?? true;
+    summaryEngine = prefs.getString('summaryEngine') ?? '';
+    summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;
     customAiPrompt = prefs.getString('customAiPrompt') ?? '';
     openRouterModel =
         prefs.getString('openRouterModel') ?? kDefaultOpenRouterModel;

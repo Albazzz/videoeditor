@@ -83,4 +83,28 @@ void main() {
       expect(resetLoaded.aiPrompt, kDefaultAiPrompt);
     },
   );
+
+  test('summary model defaults to Gemini 2.5 Flash while translation stays Mistral', () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = AppSettings();
+    await s.load();
+    expect(s.filmPlanning, isTrue);
+    expect(s.contextApproval, isTrue);
+    expect(s.modelFor(kVercel), 'mistral/mistral-small');
+    expect(s.summaryModelFor(kVercel), 'google/gemini-2.5-flash');
+    expect(s.summaryModelFor(kOpenRouter), 'google/gemini-2.5-flash');
+
+    s.setSummaryModel('google/gemini-2.5-pro');
+    s.setSummaryEngine('openrouter');
+    s.setAiOption('contextApproval', false);
+
+    final reloaded = AppSettings();
+    await reloaded.load();
+    expect(reloaded.summaryModel, 'google/gemini-2.5-pro');
+    expect(reloaded.summaryEngine, 'openrouter');
+    expect(reloaded.contextApproval, isFalse);
+
+    reloaded.setSummaryModel(AppSettings.kSameSummaryModel);
+    expect(reloaded.summaryModelFor(kVercel), 'mistral/mistral-small');
+  });
 }

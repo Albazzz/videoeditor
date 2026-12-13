@@ -21,6 +21,7 @@ import 'services/subtitle_store.dart';
 import 'services/transfer/pc_media.dart';
 import 'services/translator.dart';
 import 'widgets/common.dart';
+import 'widgets/context_approval_sheet.dart';
 import 'widgets/desktop_media.dart';
 
 /// Video Sub for the computer: makes subtitles for films the phone sends
@@ -490,6 +491,22 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (q.session?.awaitingApproval == true)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: FilledButton.tonalIcon(
+                              icon: const Icon(
+                                Icons.rate_review_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Duyệt & Dịch'),
+                              onPressed: () => showContextApproval(
+                                context,
+                                q.session!,
+                                title: q.job.title,
+                              ),
+                            ),
+                          ),
                         if (s.state == PcJobState.failed &&
                             q.job.page.startsWith('http'))
                           IconButton(

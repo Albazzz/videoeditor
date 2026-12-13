@@ -102,7 +102,7 @@ class SessionStep {
 }
 
 /// What a session is doing, for the icon on the CC bar.
-enum SessionActivity { working, stuck, paused, done, failed }
+enum SessionActivity { working, stuck, paused, awaitingApproval, done, failed }
 
 /// Disjoint reservations; the audio reader adds at most two seconds at a seam.
 List<(double, double)> planRuns({
@@ -195,7 +195,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     this.retainedOnly = false,
     this._retainedInput,
     this.audioRetryDelay,
+    bool? requireApproval,
   }) : videoId = videoId ?? input,
+       _requireApproval = requireApproval ?? appSettings.contextApproval,
        _language = VideoLanguage(
          saved?.language.isNotEmpty == true ? saved!.language : language,
        ),
@@ -228,12 +230,26 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
 
   final String input, videoId, filmDescription;
   final Duration? audioRetryDelay;
+  final bool _requireApproval;
   String filmContext = '';
+  String summaryNote = '';
+  String summaryModelUsed = '';
   bool _planning = false, _writingContext = false;
-  double _nextContext = 300;
-  bool get _holdTranslation => _planning && filmContext.isEmpty;
+  bool awaitingApproval = false;
+  bool get _holdTranslation =>
+      (_planning && filmContext.isEmpty) || awaitingApproval;
+  bool get hasOpenRouterTranslator => _translator is OpenRouterTranslator;
+  String get translatorModelName =>
+      _translator is OpenRouterTranslator ? (_translator as OpenRouterTranslator).model : '';
+  String get configuredSummaryModel => _translator is OpenRouterTranslator
+      ? ((_translator as OpenRouterTranslator).summaryModel ??
+            (_translator as OpenRouterTranslator).model)
+      : '';
+
   void editContext(String value) {
     _planning = false;
+    awaitingApproval = false;
+    summaryNote = '';
     filmContext = value;
     if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(value);
@@ -243,49 +259,133 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// User reviewed and approved the film context: start translating.
+  void approveContext([String? value]) {
+    if (_disposed || stopped) return;
+    _planning = false;
+    awaitingApproval = false;
+    summaryNote = '';
+    if (value != null) {
+      filmContext = value.trim();
+      if (_translator case final OpenRouterTranslator ai) {
+        ai.setFilmContext(filmContext);
+      }
+      cueRevision++;
+    }
+    _set('Đang dịch phụ đề…');
+    _retranslate();
+    notifyListeners();
+  }
+
+  void skipContextApproval() {
+    approveContext('');
+  }
+
+  /// Runs summarization again (optionally with another model or provider)
+  /// while staying in [SessionActivity.awaitingApproval].
+  Future<void> resummarize({
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+  }) async {
+    final ai = _translator;
+    if (ai is! OpenRouterTranslator || _writingContext || _disposed || stopped) {
+      return;
+    }
+    final lines = [
+      for (final c in cues)
+        if (c.source.isNotEmpty) c.source,
+    ];
+    if (lines.isEmpty) return;
+    _writingContext = true;
+    summaryNote = '';
+    _set('Đang tóm tắt lại bối cảnh phim…');
+    try {
+      final text = await ai.summarize(
+        audioTitle,
+        filmDescription,
+        lines,
+        modelOverride: modelOverride,
+        providerOverride: providerOverride,
+        apiKeyOverride: apiKeyOverride,
+        fresh: true,
+      );
+      if (_disposed || stopped) return;
+      if (text.isEmpty) throw StateError('Trống');
+      filmContext = text;
+      ai.setFilmContext(text);
+      summaryModelUsed =
+          modelOverride ?? ai.summaryModel ?? ai.model;
+      cueRevision++;
+      awaitingApproval = true;
+      _set('Đã tóm tắt lại — chờ duyệt để bắt đầu dịch');
+    } catch (e) {
+      if (_disposed || stopped) return;
+      summaryNote = 'Chưa tóm tắt lại được: $e';
+      _set('Chưa tóm tắt lại được — vẫn chờ duyệt');
+    } finally {
+      _writingContext = false;
+      if (!_disposed && !stopped) notifyListeners();
+    }
+  }
+
   void _planFilm({bool finalPass = false}) {
     final ai = _translator;
     if (!_planning ||
         _writingContext ||
+        awaitingApproval ||
         ai is! OpenRouterTranslator ||
         stopped ||
         _disposed) {
       return;
     }
-    final end = covered.firstOrNull;
-    final heard = end != null && end.$1 < 1 ? end.$2 : 0.0;
-    if (!finalPass && (Platform.isWindows || heard < _nextContext)) return;
-    if (finalPass && filmContext.isNotEmpty && heard < _nextContext) return;
+    // Wait until audio download and full speech recognition have completed
+    // before summarizing and translating.
+    if (!finalPass) return;
     if (cues.isEmpty) {
-      if (finalPass) _planning = false;
+      _planning = false;
       return;
     }
     _writingContext = true;
-    final start = filmContext.isEmpty ? 0 : _nextContext - 1200;
+    summaryNote = '';
     final lines = [
       for (final c in cues)
-        if (c.source.isNotEmpty &&
-            c.start >= start &&
-            (finalPass || c.start < heard))
-          c.source,
+        if (c.source.isNotEmpty) c.source,
     ];
-    _nextContext = heard + 1200;
-    _set('Đang soạn bối cảnh phim…');
+    _set('Đang tóm tắt bối cảnh phim…');
     unawaited(() async {
+      var readyToTranslate = false;
       try {
         final text = await ai.summarize(audioTitle, filmDescription, lines);
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
         filmContext = text;
         ai.setFilmContext(text);
+        summaryModelUsed = ai.summaryModel ?? ai.model;
         cueRevision++;
-      } catch (_) {
         _planning = false;
-        AppLog.i('dịch', 'Chưa soạn được bối cảnh, tiếp tục dịch câu');
+        if (_requireApproval) {
+          awaitingApproval = true;
+          _set('Đã tóm tắt xong — chờ bạn duyệt bối cảnh để dịch');
+        } else {
+          readyToTranslate = true;
+        }
+      } catch (e) {
+        if (!_planning || _disposed || stopped) return;
+        _planning = false;
+        if (_requireApproval) {
+          awaitingApproval = true;
+          summaryNote =
+              'Chưa tóm tắt được tự động ($e). Bạn có thể sửa/tóm tắt lại hoặc bấm Duyệt để dịch ngay.';
+          _set('Chưa tóm tắt được — chờ bạn duyệt để dịch');
+        } else {
+          readyToTranslate = true;
+          AppLog.i('dịch', 'Chưa soạn được bối cảnh, tiếp tục dịch câu');
+        }
       } finally {
         _writingContext = false;
         if (!_disposed && !stopped) {
-          _retranslate();
+          if (readyToTranslate) _retranslate();
           notifyListeners();
         }
       }
@@ -507,6 +607,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_writingContext || _audioTask != null) {
       return SessionActivity.working;
     }
+    if (awaitingApproval) return SessionActivity.awaitingApproval;
     if ((finished || needsAudioSource) &&
         waitingTranslation == 0 &&
         (_prepareError != null || _failedTranslations.isNotEmpty)) {
@@ -514,6 +615,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (finished &&
         waitingTranslation == 0 &&
+        !_holdTranslation &&
         (_translatorReady ||
             _translator.status.state == TranslationState.disabled)) {
       return SessionActivity.done;
@@ -1128,15 +1230,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         reachedEnd = true;
         needsAudioSource = false;
         _retranslate();
-        _set('Đã nhận dạng xong từ âm thanh đã lưu');
+        if (!_writingContext && !awaitingApproval) {
+          _set('Đã nhận dạng xong từ âm thanh đã lưu');
+        }
       } else {
         needsAudioSource = true;
         paused = true;
         _retranslate();
-        _set(
-          'Đã nhận dạng hết phần âm thanh đã lưu. '
-          'Có thể tải tiếp để dịch những đoạn còn thiếu.',
-        );
+        if (!_writingContext && !awaitingApproval) {
+          _set(
+            'Đã nhận dạng hết phần âm thanh đã lưu. '
+            'Có thể tải tiếp để dịch những đoạn còn thiếu.',
+          );
+        }
       }
       return;
     }
@@ -1747,14 +1853,22 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
             ? StageState.skipped
             : unavailable
             ? StageState.failed
-            : translating ||
-                  _linesHeard > 0 && !finished && !needsAudioSource ||
-                  tr.state == TranslationState.gathering
+            : _writingContext ||
+                  translating ||
+                  (tr.state == TranslationState.gathering && !_holdTranslation)
             ? StageState.active
+            : awaitingApproval || _holdTranslation
+            ? StageState.waiting
             : finished || needsAudioSource
             ? StageState.done
             : StageState.waiting,
-        translationDetail,
+        _writingContext
+            ? 'Đang tóm tắt bối cảnh phim…'
+            : awaitingApproval
+            ? 'Đã tóm tắt xong — chờ bạn duyệt bối cảnh để dịch'
+            : _holdTranslation
+            ? 'Đợi tải và nhận dạng hết mới tóm tắt và dịch'
+            : translationDetail,
       ),
     ];
   }
