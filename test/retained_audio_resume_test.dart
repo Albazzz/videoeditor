@@ -40,9 +40,12 @@ Uint8List _wav(double seconds) {
 }
 
 class _Worker implements AsrWorker {
+  _Worker({this.beforeEmit});
+  final Future<void> Function(int feedCount)? beforeEmit;
   final controller = StreamController<AsrEvent>.broadcast(sync: true);
   final starts = <double>[];
   int gen = 0;
+  int _feeds = 0;
   double at = 0;
   bool stopped = false;
   bool emitEvents = true;
@@ -57,11 +60,23 @@ class _Worker implements AsrWorker {
   @override
   void feed(int gen, String path, {bool last = false}) {
     final duration = readPcm16Wav(File(path).readAsBytesSync()).length / 16000;
+    final feedIndex = ++_feeds;
     starts.add(at);
     final start = at;
     at += duration;
     File(path).deleteSync();
     if (!emitEvents) return;
+    if (beforeEmit != null) {
+      unawaited(() async {
+        await beforeEmit!(feedIndex);
+        if (stopped) return;
+        controller.add(
+          AsrSegment(gen, start + .2, start + 1, 'Voice $start', 'en'),
+        );
+        controller.add(AsrProgress(gen, at, last));
+      }());
+      return;
+    }
     scheduleMicrotask(() {
       if (stopped) return;
       controller.add(
@@ -117,6 +132,7 @@ void main() {
   late RetainedAudioStore store;
   late SubtitleResume resume;
   final workers = <_Worker>[];
+  Future<void> Function(int feedCount)? nextBeforeEmit;
   var modelChecks = 0;
   SavedSubs saved({
     double duration = 38,
@@ -177,6 +193,7 @@ void main() {
       baseDirectory: () async => Directory('${root.path}/audio'),
     );
     workers.clear();
+    nextBeforeEmit = null;
     modelChecks = 0;
     BackgroundSubtitles.instance.dismiss();
     resume = SubtitleResume(
@@ -193,7 +210,9 @@ void main() {
         temporaryDirectory: () async => root,
         translator: _Translator(),
         createWorker: (_) async {
-          final worker = _Worker();
+          final gate = nextBeforeEmit;
+          nextBeforeEmit = null;
+          final worker = _Worker(beforeEmit: gate);
           workers.add(worker);
           return worker;
         },
@@ -296,9 +315,19 @@ void main() {
   testWidgets(
     'cached work visibly advances recognition independently of downloaded audio',
     (tester) async {
+      final gate1 = Completer<void>();
+      final gate2 = Completer<void>();
+      nextBeforeEmit = (feed) => feed == 1 ? gate1.future : gate2.future;
+      addTearDown(() {
+        if (!gate1.isCompleted) gate1.complete();
+        if (!gate2.isCompleted) gate2.complete();
+      });
       await tester.runAsync(() async {
         await seed();
         await start(saved());
+        await _until(
+          () => workers.isNotEmpty && workers.first.starts.isNotEmpty,
+        );
       });
       final session = ActiveWork.find('A')!.session;
       await tester.pumpWidget(
@@ -308,13 +337,17 @@ void main() {
       );
       expect(find.text('Âm thanh đã lưu: 100% · 0:38 / 0:38'), findsOneWidget);
       expect(find.text('Đã nhận dạng: 47% · 0:18 / 0:38'), findsOneWidget);
-      await tester.runAsync(
-        () => _until(() => session.covered.single.$2 >= 28),
-      );
+      await tester.runAsync(() async {
+        gate1.complete();
+        await _until(
+          () => session.covered.single.$2 >= 28 && session.translatedCount >= 2,
+        );
+      });
       await tester.pump();
       expect(find.text('Đã nhận dạng: 73% · 0:28 / 0:38'), findsOneWidget);
       expect(find.text('Đã dịch: 2 / 2 câu đã nhận dạng'), findsOneWidget);
       expect(find.text('Âm thanh đã lưu: 100% · 0:38 / 0:38'), findsOneWidget);
+      gate2.complete();
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -352,13 +385,31 @@ void main() {
   test(
     'stopping and resuming uses the newest checkpoint instead of replaying finished audio',
     () async {
+      final allowEmit = Completer<void>();
+      nextBeforeEmit = (_) => allowEmit.future;
+      addTearDown(() {
+        if (!allowEmit.isCompleted) allowEmit.complete();
+      });
       await seed();
       final sub = saved();
       await SubtitleStore.save(sub);
       await start(sub);
       await _until(() => workers.isNotEmpty && workers.first.starts.isNotEmpty);
       final first = ActiveWork.find('A')!.session;
-      await ActiveWork.stop(first);
+      Future<void>? stopping;
+      void stopAt28() {
+        if (stopping == null &&
+            first.covered.isNotEmpty &&
+            first.covered.single.$2 >= 28) {
+          stopping = ActiveWork.stop(first);
+        }
+      }
+
+      first.addListener(stopAt28);
+      allowEmit.complete();
+      await _until(() => stopping != null);
+      first.removeListener(stopAt28);
+      await stopping;
       await ActiveWork.waitForAudio('A');
       expect(await start(sub), SubtitleResumeResult.started);
       final next = ActiveWork.find('A')!.session;
