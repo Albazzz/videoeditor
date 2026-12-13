@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -306,5 +308,41 @@ void main() {
     expect(await status('/p?u=$other'), 403);
     expect(await status('/p?u=$other&t=${signed.queryParameters['t']}'), 403);
     expect(await status('/x?u=$other'), 403);
+  });
+
+  test('prefetch overlaps HLS segments and consumes each just once', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <String>[];
+    int active = 0, peak = 0;
+    server.listen((req) async {
+      if (req.uri.path == '/list') {
+        req.response.write('#EXTM3U\n0.ts\n1.ts\n2.ts\n3.ts\n4.ts\n5.ts\n');
+      } else {
+        peak = max(peak, ++active);
+        requests.add(req.uri.path);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        active--;
+        req.response.write(req.uri.path);
+      }
+      await req.response.close();
+    });
+    final proxy = await HlsProxy.start({});
+    addTearDown(proxy.close);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<String> get(String url) async => (await (await client.getUrl(
+      Uri.parse(url),
+    )).close()).transform(utf8.decoder).join();
+    final list = await get(
+      proxy.urlFor('http://127.0.0.1:${server.port}/list'),
+    );
+    final urls = list.split('\n').where((s) => s.startsWith('http')).toList();
+    expect(urls, hasLength(6));
+    for (var i = 0; i < urls.length; i++) {
+      expect(await get(urls[i]), '/$i.ts');
+    }
+    expect(peak, greaterThanOrEqualTo(4));
+    expect(requests, hasLength(6));
   });
 }
