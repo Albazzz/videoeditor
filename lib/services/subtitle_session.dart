@@ -202,6 +202,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
          saved?.language.isNotEmpty == true ? saved!.language : language,
        ),
        _parallel = parallel ?? appSettings.parallelSubtitles,
+       _ownsTranslator = translator == null,
        _translator = translator ?? Translator.create(videoId: videoId ?? input),
        _createWorker = createWorker ?? _spawn,
        _usesDefaultWorker = createWorker == null,
@@ -220,7 +221,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     _planning =
         appSettings.filmPlanning &&
         filmContext.isEmpty &&
-        _translator is OpenRouterTranslator;
+        canSummarize;
     cues.addAll(saved?.cues ?? initialCues);
     _covered.addAll(saved?.covered ?? initialCovered);
   }
@@ -231,6 +232,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   final String input, videoId, filmDescription;
   final Duration? audioRetryDelay;
   final bool _requireApproval;
+  final bool _ownsTranslator;
   String filmContext = '';
   String summaryNote = '';
   String summaryModelUsed = '';
@@ -239,12 +241,22 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   bool get _holdTranslation =>
       (_planning && filmContext.isEmpty) || awaitingApproval;
   bool get hasOpenRouterTranslator => _translator is OpenRouterTranslator;
+  bool get canSummarize =>
+      _translator is OpenRouterTranslator ||
+      (_ownsTranslator &&
+          (appSettings.resolveSummaryTarget()?.configured ?? false));
   String get translatorModelName =>
       _translator is OpenRouterTranslator ? (_translator as OpenRouterTranslator).model : '';
-  String get configuredSummaryModel => _translator is OpenRouterTranslator
-      ? ((_translator as OpenRouterTranslator).summaryModel ??
-            (_translator as OpenRouterTranslator).model)
-      : '';
+  String get configuredSummaryModel {
+    if (_ownsTranslator) {
+      final m = appSettings.resolveSummaryTarget()?.model;
+      if (m != null && m.isNotEmpty) return m;
+    }
+    return _translator is OpenRouterTranslator
+        ? ((_translator as OpenRouterTranslator).summaryModel ??
+              (_translator as OpenRouterTranslator).model)
+        : '';
+  }
 
   void editContext(String value) {
     _planning = false;
@@ -281,41 +293,149 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     approveContext('');
   }
 
-  /// Runs summarization again (optionally with another model or provider)
-  /// while staying in [SessionActivity.awaitingApproval].
+  ({
+    OpenRouterTranslator summarizer,
+    bool owns,
+    String model,
+    AiProvider? provider,
+    String? apiKey,
+    String? endpoint,
+    String? prompt,
+  })? _resolveSummaryExecution({
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+    String? endpointOverride,
+    String? promptOverride,
+  }) {
+    if (_ownsTranslator) {
+      final target = appSettings.resolveSummaryTarget(
+        modelOverride: modelOverride,
+        providerOverride: providerOverride,
+        apiKeyOverride: apiKeyOverride,
+        endpointOverride: endpointOverride,
+        promptOverride: promptOverride,
+      );
+      if (_translator case final OpenRouterTranslator ai) {
+        if (target == null) {
+          final model = (modelOverride?.trim().isNotEmpty ?? false)
+              ? modelOverride!.trim()
+              : (ai.summaryModel ?? ai.model);
+          return (
+            summarizer: ai,
+            owns: false,
+            model: model,
+            provider: providerOverride ?? ai.summaryProvider,
+            apiKey: apiKeyOverride ?? ai.summaryApiKey,
+            endpoint: endpointOverride ?? ai.summaryEndpoint,
+            prompt:
+                promptOverride ?? ai.summaryPrompt ?? appSettings.summaryPrompt,
+          );
+        }
+        return (
+          summarizer: ai,
+          owns: false,
+          model: target.model,
+          provider: target.provider,
+          apiKey: target.apiKey,
+          endpoint:
+              target.isCustom || (endpointOverride?.trim().isNotEmpty ?? false)
+              ? target.endpoint
+              : '',
+          prompt: target.prompt,
+        );
+      }
+      final created = Translator.createSummarizer(
+        videoId: videoId,
+        filmContext: filmContext,
+        modelOverride: modelOverride,
+        providerOverride: providerOverride,
+        apiKeyOverride: apiKeyOverride,
+        endpointOverride: endpointOverride,
+        promptOverride: promptOverride,
+      );
+      if (created == null) return null;
+      return (
+        summarizer: created,
+        owns: true,
+        model: created.summaryModel ?? created.model,
+        provider: created.summaryProvider,
+        apiKey: created.summaryApiKey,
+        endpoint: created.summaryEndpoint,
+        prompt: created.summaryPrompt,
+      );
+    }
+
+    final ai = _translator;
+    if (ai is! OpenRouterTranslator) return null;
+    final model = (modelOverride?.trim().isNotEmpty ?? false)
+        ? modelOverride!.trim()
+        : (ai.summaryModel ?? ai.model);
+    final customPrompt = appSettings.customSummaryPrompt.trim();
+    return (
+      summarizer: ai,
+      owns: false,
+      model: model,
+      provider: providerOverride ?? ai.summaryProvider,
+      apiKey: apiKeyOverride ?? ai.summaryApiKey,
+      endpoint: endpointOverride ?? ai.summaryEndpoint,
+      prompt:
+          promptOverride ??
+          ai.summaryPrompt ??
+          (customPrompt.isNotEmpty ? customPrompt : null),
+    );
+  }
+
+  /// Runs summarization again (optionally with another model, provider,
+  /// endpoint, or prompt) while staying in [SessionActivity.awaitingApproval].
   Future<void> resummarize({
     String? modelOverride,
     AiProvider? providerOverride,
     String? apiKeyOverride,
+    String? endpointOverride,
+    String? promptOverride,
   }) async {
-    final ai = _translator;
-    if (ai is! OpenRouterTranslator || _writingContext || _disposed || stopped) {
+    if (_writingContext || _disposed || stopped) {
       return;
     }
+    final exec = _resolveSummaryExecution(
+      modelOverride: modelOverride,
+      providerOverride: providerOverride,
+      apiKeyOverride: apiKeyOverride,
+      endpointOverride: endpointOverride,
+      promptOverride: promptOverride,
+    );
+    if (exec == null) return;
     final lines = [
       for (final c in cues)
         if (c.source.isNotEmpty) c.source,
     ];
-    if (lines.isEmpty) return;
+    if (lines.isEmpty) {
+      if (exec.owns) await exec.summarizer.dispose();
+      return;
+    }
     _writingContext = true;
     summaryNote = '';
     _set('Đang tóm tắt lại bối cảnh phim…');
     try {
-      final text = await ai.summarize(
+      final text = await exec.summarizer.summarize(
         audioTitle,
         filmDescription,
         lines,
-        modelOverride: modelOverride,
-        providerOverride: providerOverride,
-        apiKeyOverride: apiKeyOverride,
+        modelOverride: exec.model,
+        providerOverride: exec.provider,
+        apiKeyOverride: exec.apiKey,
+        endpointOverride: exec.endpoint,
+        promptOverride: exec.prompt,
         fresh: true,
       );
       if (_disposed || stopped) return;
       if (text.isEmpty) throw StateError('Trống');
       filmContext = text;
-      ai.setFilmContext(text);
-      summaryModelUsed =
-          modelOverride ?? ai.summaryModel ?? ai.model;
+      if (_translator case final OpenRouterTranslator ai) {
+        ai.setFilmContext(text);
+      }
+      summaryModelUsed = exec.model;
       cueRevision++;
       awaitingApproval = true;
       _set('Đã tóm tắt lại — chờ duyệt để bắt đầu dịch');
@@ -324,17 +444,16 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       summaryNote = 'Chưa tóm tắt lại được: $e';
       _set('Chưa tóm tắt lại được — vẫn chờ duyệt');
     } finally {
+      if (exec.owns) await exec.summarizer.dispose();
       _writingContext = false;
       if (!_disposed && !stopped) notifyListeners();
     }
   }
 
   void _planFilm({bool finalPass = false}) {
-    final ai = _translator;
     if (!_planning ||
         _writingContext ||
         awaitingApproval ||
-        ai is! OpenRouterTranslator ||
         stopped ||
         _disposed) {
       return;
@@ -343,6 +462,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     // before summarizing and translating.
     if (!finalPass) return;
     if (cues.isEmpty) {
+      _planning = false;
+      return;
+    }
+    final exec = _resolveSummaryExecution();
+    if (exec == null) {
       _planning = false;
       return;
     }
@@ -356,12 +480,23 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(() async {
       var readyToTranslate = false;
       try {
-        final text = await ai.summarize(audioTitle, filmDescription, lines);
+        final text = await exec.summarizer.summarize(
+          audioTitle,
+          filmDescription,
+          lines,
+          modelOverride: exec.model,
+          providerOverride: exec.provider,
+          apiKeyOverride: exec.apiKey,
+          endpointOverride: exec.endpoint,
+          promptOverride: exec.prompt,
+        );
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
         filmContext = text;
-        ai.setFilmContext(text);
-        summaryModelUsed = ai.summaryModel ?? ai.model;
+        if (_translator case final OpenRouterTranslator ai) {
+          ai.setFilmContext(text);
+        }
+        summaryModelUsed = exec.model;
         cueRevision++;
         _planning = false;
         if (_requireApproval) {
@@ -383,6 +518,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           AppLog.i('dịch', 'Chưa soạn được bối cảnh, tiếp tục dịch câu');
         }
       } finally {
+        if (exec.owns) await exec.summarizer.dispose();
         _writingContext = false;
         if (!_disposed && !stopped) {
           if (readyToTranslate) _retranslate();

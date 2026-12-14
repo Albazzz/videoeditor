@@ -5,6 +5,7 @@ import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
 import '../services/subtitle_session.dart';
 import 'common.dart';
+import 'summary_config_dialog.dart';
 
 /// Opens a sheet showing the generated film context so the user can review,
 /// edit names/pronouns, optionally re-summarize with another model, and press
@@ -62,12 +63,26 @@ class _ContextApprovalSheetState extends State<_ContextApprovalSheet> {
     setState(() {});
   }
 
-  Future<void> _resummarize() async {
+  Future<void> _resummarize({SummaryConfigResult? picked}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await widget.session.resummarize(modelOverride: _summaryModel);
+      final target = appSettings.resolveSummaryTarget();
+      final useModel = picked?.model ?? target?.model ?? _summaryModel;
+      final useEndpoint = picked != null
+          ? (picked.engineId == kCustomSummaryEngine ? picked.endpoint : '')
+          : (target?.isCustom == true ? target!.endpoint : '');
+      await widget.session.resummarize(
+        modelOverride: useModel,
+        providerOverride: picked?.provider ?? target?.provider,
+        apiKeyOverride: picked?.apiKey ?? target?.apiKey,
+        endpointOverride: useEndpoint,
+        promptOverride: appSettings.summaryPrompt,
+      );
       if (!mounted) return;
+      _summaryModel = widget.session.summaryModelUsed.isNotEmpty
+          ? widget.session.summaryModelUsed
+          : useModel;
       _lastSeenContext = widget.session.filmContext;
       _controller.text = _lastSeenContext;
     } finally {
@@ -76,79 +91,17 @@ class _ContextApprovalSheetState extends State<_ContextApprovalSheet> {
   }
 
   Future<void> _pickSummaryModel() async {
-    final provider = appSettings.aiProvider;
-    final options = <OpenRouterModel>[
-      ...kSummaryModels,
-      if (provider != null)
-        for (final m in provider.models)
-          if (!kSummaryModels.any((x) => x.id == m.id)) m,
-    ];
-    final custom = TextEditingController(text: _summaryModel);
-    var selected = _summaryModel;
-    final chosen = await showDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: const Text('Chọn model tóm tắt'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  RadioGroup<String>(
-                    groupValue: selected,
-                    onChanged: (v) {
-                      if (v != null) {
-                        update(() {
-                          selected = v;
-                          custom.text = v;
-                        });
-                      }
-                    },
-                    child: Column(
-                      children: [
-                        for (final m in options)
-                          RadioListTile<String>(
-                            contentPadding: EdgeInsets.zero,
-                            value: m.id,
-                            title: Text(m.name),
-                            subtitle: Text(m.note),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: custom,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Hoặc nhập model khác',
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (v) => selected = v.trim(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Huỷ'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, custom.text.trim()),
-              child: const Text('Tóm tắt bằng model này'),
-            ),
-          ],
-        ),
-      ),
+    final chosen = await showSummaryConfigDialog(
+      context,
+      confirmLabel: 'Tóm tắt bằng model này',
     );
-    custom.dispose();
-    if (chosen == null || chosen.isEmpty || !mounted) return;
-    setState(() => _summaryModel = chosen);
-    await _resummarize();
+    if (chosen == null || !mounted) return;
+    setState(() => _summaryModel = chosen.model);
+    await _resummarize(picked: chosen);
+  }
+
+  Future<void> _editSummaryPrompt() async {
+    await showSummaryPromptDialog(context);
   }
 
   Future<void> _approve({bool skip = false}) async {
@@ -218,11 +171,10 @@ class _ContextApprovalSheetState extends State<_ContextApprovalSheet> {
                 enabled: !_busy,
                 minLines: 6,
                 maxLines: 14,
-                maxLength: 2400,
                 decoration: const InputDecoration(
-                  labelText: 'Bối cảnh phim (sửa tên, xưng hô nếu cần)',
+                  labelText: 'Bối cảnh & nội dung phim (có thể sửa trước khi dịch)',
                   hintText:
-                      'Tóm tắt cốt truyện, nhân vật, quan hệ, cách xưng hô và thuật ngữ…',
+                      'Tóm tắt bối cảnh phim và nội dung chính của phim…',
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -243,7 +195,12 @@ class _ContextApprovalSheetState extends State<_ContextApprovalSheet> {
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _pickSummaryModel,
                     icon: const Icon(Icons.auto_awesome_outlined),
-                    label: const Text('Đổi model tóm tắt…'),
+                    label: const Text('Đổi model/nguồn tóm tắt…'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _editSummaryPrompt,
+                    icon: const Icon(Icons.edit_note_outlined),
+                    label: const Text('Prompt tóm tắt…'),
                   ),
                   TextButton(
                     onPressed: _busy ? null : () => _approve(skip: true),

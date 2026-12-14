@@ -2613,9 +2613,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
             controller: controller,
             minLines: 4,
             maxLines: 10,
-            maxLength: 2400,
             decoration: const InputDecoration(
-              hintText: 'Tên nhân vật, quan hệ, cách xưng hô và thuật ngữ…',
+              hintText: 'Tóm tắt bối cảnh phim và nội dung chính của phim…',
             ),
           ),
         ),

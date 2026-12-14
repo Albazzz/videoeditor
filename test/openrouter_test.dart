@@ -801,7 +801,7 @@ void main() {
           calls.add((req.url, '${body['model']}'));
           final content = ((body['messages'] as List).first as Map)['content']
               as String;
-          if (content.contains('Viết bối cảnh phim')) {
+          if (content.contains('Tóm tắt bối cảnh phim')) {
             return http.Response.bytes(
               utf8.encode(
                 jsonEncode({
@@ -855,6 +855,64 @@ void main() {
       expect(
         calls.last,
         (Uri.parse(kVercel.endpoint), 'mistral/mistral-small'),
+      );
+    },
+  );
+
+  test(
+    'summarize supports custom endpoint, custom prompt, and outputs above 2400 chars without Gemini fallback',
+    () async {
+      final captured = <({Uri url, String model, String sys, int maxTokens, String auth})>[];
+      final longSummary = 'Nội dung phim dài. ' * 200; // > 3600 chars
+      final t = OpenRouterTranslator(
+        provider: kVercel,
+        apiKey: 'vercel-key',
+        model: 'mistral/mistral-small',
+        summaryModel: 'deepseek-chat',
+        summaryApiKey: 'custom-sum-key',
+        summaryEndpoint: 'https://api.deepseek.com/v1',
+        summaryPrompt: 'Tóm tắt ngắn gọn thể loại và nút thắt chính.',
+        gatherFor: Duration.zero,
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          final sys =
+              ((body['messages'] as List).first as Map)['content'] as String;
+          captured.add((
+            url: req.url,
+            model: '${body['model']}',
+            sys: sys,
+            maxTokens: (body['max_tokens'] as num).toInt(),
+            auth: req.headers['Authorization'] ?? '',
+          ));
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': longSummary},
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      addTearDown(t.dispose);
+
+      expect(kDefaultSummaryPrompt, contains('bối cảnh phim'));
+      expect(kDefaultSummaryPrompt, contains('nội dung chính'));
+      expect(kDefaultSummaryPrompt, contains('Không cần tóm tắt danh sách nhân vật'));
+
+      final out = await t.summarize('Phim Y', '', ['Line 1']);
+      expect(out.length, greaterThan(2400));
+      expect(captured.single.url.toString(), 'https://api.deepseek.com/v1/chat/completions');
+      expect(captured.single.model, 'deepseek-chat');
+      expect(captured.single.auth, 'Bearer custom-sum-key');
+      expect(captured.single.maxTokens, greaterThan(600));
+      expect(
+        captured.single.sys,
+        contains('Tóm tắt ngắn gọn thể loại và nút thắt chính.'),
       );
     },
   );

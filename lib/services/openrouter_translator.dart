@@ -62,6 +62,28 @@ const kOpenRouterModels = [
 
 const kDefaultOpenRouterModel = 'mistralai/mistral-small-3.2-24b-instruct';
 const kDefaultSummaryModel = 'google/gemini-2.5-flash';
+const kCustomSummaryEngine = 'custom';
+
+/// Default system prompt used when summarizing a film's setting and plot.
+const kDefaultSummaryPrompt =
+    'Tóm tắt bối cảnh phim và nội dung chính của phim bằng tiếng Việt dựa trên tiêu đề, mô tả và lời thoại '
+    '(lời thoại do nhận dạng giọng nói nên có thể có chỗ nghe nhầm). '
+    'Chỉ nêu bối cảnh phim (thời gian, địa điểm, thế giới, thể loại, giọng điệu) và nội dung/diễn biến chính của phim. '
+    'Không cần tóm tắt danh sách nhân vật, giới tính, quan hệ hay bảng xưng hô. '
+    'Viết rõ ràng, mạch lạc theo độ dài phù hợp với nội dung phim.';
+
+/// Normalizes an OpenAI-compatible base URL or full completions URL into a
+/// `/chat/completions` endpoint URI string.
+String normalizeChatCompletionsEndpoint(String raw) {
+  final trimmed = raw.trim().replaceFirst(RegExp(r'/+$'), '');
+  if (trimmed.isEmpty) return '';
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return trimmed;
+  final path = uri.path;
+  if (path.endsWith('/chat/completions')) return trimmed;
+  if (path.isEmpty || path == '/') return '$trimmed/v1/chat/completions';
+  return '$trimmed/chat/completions';
+}
 
 const kSummaryModels = [
   OpenRouterModel(
@@ -261,6 +283,8 @@ class OpenRouterTranslator implements Translator {
     this.summaryModel,
     this.summaryProvider,
     this.summaryApiKey,
+    this.summaryEndpoint,
+    this.summaryPrompt,
     http.Client? client,
     this.gatherFor = const Duration(milliseconds: 1500),
     this.holdFor = const Duration(seconds: 8),
@@ -276,6 +300,8 @@ class OpenRouterTranslator implements Translator {
   final String? summaryModel;
   final AiProvider? summaryProvider;
   final String? summaryApiKey;
+  final String? summaryEndpoint;
+  final String? summaryPrompt;
   final bool review;
   String filmContext;
   void setFilmContext(String text) {
@@ -291,24 +317,33 @@ class OpenRouterTranslator implements Translator {
     String? modelOverride,
     AiProvider? providerOverride,
     String? apiKeyOverride,
+    String? endpointOverride,
+    String? promptOverride,
     bool fresh = false,
   }) async {
     final notes = <String>[];
     final useModel = modelOverride ?? summaryModel;
     final useProvider = providerOverride ?? summaryProvider;
     final useKey = apiKeyOverride ?? summaryApiKey;
+    final useEndpoint = endpointOverride ?? summaryEndpoint;
+    final customPrompt = (promptOverride ?? summaryPrompt)?.trim();
+    final instruction =
+        (customPrompt != null && customPrompt.isNotEmpty)
+            ? customPrompt
+            : kDefaultSummaryPrompt;
     Future<String> digest(List<String> input) => askModel(
-      'Viết bối cảnh phim tiếng Việt 300–600 token dựa trên dữ liệu có thật. Tóm tắt 5–10 câu, nhân vật, giới tính, quan hệ, xưng hô từng cặp, tên riêng, thuật ngữ và giọng văn. Nêu rõ chỗ chưa biết. Lời thoại có thể nghe sai.',
+      instruction,
       {
         'title': title,
         'description': description,
         'previous': fresh ? '' : filmContext,
         'dialogue': input,
       },
-      tokens: 600,
+      tokens: 4000,
       modelOverride: useModel,
       providerOverride: useProvider,
       apiKeyOverride: useKey,
+      endpointOverride: useEndpoint,
     );
     final chunks = chunkByLength(lines, budget: 18000, maxLines: 700);
     if (chunks.length <= 1) return digest(lines);
@@ -753,24 +788,28 @@ class OpenRouterTranslator implements Translator {
     String? modelOverride,
     AiProvider? providerOverride,
     String? apiKeyOverride,
+    String? endpointOverride,
   }) async {
     final activeProvider = providerOverride ?? provider;
-    final activeModel = (modelOverride != null && modelOverride.isNotEmpty)
-        ? modelOverride
+    final activeModel = (modelOverride != null && modelOverride.trim().isNotEmpty)
+        ? modelOverride.trim()
         : model;
-    final activeKey = (apiKeyOverride != null && apiKeyOverride.isNotEmpty)
-        ? apiKeyOverride
+    final activeKey = (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
+        ? apiKeyOverride.trim()
         : apiKey;
-    final activeEndpoint = providerOverride == null
-        ? _endpoint
-        : Uri.parse(activeProvider.endpoint);
+    final cleanEndpoint = endpointOverride?.trim() ?? '';
+    final activeEndpoint = cleanEndpoint.isNotEmpty
+        ? Uri.parse(normalizeChatCompletionsEndpoint(cleanEndpoint))
+        : (providerOverride == null
+              ? _endpoint
+              : Uri.parse(activeProvider.endpoint));
     final activeGate =
-        (activeProvider.id == provider.id &&
+        (activeEndpoint == _endpoint &&
             activeModel == model &&
             activeKey == apiKey)
         ? _gate
         : _gates.putIfAbsent(
-            '${activeProvider.id}|$activeModel|${activeKey.hashCode}',
+            '$activeEndpoint|$activeModel|${activeKey.hashCode}',
             _RateGate.new,
           );
     await _acquire();

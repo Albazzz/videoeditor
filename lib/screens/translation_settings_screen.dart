@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
 import '../widgets/common.dart';
+import '../widgets/summary_config_dialog.dart';
 import '../widgets/vercel_credits.dart';
 
 /// Chooses between the offline translator and a language model on an AI
@@ -186,143 +187,18 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     }
   }
 
-  String _summaryLabel(AiProvider translateProvider) {
-    final sumProv = appSettings.summaryProviderFor(translateProvider);
-    final id = appSettings.summaryModelFor(sumProv);
-    final all = [...kSummaryModels, ...sumProv.models];
-    final known = all.where((m) => m.id == id).firstOrNull?.name;
-    final modelText = appSettings.summaryModel == AppSettings.kSameSummaryModel
-        ? 'Giống model dịch (${known ?? id})'
-        : (known != null ? '$known ($id)' : id);
-    if (sumProv.id != translateProvider.id) {
-      return '${sumProv.name} · $modelText';
+  Future<void> _chooseSummaryModel() async {
+    final chosen = await showSummaryConfigDialog(context);
+    if (chosen != null && mounted) {
+      toast(context, 'Đã lưu cài đặt tóm tắt: ${summaryConfigLabel()}');
+      setState(() => _testResult = null);
     }
-    return modelText;
   }
 
-  Future<void> _chooseSummaryModel(AiProvider translateProvider) async {
-    var engine = appSettings.summaryEngine;
-    var selected = appSettings.summaryModel;
-    final custom = TextEditingController(
-      text: selected == AppSettings.kSameSummaryModel ? '' : selected,
-    );
-    final bothKeys =
-        appSettings.openRouterKey.isNotEmpty && appSettings.vercelKey.isNotEmpty;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) {
-          final activeProv =
-              aiProviderById(engine) ?? translateProvider;
-          final options = <OpenRouterModel>[
-            ...kSummaryModels,
-            for (final m in activeProv.models)
-              if (!kSummaryModels.any((x) => x.id == m.id)) m,
-          ];
-          return AlertDialog(
-            title: const Text('Model tóm tắt bối cảnh'),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (bothKeys) ...[
-                      DropdownButtonFormField<String>(
-                        initialValue: engine,
-                        decoration: const InputDecoration(
-                          labelText: 'Nhà cung cấp tóm tắt',
-                        ),
-                        items: const [
-                          DropdownMenuItem(
-                            value: '',
-                            child: Text('Theo nhà cung cấp đang dịch'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'openrouter',
-                            child: Text('OpenRouter'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'vercel',
-                            child: Text('Vercel AI Gateway'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) update(() => engine = v);
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    RadioGroup<String>(
-                      groupValue: selected,
-                      onChanged: (v) {
-                        if (v != null) {
-                          update(() {
-                            selected = v;
-                            if (v != AppSettings.kSameSummaryModel) {
-                              custom.text = v;
-                            }
-                          });
-                        }
-                      },
-                      child: Column(
-                        children: [
-                          const RadioListTile<String>(
-                            contentPadding: EdgeInsets.zero,
-                            value: AppSettings.kSameSummaryModel,
-                            title: Text('Giống model dịch'),
-                            subtitle: Text('Dùng đúng model đang chọn để dịch'),
-                          ),
-                          for (final m in options)
-                            RadioListTile<String>(
-                              contentPadding: EdgeInsets.zero,
-                              value: m.id,
-                              title: Text(m.name),
-                              subtitle: Text(m.note),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: custom,
-                      autocorrect: false,
-                      decoration: const InputDecoration(
-                        labelText: 'Hoặc gõ tên model khác',
-                        hintText: 'vd. google/gemini-2.5-pro',
-                        border: OutlineInputBorder(),
-                      ),
-                      onChanged: (v) => update(() {
-                        selected = v.trim();
-                      }),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Huỷ'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Lưu'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    final typed = custom.text.trim();
-    custom.dispose();
-    if (ok != true || !mounted) return;
-    appSettings.setSummaryEngine(engine);
-    if (selected == AppSettings.kSameSummaryModel) {
-      appSettings.setSummaryModel(AppSettings.kSameSummaryModel);
-    } else {
-      appSettings.setSummaryModel(typed.isNotEmpty ? typed : kDefaultSummaryModel);
+  Future<void> _editSummaryPrompt() async {
+    final saved = await showSummaryPromptDialog(context);
+    if (saved && mounted) {
+      setState(() => _testResult = null);
     }
   }
 
@@ -395,34 +271,45 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
               ],
             ),
           ),
-          if (provider != null) ...[
-            SwitchListTile(
-              title: const Text('Bối cảnh phim · Dịch kỹ'),
-              subtitle: const Text(
-                'Đợi tải hết âm thanh và nhận dạng xong toàn bộ lời thoại, '
-                'tóm tắt bối cảnh (mặc định Gemini 2.5 Flash) rồi mới dịch bằng model dịch.',
-              ),
-              value: appSettings.filmPlanning,
-              onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
+          SwitchListTile(
+            title: const Text('Tóm tắt phim trước khi dịch'),
+            subtitle: const Text(
+              'Đợi tải hết âm thanh và nhận dạng xong toàn bộ lời thoại, '
+              'tóm tắt bối cảnh & nội dung phim rồi mới dịch.',
             ),
-            if (appSettings.filmPlanning) ...[
-              SwitchListTile(
-                title: const Text('Duyệt tóm tắt trước khi dịch'),
-                subtitle: const Text(
-                  'Sau khi tóm tắt xong, tạm dừng cho bạn xem, sửa tên/xưng hô '
-                  'rồi bấm Duyệt mới gửi câu đi dịch.',
-                ),
-                value: appSettings.contextApproval,
-                onChanged: (v) => appSettings.setAiOption('contextApproval', v),
+            value: appSettings.filmPlanning,
+            onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
+          ),
+          if (appSettings.filmPlanning) ...[
+            SwitchListTile(
+              title: const Text('Duyệt tóm tắt trước khi dịch'),
+              subtitle: const Text(
+                'Sau khi tóm tắt xong, tạm dừng cho bạn xem, chỉnh sửa '
+                'rồi bấm Duyệt mới gửi câu đi dịch.',
               ),
-              ListTile(
-                leading: const Icon(Icons.auto_awesome_outlined),
-                title: const Text('Model tóm tắt bối cảnh'),
-                subtitle: Text(_summaryLabel(provider)),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _chooseSummaryModel(provider),
+              value: appSettings.contextApproval,
+              onChanged: (v) => appSettings.setAiOption('contextApproval', v),
+            ),
+            ListTile(
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Nguồn & model tóm tắt phim'),
+              subtitle: Text(summaryConfigLabel()),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _chooseSummaryModel,
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_note_outlined),
+              title: const Text('Prompt tóm tắt phim'),
+              subtitle: Text(
+                appSettings.customSummaryPrompt.trim().isEmpty
+                    ? 'Đang dùng mặc định (bối cảnh & nội dung phim)'
+                    : 'Đang dùng prompt tuỳ chỉnh',
               ),
-            ],
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _editSummaryPrompt,
+            ),
+          ],
+          if (provider != null) ...[
             SwitchListTile(
               title: const Text('Dùng nhà cung cấp dự phòng'),
               subtitle: const Text(

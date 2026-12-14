@@ -6,6 +6,7 @@ import '../services/openrouter_translator.dart';
 import '../services/subtitle_revision.dart';
 import '../services/translator.dart';
 import 'common.dart';
+import 'summary_config_dialog.dart';
 
 Future<void> showSubtitleRevision(
   BuildContext context, {
@@ -99,10 +100,8 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       : _missingCount > 0
       ? 'missing'
       : 'all';
-  late String _summaryModel = () {
-    final p = appSettings.aiProvider;
-    return p == null ? kDefaultSummaryModel : appSettings.summaryModelFor(p);
-  }();
+  late String _summaryModel =
+      appSettings.resolveSummaryTarget()?.model ?? kDefaultSummaryModel;
   String? _localError;
   bool _summarizing = false, _applying = false, _starting = false;
 
@@ -143,12 +142,23 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     super.dispose();
   }
 
-  Future<void> _summarizeContext({String? modelOverride}) async {
+  Future<void> _summarizeContext({SummaryConfigResult? picked}) async {
     if (_busy || _summarizing) return;
-    if (!appSettings.useCloud) {
+    final t = Translator.createSummarizer(
+      videoId: widget.videoId,
+      modelOverride: picked?.model,
+      providerOverride: picked?.provider,
+      apiKeyOverride: picked?.apiKey,
+      endpointOverride:
+          picked != null && picked.engineId == kCustomSummaryEngine
+          ? picked.endpoint
+          : null,
+      promptOverride: appSettings.summaryPrompt,
+    );
+    if (t == null) {
       setState(
         () => _localError =
-            'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để tóm tắt bối cảnh.',
+            'Chưa có nguồn/API key tóm tắt. Chọn nguồn trong Cài đặt dịch hoặc bấm Đổi model/nguồn…',
       );
       return;
     }
@@ -158,12 +168,8 @@ class _RevisionSheetState extends State<_RevisionSheet> {
         if (c.source.trim().isNotEmpty) c.source.trim(),
     ];
     if (lines.isEmpty) {
-      setState(() => _localError = 'Chưa có lời gốc để tóm tắt.');
-      return;
-    }
-    final t = Translator.create(force: true, videoId: widget.videoId);
-    if (t is! OpenRouterTranslator) {
       await t.dispose();
+      setState(() => _localError = 'Chưa có lời gốc để tóm tắt.');
       return;
     }
     setState(() {
@@ -175,12 +181,19 @@ class _RevisionSheetState extends State<_RevisionSheet> {
         widget.title,
         '',
         lines,
-        modelOverride: modelOverride ?? _summaryModel,
+        modelOverride: picked?.model ?? _summaryModel,
+        providerOverride: picked?.provider,
+        apiKeyOverride: picked?.apiKey,
+        endpointOverride:
+            picked != null && picked.engineId == kCustomSummaryEngine
+            ? picked.endpoint
+            : null,
+        promptOverride: appSettings.summaryPrompt,
         fresh: true,
       );
       if (mounted && text.isNotEmpty) {
         _filmContext.text = text;
-        if (modelOverride != null) _summaryModel = modelOverride;
+        if (picked != null) _summaryModel = picked.model;
         await widget.onContextChanged?.call(text);
       }
     } catch (e) {
@@ -192,78 +205,13 @@ class _RevisionSheetState extends State<_RevisionSheet> {
   }
 
   Future<void> _pickSummaryModel() async {
-    final provider = appSettings.aiProvider;
-    final options = <OpenRouterModel>[
-      ...kSummaryModels,
-      if (provider != null)
-        for (final m in provider.models)
-          if (!kSummaryModels.any((x) => x.id == m.id)) m,
-    ];
-    final custom = TextEditingController(text: _summaryModel);
-    var selected = _summaryModel;
-    final chosen = await showDialog<String>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: const Text('Chọn model tóm tắt'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  RadioGroup<String>(
-                    groupValue: selected,
-                    onChanged: (v) {
-                      if (v != null) {
-                        update(() {
-                          selected = v;
-                          custom.text = v;
-                        });
-                      }
-                    },
-                    child: Column(
-                      children: [
-                        for (final m in options)
-                          RadioListTile<String>(
-                            contentPadding: EdgeInsets.zero,
-                            value: m.id,
-                            title: Text(m.name),
-                            subtitle: Text(m.note),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: custom,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: 'Hoặc nhập model khác',
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (v) => selected = v.trim(),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Huỷ'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, custom.text.trim()),
-              child: const Text('Tóm tắt bằng model này'),
-            ),
-          ],
-        ),
-      ),
+    final chosen = await showSummaryConfigDialog(
+      context,
+      confirmLabel: 'Tóm tắt bằng model này',
     );
-    custom.dispose();
-    if (chosen == null || chosen.isEmpty || !mounted) return;
-    await _summarizeContext(modelOverride: chosen);
+    if (chosen == null || !mounted) return;
+    setState(() => _summaryModel = chosen.model);
+    await _summarizeContext(picked: chosen);
   }
 
   Future<void> _generate() async {
@@ -470,11 +418,10 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                     enabled: !_busy && !_summarizing,
                     minLines: 3,
                     maxLines: 6,
-                    maxLength: 2400,
                     decoration: const InputDecoration(
-                      labelText: 'Bối cảnh phim (có thể sửa hoặc tóm tắt lại)',
+                      labelText: 'Bối cảnh & nội dung phim (có thể sửa hoặc tóm tắt lại)',
                       hintText:
-                          'Nhân vật, xưng hô, thuật ngữ…',
+                          'Tóm tắt bối cảnh phim và nội dung chính của phim…',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -493,7 +440,13 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                         onPressed: _busy || _summarizing
                             ? null
                             : _pickSummaryModel,
-                        child: const Text('Đổi model tóm tắt…'),
+                        child: const Text('Đổi model/nguồn…'),
+                      ),
+                      TextButton(
+                        onPressed: _busy || _summarizing
+                            ? null
+                            : () => showSummaryPromptDialog(context),
+                        child: const Text('Sửa prompt…'),
                       ),
                     ],
                   ),

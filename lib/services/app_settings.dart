@@ -18,6 +18,34 @@ const kLanguages = {
 
 const kDefaultSubLift = 0.07;
 
+/// Resolved target service, model, key, endpoint, and prompt for film
+/// summarization, independent of the active translation engine.
+class AiSummaryTarget {
+  const AiSummaryTarget({
+    required this.engineId,
+    required this.sourceLabel,
+    required this.model,
+    required this.apiKey,
+    required this.endpoint,
+    required this.prompt,
+    this.provider,
+  });
+
+  final String engineId;
+  final String sourceLabel;
+  final String model;
+  final String apiKey;
+  final String endpoint;
+  final String prompt;
+  final AiProvider? provider;
+
+  bool get isCustom => engineId == kCustomSummaryEngine;
+  bool get configured =>
+      model.trim().isNotEmpty &&
+      apiKey.trim().isNotEmpty &&
+      (provider != null || endpoint.trim().isNotEmpty);
+}
+
 /// How readily speech is picked out of a film's sound.
 enum ListenSensitivity {
   normal(0.5, 'Thường', 'Ít câu rác, có thể sót lời lẫn trong nhạc'),
@@ -73,6 +101,9 @@ class AppSettings extends ChangeNotifier {
   static const kSameSummaryModel = '__same__';
   String summaryEngine = '';
   String summaryModel = kDefaultSummaryModel;
+  String summaryEndpoint = '';
+  String summaryKey = '';
+  String customSummaryPrompt = '';
 
   void setAiOption(String key, bool value) {
     switch (key) {
@@ -91,17 +122,79 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  AiProvider summaryProviderFor(AiProvider translateProvider) {
+  /// Active system prompt for film context summarization.
+  String get summaryPrompt => customSummaryPrompt.trim().isNotEmpty
+      ? customSummaryPrompt
+      : kDefaultSummaryPrompt;
+
+  AiProvider? summaryProviderFor([AiProvider? translateProvider]) {
+    if (summaryEngine == kCustomSummaryEngine) return null;
     final p = aiProviderById(summaryEngine);
-    if (p != null && keyFor(p).isNotEmpty) return p;
-    return translateProvider;
+    if (p != null) return p;
+    if (translateProvider != null) return translateProvider;
+    if (openRouterKey.isNotEmpty) return kOpenRouter;
+    if (vercelKey.isNotEmpty) return kVercel;
+    return null;
   }
 
-  String summaryModelFor(AiProvider translateProvider) {
+  String summaryModelFor([AiProvider? translateProvider]) {
     if (summaryModel == kSameSummaryModel || summaryModel.trim().isEmpty) {
-      return modelFor(translateProvider);
+      final p = translateProvider ?? summaryProviderFor(aiProvider);
+      return p == null ? kDefaultSummaryModel : modelFor(p);
     }
     return summaryModel.trim();
+  }
+
+  /// Resolves the model, provider/endpoint, key, and prompt to use for film
+  /// summarization, honoring independent source/model choices even when
+  /// subtitle translation runs on-device or uses another provider.
+  AiSummaryTarget? resolveSummaryTarget({
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+    String? endpointOverride,
+    String? promptOverride,
+  }) {
+    final chosenModel = (modelOverride ?? '').trim();
+    final prompt = (promptOverride != null && promptOverride.trim().isNotEmpty)
+        ? promptOverride.trim()
+        : summaryPrompt;
+    final cleanEndpoint = (endpointOverride ?? '').trim();
+
+    if (cleanEndpoint.isNotEmpty ||
+        (providerOverride == null && summaryEngine == kCustomSummaryEngine)) {
+      final endpoint = normalizeChatCompletionsEndpoint(
+        cleanEndpoint.isNotEmpty ? cleanEndpoint : summaryEndpoint,
+      );
+      final key = (apiKeyOverride ?? summaryKey).trim();
+      final model = chosenModel.isNotEmpty
+          ? chosenModel
+          : summaryModelFor(aiProvider);
+      return AiSummaryTarget(
+        engineId: kCustomSummaryEngine,
+        sourceLabel: 'Nguồn riêng',
+        model: model,
+        apiKey: key,
+        endpoint: endpoint,
+        prompt: prompt,
+      );
+    }
+
+    final prov = providerOverride ?? summaryProviderFor(aiProvider);
+    if (prov == null) return null;
+    final key = (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
+        ? apiKeyOverride.trim()
+        : keyFor(prov);
+    final model = chosenModel.isNotEmpty ? chosenModel : summaryModelFor(prov);
+    return AiSummaryTarget(
+      engineId: prov.id,
+      sourceLabel: prov.name,
+      model: model,
+      apiKey: key,
+      endpoint: prov.endpoint,
+      prompt: prompt,
+      provider: prov,
+    );
   }
 
   void setSummaryEngine(String value) {
@@ -111,8 +204,41 @@ class AppSettings extends ChangeNotifier {
   }
 
   void setSummaryModel(String value) {
-    summaryModel = value.trim().isEmpty ? kDefaultSummaryModel : value.trim();
+    final trimmed = value.trim();
+    summaryModel = trimmed.isEmpty ? kDefaultSummaryModel : trimmed;
     _prefs?.setString('summaryModel', summaryModel);
+    notifyListeners();
+  }
+
+  void setSummaryEndpoint(String value) {
+    summaryEndpoint = value.trim();
+    _prefs?.setString('summaryEndpoint', summaryEndpoint);
+    notifyListeners();
+  }
+
+  Future<void> setSummaryKey(String value) async {
+    summaryKey = value.trim();
+    try {
+      await _secure.write(key: 'summary_key', value: summaryKey);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void setSummaryPrompt(String value) {
+    final trimmed = value.trim();
+    customSummaryPrompt =
+        trimmed == kDefaultSummaryPrompt.trim() ? '' : value.trimRight();
+    if (customSummaryPrompt.isEmpty) {
+      _prefs?.remove('customSummaryPrompt');
+    } else {
+      _prefs?.setString('customSummaryPrompt', customSummaryPrompt);
+    }
+    notifyListeners();
+  }
+
+  void resetSummaryPrompt() {
+    customSummaryPrompt = '';
+    _prefs?.remove('customSummaryPrompt');
     notifyListeners();
   }
 
@@ -171,6 +297,8 @@ class AppSettings extends ChangeNotifier {
     contextApproval = prefs.getBool('contextApproval') ?? true;
     summaryEngine = prefs.getString('summaryEngine') ?? '';
     summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;
+    summaryEndpoint = prefs.getString('summaryEndpoint') ?? '';
+    customSummaryPrompt = prefs.getString('customSummaryPrompt') ?? '';
     customAiPrompt = prefs.getString('customAiPrompt') ?? '';
     openRouterModel =
         prefs.getString('openRouterModel') ?? kDefaultOpenRouterModel;
@@ -192,6 +320,7 @@ class AppSettings extends ChangeNotifier {
     try {
       openRouterKey = await _secure.read(key: 'openrouter_key') ?? '';
       vercelKey = await _secure.read(key: 'vercel_key') ?? '';
+      summaryKey = await _secure.read(key: 'summary_key') ?? '';
     } catch (_) {}
     notifyListeners();
   }

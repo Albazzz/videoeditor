@@ -107,4 +107,47 @@ void main() {
     reloaded.setSummaryModel(AppSettings.kSameSummaryModel);
     expect(reloaded.summaryModelFor(kVercel), 'mistral/mistral-small');
   });
+
+  test(
+    'independent custom summary endpoint, key, model, and prompt work even on device translation',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final s = AppSettings();
+      await s.load();
+      expect(s.translateEngine, 'device');
+      expect(s.summaryPrompt, kDefaultSummaryPrompt);
+
+      s.setSummaryEngine(kCustomSummaryEngine);
+      s.setSummaryEndpoint('https://api.deepseek.com/v1');
+      await s.setSummaryKey('sk-custom-summary');
+      s.setSummaryModel('deepseek-chat');
+      s.setSummaryPrompt('Chỉ tóm tắt cốt truyện chính bằng 3 gạch đầu dòng.');
+
+      final target = s.resolveSummaryTarget();
+      expect(target, isNotNull);
+      expect(target!.isCustom, isTrue);
+      expect(target.endpoint, 'https://api.deepseek.com/v1/chat/completions');
+      expect(target.apiKey, 'sk-custom-summary');
+      expect(target.model, 'deepseek-chat');
+      expect(
+        target.prompt,
+        'Chỉ tóm tắt cốt truyện chính bằng 3 gạch đầu dòng.',
+      );
+      expect(target.configured, isTrue);
+
+      final reloaded = AppSettings();
+      await reloaded.load();
+      expect(reloaded.summaryEngine, kCustomSummaryEngine);
+      expect(reloaded.summaryEndpoint, 'https://api.deepseek.com/v1');
+      expect(reloaded.summaryModel, 'deepseek-chat');
+      expect(
+        reloaded.summaryPrompt,
+        'Chỉ tóm tắt cốt truyện chính bằng 3 gạch đầu dòng.',
+      );
+
+      reloaded.resetSummaryPrompt();
+      expect(reloaded.customSummaryPrompt, '');
+      expect(reloaded.summaryPrompt, kDefaultSummaryPrompt);
+    },
+  );
 }

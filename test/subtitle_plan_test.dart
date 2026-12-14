@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -186,7 +187,7 @@ void progressTests() {
           requests.add(body);
           final sys =
               ((body['messages'] as List).first as Map)['content'] as String;
-          if (sys.contains('Viết bối cảnh phim')) {
+          if (sys.contains('Tóm tắt bối cảnh phim')) {
             final model = '${body['model']}';
             return http.Response.bytes(
               utf8.encode(
@@ -340,4 +341,156 @@ void progressTests() {
     expect(s.filmContext, 'An là chị, Bình là em');
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'context approval sheet accepts >2400 chars and persists chosen custom model/source',
+    (tester) async {
+      const secureChannel =
+          MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+      final secureStore = <String, String>{};
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        secureChannel,
+        (call) async {
+          final args = (call.arguments as Map?) ?? const {};
+          final key = args['key'] as String?;
+          switch (call.method) {
+            case 'read':
+              return secureStore[key];
+            case 'write':
+              if (key != null) {
+                secureStore[key] = (args['value'] as String?) ?? '';
+              }
+              return null;
+            case 'delete':
+              secureStore.remove(key);
+              return null;
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(secureChannel, null),
+      );
+      SharedPreferences.setMockInitialValues({});
+      await appSettings.load();
+      addTearDown(() async {
+        appSettings.setSummaryEngine('');
+        appSettings.setSummaryEndpoint('');
+        await appSettings.setSummaryKey('');
+        appSettings.setSummaryModel(kDefaultSummaryModel);
+        appSettings.resetSummaryPrompt();
+      });
+
+      final requested = <({Uri url, String model, String auth})>[];
+      final translator = OpenRouterTranslator(
+        apiKey: 'tr-key',
+        model: 'mistral/mistral-small',
+        summaryModel: kDefaultSummaryModel,
+        gatherFor: const Duration(hours: 1),
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, Object?>;
+          requested.add((
+            url: req.url,
+            model: '${body['model']}',
+            auth: req.headers['Authorization'] ?? '',
+          ));
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': 'Tóm tắt mới từ nguồn riêng'},
+                  },
+                ],
+              }),
+            ),
+            200,
+          );
+        }),
+      );
+      final s = SubtitleSession(
+        input: 'film.mp4',
+        videoId: 'plan-ui-long',
+        language: 'en',
+        translator: translator,
+        initialContext: 'Nháp ban đầu',
+        initialCues: const [
+          Cue(start: 1, end: 2, text: 'Hello world', source: 'Hello world'),
+        ],
+      )..awaitingApproval = true;
+      addTearDown(s.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => TextButton(
+                onPressed: () =>
+                    showContextApproval(ctx, s, title: 'Phim Dài'),
+                child: const Text('Mở duyệt'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Mở duyệt'));
+      await tester.pumpAndSettle();
+
+      final longContext = 'Bối cảnh phim mở rộng chi tiết. ' * 120; // > 3700 chars
+      expect(longContext.length, greaterThan(2400));
+      await tester.enterText(find.byType(TextField).first, longContext);
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+        longContext,
+      );
+
+      final pickBtn = find.text('Đổi model/nguồn tóm tắt…');
+      await tester.ensureVisible(pickBtn);
+      await tester.tap(pickBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Nguồn riêng (OpenAI API)'));
+      await tester.pumpAndSettle();
+
+      final endpointField = find.widgetWithText(
+        TextField,
+        'Endpoint URL (OpenAI-compatible)',
+      );
+      await tester.ensureVisible(endpointField);
+      await tester.enterText(endpointField, 'https://proxy.example.com/v1');
+
+      final keyField = find.widgetWithText(
+        TextField,
+        'API Key cho nguồn tóm tắt',
+      );
+      await tester.ensureVisible(keyField);
+      await tester.enterText(keyField, 'sk-summary-only');
+
+      final modelField = find.widgetWithText(
+        TextField,
+        'Tên model tóm tắt (nhập tự do)',
+      );
+      await tester.ensureVisible(modelField);
+      await tester.enterText(modelField, 'openai/gpt-4.1-mini');
+
+      await tester.tap(find.text('Tóm tắt bằng model này'));
+      await tester.pumpAndSettle();
+
+      expect(appSettings.summaryEngine, kCustomSummaryEngine);
+      expect(appSettings.summaryModel, 'openai/gpt-4.1-mini');
+      expect(requested.single.model, 'openai/gpt-4.1-mini');
+      expect(
+        requested.single.url.toString(),
+        'https://proxy.example.com/v1/chat/completions',
+      );
+      expect(requested.single.auth, 'Bearer sk-summary-only');
+      expect(s.summaryModelUsed, 'openai/gpt-4.1-mini');
+      expect(s.filmContext, 'Tóm tắt mới từ nguồn riêng');
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

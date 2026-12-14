@@ -92,13 +92,15 @@ abstract class Translator {
     final cloud = appSettings.aiProvider;
     if (cloud != null && appSettings.useCloud) {
       final other = cloud == kVercel ? kOpenRouter : kVercel;
-      final sumProv = appSettings.summaryProviderFor(cloud);
+      final sumTarget = appSettings.resolveSummaryTarget();
       return OpenRouterTranslator(
         filmContext: filmContext,
         review: !forPage && appSettings.aiReview,
-        summaryModel: appSettings.summaryModelFor(sumProv),
-        summaryProvider: sumProv,
-        summaryApiKey: appSettings.keyFor(sumProv),
+        summaryModel: sumTarget?.model,
+        summaryProvider: sumTarget?.provider,
+        summaryApiKey: sumTarget?.apiKey,
+        summaryEndpoint: sumTarget?.isCustom == true ? sumTarget?.endpoint : null,
+        summaryPrompt: appSettings.summaryPrompt,
         fallback:
             appSettings.aiFallback &&
                 !forPage &&
@@ -127,6 +129,43 @@ abstract class Translator {
     return TranslatorPacks.supported
         ? MlKitTranslator()
         : PassthroughTranslator();
+  }
+
+  /// Creates an [OpenRouterTranslator] specifically for film summarization
+  /// using the active summary source/model/key/endpoint/prompt (works even when
+  /// subtitle translation uses on-device ML Kit). Returns null if unconfigured.
+  static OpenRouterTranslator? createSummarizer({
+    String videoId = '',
+    String filmContext = '',
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+    String? endpointOverride,
+    String? promptOverride,
+  }) {
+    final target = appSettings.resolveSummaryTarget(
+      modelOverride: modelOverride,
+      providerOverride: providerOverride,
+      apiKeyOverride: apiKeyOverride,
+      endpointOverride: endpointOverride,
+      promptOverride: promptOverride,
+    );
+    if (target == null || !target.configured) return null;
+    final baseProv = target.provider ?? kOpenRouter;
+    return OpenRouterTranslator(
+      provider: baseProv,
+      apiKey: target.apiKey,
+      model: target.model,
+      videoId: videoId,
+      filmContext: filmContext,
+      summaryModel: target.model,
+      summaryProvider: target.provider,
+      summaryApiKey: target.apiKey,
+      summaryEndpoint: target.isCustom || (endpointOverride?.trim().isNotEmpty ?? false)
+          ? target.endpoint
+          : null,
+      summaryPrompt: target.prompt,
+    );
   }
 
   /// Whether anything can translate on this device.
