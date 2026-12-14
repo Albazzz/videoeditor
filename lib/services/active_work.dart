@@ -105,6 +105,41 @@ class ActiveWork {
   static final _running = <SubtitleSession, ActiveWork>{};
   static final _stopping = <SubtitleSession, Future<void>>{};
   static final _closingAudio = <String, Future<void>>{};
+  static final _restoring = <String, Future<void>>{};
+  static final _restoringPages = <String, Future<void>>{};
+
+  static bool isRestoring(String id) => _restoring.containsKey(id);
+
+  static Future<void> waitForRestore(String id) async {
+    final pending = _restoring[id];
+    if (pending != null) await pending;
+  }
+
+  static Future<void> waitForRestorePage(String page) async {
+    if (page.isEmpty) return;
+    final key = _pageKey(page);
+    final pending = _restoringPages[key];
+    if (pending != null) await pending;
+  }
+
+  static Future<T> trackRestore<T>(
+    String id,
+    String page,
+    Future<T> Function() action,
+  ) {
+    final future = action();
+    final marker = future.then<void>((_) {}, onError: (Object _) {});
+    _restoring[id] = marker;
+    final pageKey = page.isEmpty ? '' : _pageKey(page);
+    if (pageKey.isNotEmpty) _restoringPages[pageKey] = marker;
+    return future.whenComplete(() {
+      if (identical(_restoring[id], marker)) _restoring.remove(id);
+      if (pageKey.isNotEmpty && identical(_restoringPages[pageKey], marker)) {
+        _restoringPages.remove(pageKey);
+      }
+    });
+  }
+
   static Future<void> waitForAudio(String id) async {
     for (final entry in _stopping.entries.toList()) {
       if (entry.key.videoId == id) {

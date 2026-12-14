@@ -60,13 +60,38 @@ class WebVideo {
   }
 
   /// The film among several videos reporting at once. [keep] (the one
-  /// subtitles are being made for) stays chosen while it is on the page.
-  static WebVideo? main(Iterable<WebVideo> videos, {String keep = ''}) {
+  /// subtitles are being made for or chosen by the user) stays chosen while it
+  /// is on the page. When [keep] is empty, [prefer] still avoids jumping away
+  /// from the currently watched film merely because it paused or buffered.
+  static WebVideo? main(
+    Iterable<WebVideo> videos, {
+    String keep = '',
+    String prefer = '',
+  }) {
+    final list = videos.where((v) => !v.isAdvertisement).toList();
+    if (list.isEmpty) return null;
+    if (keep.isNotEmpty) {
+      for (final v in list) {
+        if (v.reportKey == keep || v.src == keep) return v;
+      }
+    }
     WebVideo? best;
-    for (final v in videos) {
-      if (v.isAdvertisement) continue;
-      if (keep.isNotEmpty && (v.reportKey == keep || v.src == keep)) return v;
+    for (final v in list) {
       if (best == null || v.score > best.score) best = v;
+    }
+    if (prefer.isNotEmpty) {
+      final current = list.where((v) => v.reportKey == prefer).firstOrNull;
+      if (current != null && best != null && best.reportKey != current.reportKey) {
+        // Allow switching away only when upgrading from a pre-roll/hidden clip
+        // to an actively playing main film (>= 120s), not because current paused.
+        final upgrade =
+            (current.duration > 0 &&
+                current.duration < 120 &&
+                best.duration >= 120 &&
+                !best.paused) ||
+            (current.area == 0 && best.area > 0 && !best.paused);
+        if (!upgrade) return current;
+      }
     }
     return best;
   }
@@ -126,8 +151,22 @@ const String kPageScript = r'''
   if (window.__vsub) return;
   window.__vsub = true;
   var background = false;
+  var bgSeq = -1;
   document.addEventListener('play', function (ev) {
-    if (background && ev.target && ev.target.pause) ev.target.pause();
+    var target = ev.target;
+    if (background && target && target.pause) {
+      if (target.__vsubBgPausing) return;
+      target.__vsubBgPausing = true;
+      try {
+        if (target.__vsubPrevMuted === undefined) target.__vsubPrevMuted = !!target.muted;
+        target.muted = true;
+        target.pause();
+      } catch (e) {}
+      setTimeout(function () { target.__vsubBgPausing = false; }, 120);
+    }
+  }, true);
+  document.addEventListener('seeked', function () {
+    try { draw(); } catch (e) {}
   }, true);
 
   // On pages that feed the player through a blob, remember the playlist.
@@ -370,8 +409,21 @@ const String kPageScript = r'''
 
   function handle(d) {
     if (d.__vsub === 'background') {
+      if (typeof d.seq === 'number' && d.seq < bgSeq) return;
+      if (typeof d.seq === 'number') bgSeq = d.seq;
       background = !!d.value;
-      if (background) document.querySelectorAll('video,audio').forEach(function (m) { m.pause(); });
+      document.querySelectorAll('video,audio').forEach(function (m) {
+        if (background) {
+          if (m.__vsubPrevMuted === undefined) m.__vsubPrevMuted = !!m.muted;
+          m.muted = true;
+          if (!m.paused) m.pause();
+        } else {
+          if (m.__vsubPrevMuted !== undefined) {
+            m.muted = !!m.__vsubPrevMuted;
+            delete m.__vsubPrevMuted;
+          }
+        }
+      });
     }
     var v = d.element ? elementById(d.element) : pick();
     // Pages often hold adverts in other frames: commands are for the one
@@ -383,8 +435,8 @@ const String kPageScript = r'''
         // not ours
       } else if (d.__vsub === 'rate') { if (v) v.playbackRate = d.v; }
       else if (d.__vsub === 'pause') { if (v) v.pause(); }
-      else if (d.__vsub === 'seek') { if (v && isFinite(d.t)) v.currentTime = d.t; }
-      else if (d.__vsub === 'skip') { if (v && isFinite(d.by)) v.currentTime = Math.max(0, (v.currentTime || 0) + d.by); }
+      else if (d.__vsub === 'seek') { if (v && isFinite(d.t)) { v.currentTime = d.t; draw(); } }
+      else if (d.__vsub === 'skip') { if (v && isFinite(d.by)) { v.currentTime = Math.max(0, (v.currentTime || 0) + d.by); draw(); } }
       else if (d.__vsub === 'opts') {
         showSource = !!d.showSource;
         if (typeof d.scale === 'number') scale = d.scale;
@@ -392,6 +444,7 @@ const String kPageScript = r'''
         if (typeof d.bg === 'number') bg = d.bg;
         style();
         shown = '';
+        draw();
       }
       else if (d.__vsub === 'cue') {
         if (cueSource && (cueSource !== d.target || cueElement !== (d.element || ''))) {
@@ -401,6 +454,7 @@ const String kPageScript = r'''
         var c = toCue(d.c);
         upsert(c);
         if (v) { ensureTrack(v); addTrackCue(c); }
+        draw();
       } else if (d.__vsub === 'cues') {
         cueSource = d.target || ''; cueElement = d.element || '';
         cues = (d.list || []).map(toCue);
@@ -411,6 +465,7 @@ const String kPageScript = r'''
           for (var i = 0; i < cues.length; i++) addTrackCue(cues[i]);
         }
         shown = '';
+        draw();
       } else if (d.__vsub === 'clear') {
         cues = [];
         cueSource = ''; cueElement = '';

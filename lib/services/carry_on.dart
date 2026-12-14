@@ -1,7 +1,9 @@
 import 'active_work.dart';
 import 'app_log.dart';
+import 'app_settings.dart';
 import 'model_store.dart';
 import 'retained_audio.dart';
+import 'subtitle_revision.dart';
 import 'subtitle_resume.dart';
 import 'subtitle_store.dart';
 
@@ -38,41 +40,78 @@ Future<String> unfinishedLabel(
 /// from the audio already fetched; the others (still waiting, or needing
 /// their page for the rest of the audio) wait with "Làm tiếp". None is
 /// dropped, even one that had no line yet.
-Future<void> carryOnUnfinished() async {
+Future<void> carryOnUnfinished({
+  bool? autoStart,
+  RetainedAudioStore? audioStore,
+  SubtitleResume? resume,
+}) async {
+  final shouldAutoStart = autoStart ?? appSettings.autoCarryOn;
+  final resumer = resume ?? SubtitleResume.instance;
+  await SubtitleRevisionManager.instance.restore(autoStart: shouldAutoStart);
   final left = await ActiveWork.restoreKept();
   for (final w in left) {
-    final saved = await SubtitleStore.load(w.id);
-    var result = SubtitleResumeResult.needsSource;
-    if (saved != null) {
-      try {
-        result = await SubtitleResume.instance.resume(
-          saved,
-          ensureRecognition: ModelStore.isReady,
-        );
-      } catch (e) {
-        AppLog.e('phụ đề', 'Chưa làm tiếp được ${w.title}: $e');
+    await ActiveWork.trackRestore(w.id, w.page, () async {
+      if (ActiveWork.find(w.id) != null || resumer.isStarting(w.id)) {
+        return;
       }
-    }
-    switch (result) {
-      case SubtitleResumeResult.started:
-      case SubtitleResumeResult.alreadyRunning:
-        AppLog.i('phụ đề', 'Làm tiếp ${w.title} sau khi mở lại app');
-      case SubtitleResumeResult.complete:
-        break;
-      case SubtitleResumeResult.needsSource:
-      case SubtitleResumeResult.cancelled:
+      final saved = await SubtitleStore.load(w.id);
+      if (!shouldAutoStart) {
+        if (saved != null && saved.isWholeVideo) return;
+        final title = saved != null && saved.title.isNotEmpty
+            ? saved.title
+            : w.title;
+        final page = saved != null && saved.page.isNotEmpty
+            ? saved.page
+            : w.page;
         ActiveWork.remember(
           StoppedWork(
             id: w.id,
-            title: w.title,
-            page: w.page,
-            label: await unfinishedLabel(w.id, saved),
+            title: title,
+            page: page,
+            label: await unfinishedLabel(w.id, saved, audioStore: audioStore),
             waiting: true,
           ),
         );
-    }
+        return;
+      }
+      var result = SubtitleResumeResult.needsSource;
+      if (saved != null) {
+        try {
+          result = await resumer.resume(
+            saved,
+            ensureRecognition: ModelStore.isReady,
+            fromRestore: true,
+          );
+        } catch (e) {
+          AppLog.e('phụ đề', 'Chưa làm tiếp được ${w.title}: $e');
+        }
+      }
+      switch (result) {
+        case SubtitleResumeResult.started:
+        case SubtitleResumeResult.alreadyRunning:
+          AppLog.i('phụ đề', 'Làm tiếp ${w.title} sau khi mở lại app');
+        case SubtitleResumeResult.complete:
+          break;
+        case SubtitleResumeResult.needsSource:
+        case SubtitleResumeResult.cancelled:
+          ActiveWork.remember(
+            StoppedWork(
+              id: w.id,
+              title: w.title,
+              page: w.page,
+              label: await unfinishedLabel(w.id, saved, audioStore: audioStore),
+              waiting: true,
+            ),
+          );
+      }
+    });
   }
   if (left.isNotEmpty) {
-    AppLog.i('phụ đề', '${left.length} phim làm dở từ lần trước');
+    AppLog.i(
+      'phụ đề',
+      shouldAutoStart
+          ? '${left.length} phim làm dở từ lần trước'
+          : 'Giữ ${left.length} phim làm dở ở trạng thái chờ (tự làm tiếp đang tắt)',
+    );
   }
 }

@@ -555,7 +555,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  DateTime lastActivity = DateTime.now(), _lastSeekRestart = DateTime(0);
+  DateTime lastActivity = DateTime.now(),
+      _lastSeekRestart = DateTime(0),
+      _lastPositionAt = DateTime(0);
+  double _lastPosition = -1;
+  bool _pendingSeekConfirm = false;
   Directory? _root;
   Timer? _tick;
   bool _readingAudio = false;
@@ -1624,8 +1628,15 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  void updatePosition(double t, {double duration = 0}) {
+  void updatePosition(double t, {double duration = 0, bool seek = false}) {
     if (_disposed) return;
+    final now = DateTime.now();
+    final wallSec = _lastPositionAt.year == 0
+        ? 0.0
+        : now.difference(_lastPositionAt).inMilliseconds / 1000.0;
+    final prevPos = _lastPosition;
+    _lastPosition = t;
+    _lastPositionAt = now;
     final nowKnown = this.duration <= 0 && duration > 0;
     if (duration > 0) this.duration = duration;
     _position = t;
@@ -1644,25 +1655,47 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _resumeAt != null &&
         t >= _resumeAt! - kFollowResume &&
         t <= _resumeAt! + kSeekJump) {
+      _pendingSeekConfirm = false;
+      _outOfRange = 0;
       unawaited(_replan());
       return;
     }
-    if (covered.any((r) => t >= r.$1 - 1 && t <= r.$2 - 2) ||
+    if (covered.any((r) => t >= r.$1 - 1 && t <= r.$2 + 0.5) ||
         _runs.values.any(
-          (r) => t >= r.base - 1 && t <= r.processedUntil + kSeekJump,
+          (r) =>
+              t >= r.base - 1 &&
+              t <= (r.end ?? this.duration) + 0.5 &&
+              t <= r.processedUntil + kSeekJump,
         )) {
+      _pendingSeekConfirm = false;
       _outOfRange = 0;
       return;
     }
     if (finished && _mode == SubtitleMode.whole) return;
+    final jumped =
+        seek ||
+        (prevPos >= 0
+            ? (t < prevPos - 1.5 ||
+                  t - prevPos > math.max(10.0, wallSec * 4.0 + 4.0))
+            : t > 8.0);
+    if (jumped) {
+      _pendingSeekConfirm = true;
+    }
+    // Normal forward playback (e.g. advancing 0 -> 2 -> 6s while audio loads
+    // or ASR catches up) must never trigger repeated "Tua tới" replans.
+    if (!_pendingSeekConfirm) {
+      _outOfRange = 0;
+      return;
+    }
     if ((t - _seekTarget).abs() >= 2) _outOfRange = 0;
     _seekTarget = t;
     if (++_outOfRange < 3 ||
-        DateTime.now().difference(_lastSeekRestart).inSeconds < 3) {
+        now.difference(_lastSeekRestart).inSeconds < 3) {
       return;
     }
+    _pendingSeekConfirm = false;
     _outOfRange = 0;
-    _lastSeekRestart = DateTime.now();
+    _lastSeekRestart = now;
     AppLog.i('phụ đề', 'Tua tới ${_clock(t)}, làm từ đó');
     unawaited(_replan());
   }

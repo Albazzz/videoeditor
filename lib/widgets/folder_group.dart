@@ -13,6 +13,8 @@ class FolderGroupHeader extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.expanded,
+    this.folderKey,
+    this.isUnclassified = false,
     this.onTap,
     this.actions,
   });
@@ -20,6 +22,8 @@ class FolderGroupHeader extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool expanded;
+  final String? folderKey;
+  final bool isUnclassified;
   final VoidCallback? onTap;
   final Widget? actions;
 
@@ -27,7 +31,8 @@ class FolderGroupHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return DragTarget<FolderMove>(
-      onAcceptWithDetails: (d) => d.data.apply(onTap == null ? '' : title),
+      onAcceptWithDetails: (d) =>
+          d.data.apply(folderKey ?? (isUnclassified || onTap == null ? '' : title)),
       builder: (context, hover, _) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
         child: Material(
@@ -44,7 +49,7 @@ class FolderGroupHeader extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: ListTile(
             leading: Icon(
-              onTap == null
+              isUnclassified || onTap == null
                   ? Icons.folder_off_outlined
                   : expanded
                   ? Icons.folder_open_outlined

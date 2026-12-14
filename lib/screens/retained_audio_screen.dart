@@ -36,6 +36,7 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
   Timer? _refresh;
   bool _loading = false;
   Map<String, double> _durations = {};
+  Set<String> _linkedSubtitles = const {};
 
   @override
   void initState() {
@@ -58,17 +59,21 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
         includeHidden: widget.includeHidden,
         videoId: widget.videoId,
       );
+      final summaries = await SubtitleStore.summaries().catchError(
+        (_) => const <SubsInfo>[],
+      );
+      final summaryById = {for (final s in summaries) s.id: s};
       final durations = <String, double>{};
       for (final item in audio) {
         if (item.duration <= 0 && !item.videoId.startsWith('file:')) {
-          durations[item.videoId] =
-              (await SubtitleStore.load(item.videoId))?.duration ?? 0;
+          durations[item.videoId] = summaryById[item.videoId]?.duration ?? 0;
         }
       }
       if (mounted) {
         setState(() {
           _audio = audio;
           _durations = durations;
+          _linkedSubtitles = summaryById.keys.toSet();
           _error = null;
         });
       }
@@ -220,6 +225,12 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (!audio.videoId.startsWith('file:') &&
+                          !_linkedSubtitles.contains(audio.videoId))
+                        const Text(
+                          'Không còn phụ đề · Âm thanh lưu riêng',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
                       Text(availability.label),
                       LinearProgressIndicator(
                         value: availability.fraction ?? 0,

@@ -42,6 +42,8 @@ class AppSettings extends ChangeNotifier {
   /// Block adverts and pop-ups in the in-app browser.
   bool adBlock = true;
   bool backgroundLinks = false;
+  /// Automatically resume unfinished subtitles when the app launches.
+  bool autoCarryOn = true;
   bool parallelSubtitles = true;
 
   /// Applies to subtitles started after the change.
@@ -150,6 +152,7 @@ class AppSettings extends ChangeNotifier {
     language = prefs.getString('language') ?? 'auto';
     showSource = prefs.getBool('showSource') ?? false;
     backgroundLinks = prefs.getBool('backgroundLinks') ?? false;
+    autoCarryOn = prefs.getBool('autoCarryOn') ?? true;
     parallelSubtitles = prefs.getBool('parallelSubtitles') ?? true;
     listenSensitivity = ListenSensitivity.values.firstWhere(
       (s) => s.name == prefs.getString('listenSensitivity'),
@@ -214,6 +217,12 @@ class AppSettings extends ChangeNotifier {
   void setParallelSubtitles(bool value) {
     parallelSubtitles = value;
     _prefs?.setBool('parallelSubtitles', value);
+    notifyListeners();
+  }
+
+  void setAutoCarryOn(bool value) {
+    autoCarryOn = value;
+    _prefs?.setBool('autoCarryOn', value);
     notifyListeners();
   }
 

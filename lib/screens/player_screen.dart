@@ -17,6 +17,7 @@ import '../services/cloud/storage_quota.dart';
 import '../services/crash_trail.dart';
 import '../services/keep_awake.dart';
 import '../services/open_page.dart';
+import '../services/playback_trace.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
 import '../services/transfer/playback_stats.dart';
@@ -79,7 +80,8 @@ class PlayerScreen extends StatefulWidget {
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> {
+class _PlayerScreenState extends State<PlayerScreen>
+    with WidgetsBindingObserver {
   late final VideoPlayerController _player;
   SubtitleSession? _session;
   SessionSaver? _saver;
@@ -102,6 +104,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Stopwatch? _seekClock;
   double? _playbackStart;
   double? _seekLanded;
+  bool _userPaused = false;
+  bool? _lastObservedPlaying;
   late final _stats =
       widget.stats ?? PlaybackStats(widget.item == null ? 'Web' : 'Local');
   DateTime _lastPositionSave = DateTime(0);
@@ -137,6 +141,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _zoom.addListener(_onZoom);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     appSettings.addListener(_onSettings);
@@ -172,7 +177,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
       if (!mounted) return;
       _playbackStart = _position;
-      await _player.play();
+      if (!_userPaused) {
+        PlaybackTrace.instance.record(
+          tabId: 'player',
+          videoId: _input,
+          state: 'play_cmd',
+          source: PlaybackCommandSource.app,
+          reason: 'player_init',
+        );
+        await _player.play();
+      }
       final item = widget.item;
       final page = widget.page;
       if (item != null) {
@@ -267,10 +281,39 @@ class _PlayerScreenState extends State<PlayerScreen> {
     WatchPosition.save(key, _position, _duration);
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (_player.value.isPlaying) {
+        PlaybackTrace.instance.record(
+          tabId: 'player',
+          videoId: _input,
+          state: 'pause_cmd',
+          source: PlaybackCommandSource.app,
+          reason: 'app_background',
+        );
+        unawaited(_player.pause());
+      }
+    }
+  }
+
   void _onTick() {
     if (!mounted) return;
     final value = _player.value;
     _stats.buffering(value.isBuffering);
+    if (_lastObservedPlaying != value.isPlaying && !value.isBuffering) {
+      _lastObservedPlaying = value.isPlaying;
+      PlaybackTrace.instance.record(
+        tabId: 'player',
+        videoId: _input,
+        state: value.isPlaying ? 'playing' : 'paused',
+        source: _userPaused
+            ? PlaybackCommandSource.user
+            : PlaybackCommandSource.app,
+        reason: 'player_state',
+      );
+    }
     if (value.hasError && _error == null) {
       // The source went away while playing (Wi-Fi, computer closed).
       final why = AppLog.sanitize(_player.value.errorDescription ?? '');
@@ -285,8 +328,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _playbackStart = null;
       unawaited(widget.inspectStream?.call());
     }
+    final seekInFlight =
+        _seeking || _seekTarget != null || _seekDebounce != null;
     final landed = _seekLanded;
     if (landed != null &&
+        !seekInFlight &&
         !value.isBuffering &&
         (!value.isPlaying || t > landed || t >= _duration)) {
       _finishSeekMeasure(playing: value.isPlaying);
@@ -294,8 +340,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (t > 0) _lastGood = t;
     _savePosition();
     _session?.foreground = true;
-    _session?.updatePosition(t, duration: _duration);
-    final cue = _showSubs ? cueAt(_cues, t) : null;
+    if (!seekInFlight) {
+      _session?.updatePosition(t, duration: _duration);
+    }
+    final displayPos = _dragging ?? _seekTarget ?? t;
+    final cue = _showSubs ? cueAt(_cues, displayPos) : null;
     if (!identical(cue, _cue) || _showControls) setState(() => _cue = cue);
   }
 
@@ -549,8 +598,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _seekDebounce?.cancel();
     _seekClock = Stopwatch()..start();
     _seekLanded = null;
+    final nextTarget = ((_seekTarget ?? _position) + delta).clamp(
+      0.0,
+      _duration,
+    );
     setState(() {
-      _seekTarget = ((_seekTarget ?? _position) + delta).clamp(0.0, _duration);
+      _seekTarget = nextTarget;
+      _cue = _showSubs ? cueAt(_cues, nextTarget) : null;
     });
     _seekDebounce = Timer(const Duration(milliseconds: 300), () {
       _seekDebounce = null;
@@ -569,13 +623,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     final measure = _seekClock;
     _seeking = true;
+    PlaybackTrace.instance.record(
+      tabId: 'player',
+      videoId: _input,
+      state: 'seek',
+      source: PlaybackCommandSource.user,
+      reason: 'player_seek',
+    );
     try {
       await _player.seekTo(Duration(milliseconds: (target * 1000).round()));
       if (!mounted) return;
       if (identical(measure, _seekClock)) {
-        setState(() => _seekTarget = null);
+        final landed = _position;
+        setState(() {
+          _seekTarget = null;
+          _cue = _showSubs ? cueAt(_cues, landed) : null;
+        });
+        _session?.updatePosition(landed, duration: _duration, seek: true);
         if (_player.value.isPlaying) {
-          _seekLanded = _position;
+          _seekLanded = landed;
         } else {
           _finishSeekMeasure(playing: false);
         }
@@ -723,6 +789,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _zoom
       ..removeListener(_onZoom)
       ..dispose();
@@ -1147,11 +1214,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           _dragging = v;
                         });
                       },
-                      onChanged: (v) => setState(() => _dragging = v),
+                      onChanged: (v) => setState(() {
+                        _dragging = v;
+                        _cue = _showSubs ? cueAt(_cues, v) : null;
+                      }),
                       onChangeEnd: (v) {
                         setState(() {
                           _dragging = null;
                           _seekTarget = v;
+                          _cue = _showSubs ? cueAt(_cues, v) : null;
                         });
                         _seekClock = Stopwatch()..start();
                         unawaited(_applySeek());
@@ -1203,9 +1274,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       color: Colors.white,
                     ),
                     onPressed: () {
-                      _player.value.isPlaying
-                          ? _player.pause()
-                          : _player.play();
+                      final playing = _player.value.isPlaying;
+                      _userPaused = playing;
+                      PlaybackTrace.instance.record(
+                        tabId: 'player',
+                        videoId: _input,
+                        state: playing ? 'pause_cmd' : 'play_cmd',
+                        source: PlaybackCommandSource.user,
+                        reason: playing ? 'user_pause' : 'user_play',
+                      );
+                      playing ? _player.pause() : _player.play();
                       _scheduleHide();
                     },
                   ),

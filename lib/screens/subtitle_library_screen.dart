@@ -1,5 +1,6 @@
 import '../widgets/media_browser.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -14,6 +15,7 @@ import '../services/bookmarks.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/saved_library.dart';
 import '../services/retained_audio.dart';
+import '../services/startup_metrics.dart';
 import '../services/subtitle_store.dart';
 import '../services/subtitle_resume.dart';
 import '../widgets/subtitle_resume.dart';
@@ -33,6 +35,7 @@ import 'downloads_screen.dart';
 import 'retained_audio_screen.dart';
 import '../widgets/subtitle_details.dart';
 import '../widgets/context_approval_sheet.dart';
+import '../services/subtitle_revision.dart';
 import '../widgets/subtitle_revision.dart';
 import '../widgets/video_language.dart';
 
@@ -82,6 +85,33 @@ Future<bool> restartSubtitles(
   return true;
 }
 
+/// Data loaders used by [SubtitleLibraryScreen] (overrideable in tests).
+class SubtitleLibrarySource {
+  const SubtitleLibrarySource({
+    this.loadSummaries = SubtitleStore.summaries,
+    this.loadStorageBytes = SubtitleStore.storageBytes,
+    this.loadSubtitleFolders = Bookmarks.subtitleFolders,
+    this.loadBookmarks = Bookmarks.load,
+    this.loadFolders = Bookmarks.folders,
+    this.loadAudio,
+    this.loadVideos = VideoLibrary.list,
+    this.loadVideoCues = VideoLibrary.loadCues,
+    this.loadThumbDir = Bookmarks.thumbDir,
+    this.deleteAudio,
+  });
+
+  final Future<List<SubsInfo>> Function() loadSummaries;
+  final Future<int> Function() loadStorageBytes;
+  final Future<Map<String, String>> Function() loadSubtitleFolders;
+  final Future<List<Bookmark>> Function() loadBookmarks;
+  final Future<List<String>> Function() loadFolders;
+  final Future<List<RetainedAudio>> Function()? loadAudio;
+  final Future<List<VideoItem>> Function({required bool hidden}) loadVideos;
+  final Future<List<Cue>> Function(VideoItem) loadVideoCues;
+  final Future<Directory?> Function()? loadThumbDir;
+  final Future<void> Function(String id)? deleteAudio;
+}
+
 /// Every subtitle the app has made: for web videos and for library videos.
 /// Hidden videos are left out on purpose.
 class SubtitleLibraryScreen extends StatefulWidget {
@@ -90,10 +120,13 @@ class SubtitleLibraryScreen extends StatefulWidget {
     this.visit = 0,
     this.includeBookmarks = false,
     this.desktop = false,
+    this.deferHeavy = false,
+    this.source = const SubtitleLibrarySource(),
   });
 
   final int visit;
-  final bool includeBookmarks, desktop;
+  final bool includeBookmarks, desktop, deferHeavy;
+  final SubtitleLibrarySource source;
 
   @override
   State<SubtitleLibraryScreen> createState() => _SubtitleLibraryScreenState();
@@ -106,17 +139,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   List<SavedLibraryEntry> _entries = [];
   final _search = TextEditingController();
   String _query = '';
-  int _reloadRevision = 0;
+  Future<void>? _reloading;
+  Completer<void>? _queuedReloadCompleter;
+  bool _reloadQueued = false;
+  Future<void>? _heavyLoading;
+  bool _heavyQueued = false;
+  bool _queuedIncludeVideos = false;
+  String? _loadError;
+  String? _audioError;
   List<(VideoItem, int)> _videos = [];
   final _videoTranslated = <String, bool>{};
   Map<String, String> _folderOf = {};
   Map<String, int> _audio = {};
   Map<String, RetainedAudio> _audioInfo = {};
+  List<RetainedAudio> _orphanAudio = const [];
+  Map<String, List<RetainedAudio>> _entryOrphanAudio = const {};
   int _bytes = 0;
   String? _thumbs;
 
   /// Folders opened to show their subtitles.
   final _expanded = <String>{};
+  final _collapsed = <String>{};
   final _scroll = ScrollController();
 
   /// Subtitles picked for an action on several at once.
@@ -128,7 +171,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   @override
   void didUpdateWidget(covariant SubtitleLibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.visit != widget.visit) unawaited(_reload());
+    if (oldWidget.visit != widget.visit ||
+        (oldWidget.deferHeavy && !widget.deferHeavy)) {
+      unawaited(_reload());
+    }
   }
 
   @override
@@ -206,60 +252,250 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     });
   }
 
-  Future<void> _reload({bool includeVideos = true}) async {
-    final revision = ++_reloadRevision;
-    // Summaries only (no lines are unpacked): fast even with many films.
-    final results = await Future.wait<Object>([
-      SubtitleStore.summaries(),
-      SubtitleStore.storageBytes(),
-      Bookmarks.subtitleFolders(),
-      RetainedAudioStore.instance.list().catchError(
-        (Object _) => <RetainedAudio>[],
-      ),
-      if (widget.includeBookmarks) Bookmarks.load(),
-      if (widget.includeBookmarks) Bookmarks.folders(),
+  void _recomputeOrphanAudio() {
+    final linked = <String>{
+      for (final s in _web ?? const <SubsInfo>[]) s.id,
+      for (final v in _videos) 'file:${v.$1.file.absolute.path}',
+    };
+    final entryById = {for (final e in _entries) e.id: e};
+    final byEntry = <String, List<RetainedAudio>>{};
+    final orphans = <RetainedAudio>[];
+    for (final a in _audioInfo.values) {
+      if (linked.contains(a.videoId)) continue;
+      if (widget.includeBookmarks && a.page.startsWith('http')) {
+        final pageId = SavedLibraryEntry.pageId(a.page);
+        if (entryById.containsKey(pageId)) {
+          byEntry.putIfAbsent(pageId, () => []).add(a);
+          continue;
+        }
+      }
+      orphans.add(a);
+    }
+    orphans.sort((a, b) => b.updated.compareTo(a.updated));
+    _entryOrphanAudio = byEntry;
+    _orphanAudio = orphans;
+  }
+
+  Future<void> _reload({bool includeVideos = true}) {
+    if (_reloading != null) {
+      _reloadQueued = true;
+      _queuedIncludeVideos = _queuedIncludeVideos || includeVideos;
+      final completer = _queuedReloadCompleter ??= Completer<void>();
+      return completer.future;
+    }
+    return _startReload(includeVideos: includeVideos);
+  }
+
+  Future<void> _startReload({
+    required bool includeVideos,
+    Completer<void>? completer,
+  }) {
+    final future = _runCoreReload(includeVideos: includeVideos);
+    _reloading = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_reloading, future)) _reloading = null;
+        if (completer != null && !completer.isCompleted) {
+          completer.complete();
+        }
+        if (_reloadQueued && mounted) {
+          final nextVideos = _queuedIncludeVideos;
+          final nextCompleter = _queuedReloadCompleter;
+          _reloadQueued = false;
+          _queuedIncludeVideos = false;
+          _queuedReloadCompleter = null;
+          unawaited(
+            _startReload(
+              includeVideos: nextVideos,
+              completer: nextCompleter,
+            ),
+          );
+        } else if (_queuedReloadCompleter case final c?) {
+          _reloadQueued = false;
+          _queuedIncludeVideos = false;
+          _queuedReloadCompleter = null;
+          if (!c.isCompleted) c.complete();
+        }
+      }),
+    );
+    return completer == null ? future : completer.future;
+  }
+
+  Future<void> _runCoreReload({required bool includeVideos}) async {
+    final src = widget.source;
+    final coreErrors = <String>[];
+    var gotSubs = false;
+    var gotBookmarks = !widget.includeBookmarks;
+
+    Future<List<SubsInfo>> loadSubs() async {
+      try {
+        final v = await src.loadSummaries();
+        gotSubs = true;
+        return v;
+      } catch (e) {
+        coreErrors.add('Không đọc được danh sách phụ đề: $e');
+        return _web ?? const <SubsInfo>[];
+      }
+    }
+
+    Future<Map<String, String>> loadSubFolders() async {
+      try {
+        return await src.loadSubtitleFolders();
+      } catch (e) {
+        coreErrors.add('Không đọc được thư mục phụ đề: $e');
+        return _folderOf;
+      }
+    }
+
+    Future<List<Bookmark>> loadBm() async {
+      if (!widget.includeBookmarks) return const <Bookmark>[];
+      try {
+        final v = await src.loadBookmarks();
+        gotBookmarks = true;
+        return v;
+      } catch (e) {
+        coreErrors.add('Không đọc được trang đã lưu: $e');
+        return _bookmarks;
+      }
+    }
+
+    Future<List<String>> loadBmFolders() async {
+      if (!widget.includeBookmarks) return const <String>[];
+      try {
+        return await src.loadFolders();
+      } catch (e) {
+        coreErrors.add('Không đọc được danh sách thư mục: $e');
+        return _folders;
+      }
+    }
+
+    // Phase 1: pages, folders, bookmarks & subtitle summaries render at once.
+    final core = await Future.wait<Object>([
+      loadSubs(),
+      loadSubFolders(),
+      loadBm(),
+      loadBmFolders(),
     ]);
-    if (!mounted || revision != _reloadRevision) return;
-    final web = results[0] as List<SubsInfo>;
+    if (!mounted) return;
+
+    final web = core[0] as List<SubsInfo>;
+    final folderMap = core[1] as Map<String, String>;
+    final bookmarks = core[2] as List<Bookmark>;
+    final folders = core[3] as List<String>;
+    final fatalInitial = _web == null && !gotSubs && !gotBookmarks;
+
+    if (fatalInitial) {
+      setState(() {
+        _loadError = coreErrors.join('\n');
+      });
+      return;
+    }
+
     setState(() {
+      _loadError = coreErrors.isEmpty ? null : coreErrors.join('\n');
       _web = web;
-      _bytes = results[1] as int;
-      _folderOf = results[2] as Map<String, String>;
-      final audio = results[3] as List<RetainedAudio>;
-      _audioInfo = {
-        for (final a in audio)
-          if (a.bytes > 0) a.videoId: a,
-      };
-      _audio = {for (final a in _audioInfo.values) a.videoId: a.bytes};
+      _folderOf = folderMap;
       if (widget.includeBookmarks) {
-        _bookmarks = results[4] as List<Bookmark>;
-        _folders = results[5] as List<String>;
+        _bookmarks = bookmarks;
+        _folders = folders;
         _entries = mergeSavedLibrary(_bookmarks, web, _folderOf);
         _picked.removeWhere((id) => !_entries.any((e) => e.id == id));
       } else {
         _picked.removeWhere((id) => !web.any((s) => s.id == id));
       }
+      _recomputeOrphanAudio();
     });
-    if (!includeVideos) return;
-    // Library videos after: the web list is already on screen.
-    final items = (await VideoLibrary.list(
-      hidden: false,
-    )).where((item) => item.srtFile.existsSync()).toList();
-    final counts = await Future.wait([
-      for (final item in items)
-        VideoLibrary.loadCues(item).then((c) {
-          _videoTranslated[item.file.absolute.path] = c.any(
-            (line) => line.source.isEmpty || line.source != line.text,
-          );
-          return c.length;
-        }),
-    ]);
-    if (!mounted || revision != _reloadRevision) return;
-    setState(
-      () => _videos = [
-        for (var i = 0; i < items.length; i++) (items[i], counts[i]),
-      ],
+    StartupMetrics.instance.markSavedLibraryReady(
+      itemCount: widget.includeBookmarks ? _entries.length : web.length,
     );
+
+    if (widget.deferHeavy) return;
+    _scheduleHeavyReload(includeVideos: includeVideos);
+  }
+
+  void _scheduleHeavyReload({required bool includeVideos}) {
+    if (_heavyLoading != null) {
+      _heavyQueued = true;
+      _queuedIncludeVideos = _queuedIncludeVideos || includeVideos;
+      return;
+    }
+    final future = _runHeavyReload(includeVideos: includeVideos);
+    _heavyLoading = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_heavyLoading, future)) _heavyLoading = null;
+        if (_heavyQueued && mounted) {
+          final nextVideos = _queuedIncludeVideos;
+          _heavyQueued = false;
+          _queuedIncludeVideos = false;
+          _scheduleHeavyReload(includeVideos: nextVideos);
+        }
+      }),
+    );
+  }
+
+  Future<void> _runHeavyReload({required bool includeVideos}) async {
+    final src = widget.source;
+    // Phase 2: incremental audio sizes & subtitle storage bytes without
+    // holding back initial list rendering or blocking future Phase 1 updates.
+    String? audioErr;
+    var loadedBytes = _bytes;
+    Map<String, RetainedAudio>? loadedAudioInfo;
+    await Future.wait<void>([
+      (() async {
+        try {
+          loadedBytes = await src.loadStorageBytes();
+        } catch (_) {}
+      })(),
+      (() async {
+        try {
+          final list = await (src.loadAudio?.call() ??
+              RetainedAudioStore.instance.list(withAvailability: false));
+          loadedAudioInfo = {
+            for (final a in list)
+              if (a.bytes > 0) a.videoId: a,
+          };
+        } catch (e) {
+          audioErr = 'Không đọc được dữ liệu âm thanh: $e';
+        }
+      })(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _bytes = loadedBytes;
+      _audioError = audioErr;
+      if (loadedAudioInfo != null) {
+        _audioInfo = loadedAudioInfo!;
+        _audio = {for (final a in _audioInfo.values) a.videoId: a.bytes};
+        _recomputeOrphanAudio();
+      }
+    });
+
+    if (!includeVideos) return;
+    // Phase 3: Library videos after pages & audio sizes.
+    try {
+      final items = (await src.loadVideos(
+        hidden: false,
+      )).where((item) => item.srtFile.existsSync()).toList();
+      final counts = await Future.wait([
+        for (final item in items)
+          src.loadVideoCues(item).then((c) {
+            _videoTranslated[item.file.absolute.path] = c.any(
+              (line) => line.source.isEmpty || line.source != line.text,
+            );
+            return c.length;
+          }),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _videos = [
+          for (var i = 0; i < items.length; i++) (items[i], counts[i]),
+        ];
+        _recomputeOrphanAudio();
+      });
+    } catch (_) {
+      /* Video library failure must not blank out web items. */
+    }
   }
 
   String _date(DateTime d) =>
@@ -290,9 +526,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           whole: s.isWholeVideo,
         );
 
-  static String _size(int bytes) => bytes < 1024 * 1024
-      ? '${(bytes / 1024).toStringAsFixed(0)} KB'
-      : '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+  static String _size(int bytes) {
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    if (bytes >= 1000 * 1000 * 1000) {
+      return '${(bytes / 1e9).toStringAsFixed(1).replaceAll('.', ',')} GB';
+    }
+    return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+  }
 
   String _host(String page) => Uri.tryParse(page)?.host ?? page;
   String _name(SubsInfo s) => s.title.isEmpty ? _host(s.page) : s.title;
@@ -352,10 +592,231 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }
 
   Future<void> _deleteAudio(Iterable<String> ids) async {
-    for (final id in ids) {
+    final del =
+        widget.source.deleteAudio ?? RetainedAudioStore.instance.deleteConfirmed;
+    for (final id in ids.toSet()) {
       await ActiveWork.stop(ActiveWork.find(id)?.session);
-      await RetainedAudioStore.instance.deleteConfirmed(id);
+      await del(id);
     }
+  }
+
+  Set<String> _entryAudioIds(SavedLibraryEntry e) => {
+    for (final s in e.subtitles)
+      if ((_audio[s.id] ?? 0) > 0) s.id,
+    for (final a in _entryOrphanAudio[e.id] ?? const <RetainedAudio>[])
+      if ((_audio[a.videoId] ?? 0) > 0) a.videoId,
+  };
+
+  ({int count, int withAudio, int bytes, List<String> audioIds}) _statsForEntries(
+    List<SavedLibraryEntry> items,
+  ) {
+    final ids = <String>{};
+    var withAudio = 0;
+    for (final e in items) {
+      final entryIds = _entryAudioIds(e);
+      if (entryIds.isNotEmpty) {
+        withAudio++;
+        ids.addAll(entryIds);
+      }
+    }
+    final bytes = ids.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
+    return (
+      count: items.length,
+      withAudio: withAudio,
+      bytes: bytes,
+      audioIds: ids.toList(),
+    );
+  }
+
+  String _groupSubtitle(int count, int withAudio, int bytes, String unit) {
+    if (withAudio <= 0) return '$count $unit';
+    return '$count $unit · $withAudio $unit có âm thanh · ${_size(bytes)}';
+  }
+
+  String _scopeLabel(String groupTitle) {
+    final parts = <String>[
+      groupTitle.isEmpty ? 'Chưa có thư mục' : 'Thư mục "$groupTitle"',
+      if (_filter != 'all')
+        switch (_filter) {
+          'audio' => 'lọc: Chưa xoá âm thanh',
+          'subtitles' => 'lọc: Có phụ đề',
+          'unclassified' => 'lọc: Chưa phân loại',
+          _ => _filter,
+        },
+      if (_query.trim().isNotEmpty) 'tìm: "${_query.trim()}"',
+    ];
+    return parts.join(' · ');
+  }
+
+  Future<bool> _confirmAndDeleteAudioScope({
+    required String scopeTitle,
+    required List<String> audioIds,
+    required int itemCount,
+    int? bytesOverride,
+  }) async {
+    final uniqueIds = audioIds.toSet().toList();
+    if (uniqueIds.isEmpty) {
+      if (mounted) {
+        toast(context, 'Không có âm thanh đã giữ trong phạm vi này');
+      }
+      return false;
+    }
+    final bytes =
+        bytesOverride ??
+        uniqueIds.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
+    final activeCount =
+        uniqueIds.where((id) => ActiveWork.find(id) != null).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xoá âm thanh đã giữ?'),
+        content: Text(
+          'Phạm vi: $scopeTitle\n'
+          'Xoá ${_size(bytes)} âm thanh của $itemCount mục '
+          '(${uniqueIds.length} bản âm thanh).'
+          '${activeCount > 0 ? '\n\nCảnh báo: sẽ dừng $activeCount tác vụ làm phụ đề đang dùng âm thanh này.' : ''}'
+          '\n\nKhông xoá thư mục, trang đã lưu, phụ đề hay video gốc.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xoá âm thanh'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return false;
+    await _deleteAudio(uniqueIds);
+    if (mounted) await _reload(includeVideos: false);
+    return true;
+  }
+
+  Future<void> _inspectGroupAudio(
+    String folderKey,
+    List<SavedLibraryEntry> scopeEntries,
+  ) async {
+    final audioEntries = scopeEntries
+        .where((e) => _entryAudioIds(e).isNotEmpty)
+        .toList();
+    if (audioEntries.isEmpty) {
+      toast(context, 'Nhóm này không có mục nào còn âm thanh');
+      return;
+    }
+    final picked = <String>{for (final e in audioEntries) e.id};
+    final title = folderKey.isEmpty ? 'Chưa có thư mục' : folderKey;
+    final deleted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final selectedEntries = audioEntries
+              .where((e) => picked.contains(e.id))
+              .toList();
+          final stats = _statsForEntries(selectedEntries);
+          final allPicked = picked.length == audioEntries.length;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Âm thanh trong "$title"',
+                          style: Theme.of(ctx).textTheme.titleMedium,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setSheet(() {
+                          if (allPicked) {
+                            picked.clear();
+                          } else {
+                            picked.addAll(audioEntries.map((e) => e.id));
+                          }
+                        }),
+                        child: Text(allPicked ? 'Bỏ chọn' : 'Chọn tất cả'),
+                      ),
+                    ],
+                  ),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(ctx).size.height * 0.55,
+                      ),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: audioEntries.length,
+                        itemBuilder: (_, i) {
+                          final e = audioEntries[i];
+                          final ids = _entryAudioIds(e);
+                          final bytes = ids.fold<int>(
+                            0,
+                            (s, id) => s + (_audio[id] ?? 0),
+                          );
+                          final active = ids.any(
+                            (id) => ActiveWork.find(id) != null,
+                          );
+                          return CheckboxListTile(
+                            value: picked.contains(e.id),
+                            onChanged: (v) => setSheet(() {
+                              if (v == true) {
+                                picked.add(e.id);
+                              } else {
+                                picked.remove(e.id);
+                              }
+                            }),
+                            title: Text(
+                              e.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              '${_size(bytes)}'
+                              '${ids.length > 1 ? ' (${ids.length} bản)' : ''}'
+                              '${active ? ' · Đang làm phụ đề' : ''}',
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed: stats.audioIds.isEmpty
+                        ? null
+                        : () => Navigator.pop(ctx, true),
+                    icon: const Icon(Icons.delete_outline),
+                    label: Text(
+                      stats.audioIds.isEmpty
+                          ? 'Chọn mục để xoá âm thanh'
+                          : 'Xoá âm thanh đã chọn (${stats.withAudio} mục · ${_size(stats.bytes)})',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (deleted != true || !mounted) return;
+    final selectedEntries = audioEntries
+        .where((e) => picked.contains(e.id))
+        .toList();
+    final stats = _statsForEntries(selectedEntries);
+    await _confirmAndDeleteAudioScope(
+      scopeTitle: '${_scopeLabel(folderKey)} (đã chọn ${stats.withAudio} mục)',
+      audioIds: stats.audioIds,
+      itemCount: stats.withAudio,
+      bytesOverride: stats.bytes,
+    );
   }
 
   Future<void> _retranslateSaved(SubsInfo info) async {
@@ -472,16 +933,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _reload();
       case 'audio':
         if (!mounted) return;
-        if (!await confirmMany(
-          context,
-          'Xoá âm thanh đã giữ?',
-          'Xoá ${_size(_audio[s.id] ?? 0)} âm thanh của "${_name(s)}". '
-              'Phụ đề vẫn còn; nhận dạng lại thì app lấy lại âm thanh từ video.',
-        )) {
-          return;
-        }
-        await _deleteAudio([s.id]);
-        await _reload();
+        final deleted = await _confirmAndDeleteAudioScope(
+          scopeTitle: '"${_name(s)}"',
+          audioIds: [s.id],
+          itemCount: 1,
+        );
+        if (!deleted) return;
       case 'delete':
         if (!await confirmMany(
           context,
@@ -626,24 +1083,31 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _applyFolderLocal(subIds, urls, folder);
         return;
       case 'audio':
-        final withAudio = [
-          for (final s in chosen)
-            if (_audio.containsKey(s.id)) s.id,
-        ];
-        if (withAudio.isEmpty) {
-          toast(context, 'Các phụ đề đã chọn không có âm thanh giữ lại');
-          return;
-        }
-        final bytes = withAudio.fold<int>(0, (n, id) => n + (_audio[id] ?? 0));
-        if (!await confirmMany(
-          context,
-          'Xoá âm thanh đã giữ?',
-          'Xoá ${_size(bytes)} âm thanh của ${withAudio.length} phim. '
-              'Phụ đề vẫn còn.',
+        final withAudio = widget.includeBookmarks
+            ? _entries
+                  .where((e) => _picked.contains(e.id))
+                  .expand(_entryAudioIds)
+                  .toSet()
+                  .toList()
+            : [
+                for (final s in chosen)
+                  if (_audio.containsKey(s.id)) s.id,
+              ];
+        final itemCount = widget.includeBookmarks
+            ? _entries
+                  .where(
+                    (e) =>
+                        _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
+                  )
+                  .length
+            : withAudio.length;
+        if (!await _confirmAndDeleteAudioScope(
+          scopeTitle: 'Các mục đã chọn',
+          audioIds: withAudio,
+          itemCount: itemCount,
         )) {
           return;
         }
-        await _deleteAudio(withAudio);
       case 'delete':
         if (!await confirmMany(
           context,
@@ -681,7 +1145,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     await _reload();
   }
 
-  Future<void> _folderAction(String folder, String action) async {
+  Future<void> _folderAction(
+    String folder,
+    String action, {
+    List<SavedLibraryEntry>? scopeEntries,
+    List<SubsInfo>? scopeSubs,
+  }) async {
     if (action == 'rename') {
       final name = await askText(context, 'Đổi tên thư mục', initial: folder);
       if (name == null || name.isEmpty || name == folder) return;
@@ -703,15 +1172,58 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     } else if (action == 'pick') {
       setState(() {
         if (widget.includeBookmarks) {
-          for (final e in _entries) {
-            if (e.folder == folder) _picked.add(e.id);
+          final targets =
+              scopeEntries ??
+              _visibleEntries.where((e) => e.folder == folder).toList();
+          for (final e in targets) {
+            _picked.add(e.id);
           }
         } else {
-          for (final s in _web ?? const <SubsInfo>[]) {
-            if (_folderOf[s.id] == folder) _picked.add(s.id);
+          final targets =
+              scopeSubs ??
+              (_web ?? const <SubsInfo>[])
+                  .where((s) => (_folderOf[s.id] ?? '') == folder)
+                  .toList();
+          for (final s in targets) {
+            _picked.add(s.id);
           }
         }
       });
+      return;
+    } else if (action == 'inspect_audio') {
+      final targets =
+          scopeEntries ??
+          _visibleEntries.where((e) => e.folder == folder).toList();
+      await _inspectGroupAudio(folder, targets);
+      return;
+    } else if (action == 'delete_audio') {
+      if (widget.includeBookmarks) {
+        final targets =
+            scopeEntries ??
+            _visibleEntries.where((e) => e.folder == folder).toList();
+        final stats = _statsForEntries(targets);
+        await _confirmAndDeleteAudioScope(
+          scopeTitle: _scopeLabel(folder),
+          audioIds: stats.audioIds,
+          itemCount: stats.withAudio,
+          bytesOverride: stats.bytes,
+        );
+      } else {
+        final targets =
+            scopeSubs ??
+            (_web ?? const <SubsInfo>[])
+                .where((s) => (_folderOf[s.id] ?? '') == folder)
+                .toList();
+        final audioIds = {
+          for (final s in targets)
+            if ((_audio[s.id] ?? 0) > 0) s.id,
+        }.toList();
+        await _confirmAndDeleteAudioScope(
+          scopeTitle: _scopeLabel(folder),
+          audioIds: audioIds,
+          itemCount: audioIds.length,
+        );
+      }
       return;
     }
     await _reload();
@@ -746,6 +1258,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       const PopupMenuItem(value: 'page:save', child: Text('Lưu trang')),
     if (e.bookmark != null && !isCloudPage(e.page))
       const PopupMenuItem(value: 'page:remove', child: Text('Bỏ lưu trang')),
+    if (e.subtitles.isEmpty && (_entryOrphanAudio[e.id]?.isNotEmpty ?? false))
+      const PopupMenuItem(
+        value: 'page:audio',
+        child: Text('Xoá âm thanh đã giữ'),
+      ),
   ];
 
   List<PopupMenuEntry<String>> _subtitleMenu(SavedLibraryEntry e) => [
@@ -878,8 +1395,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           await Bookmarks.moveSubtitles(e.subtitles.map((s) => s.id), e.folder);
           await Bookmarks.remove(b.url);
         }
+      case 'page:audio':
+        final orphans = _entryOrphanAudio[e.id] ?? const <RetainedAudio>[];
+        if (!await _confirmAndDeleteAudioScope(
+          scopeTitle: '"${e.title}"',
+          audioIds: [for (final a in orphans) a.videoId],
+          itemCount: orphans.isEmpty ? 0 : 1,
+        )) {
+          return;
+        }
+        return;
     }
-    if (mounted) await _reload();
+    if (mounted) await _reload(includeVideos: false);
   }
 
   Future<void> _drop(
@@ -924,7 +1451,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       child: ListTile(
         selected: picked,
         title: Text(e.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: const Text('Đã lưu trang · Chưa có phụ đề'),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              (_entryOrphanAudio[e.id]?.isNotEmpty ?? false)
+                  ? 'Đã lưu trang · chưa xoá âm thanh ${_size(_statsForEntries([e]).bytes)}'
+                  : 'Đã lưu trang · Chưa có phụ đề',
+            ),
+            if (_entryOrphanAudio[e.id]?.isNotEmpty ?? false)
+              const AssetMarks(translated: false, audio: true),
+          ],
+        ),
         onTap: tap,
         onLongPress: () => _toggle(e.id),
       ),
@@ -1121,8 +1659,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   entry?.subtitles.any((sub) => sub.lines > sub.untranslated) ??
                   s.lines > s.untranslated,
               audio:
-                  entry?.subtitles.any((sub) => (_audio[sub.id] ?? 0) > 0) ??
-                  (audio ?? 0) > 0,
+                  (entry != null
+                      ? _entryAudioIds(entry).isNotEmpty
+                      : (audio ?? 0) > 0),
             ),
             if (_audioInfo[s.id] case final RetainedAudio stored)
               Text(stored.availability.withDuration(s.duration).label),
@@ -1199,26 +1738,75 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
-  Widget _folderRow(String folder, int count) {
+  Widget _groupMenu(
+    String folderKey,
+    List<SavedLibraryEntry> scopeEntries,
+    int withAudio,
+  ) => PopupMenuButton<String>(
+    tooltip: folderKey.isEmpty ? 'Thao tác nhóm' : 'Sửa thư mục',
+    onSelected: (v) =>
+        _folderAction(folderKey, v, scopeEntries: scopeEntries),
+    itemBuilder: (_) => [
+      PopupMenuItem(
+        value: 'pick',
+        child: Text(folderKey.isEmpty ? 'Chọn cả nhóm' : 'Chọn cả thư mục'),
+      ),
+      if (withAudio > 0) ...[
+        const PopupMenuItem(
+          value: 'inspect_audio',
+          child: Text('Xem mục có âm thanh'),
+        ),
+        const PopupMenuItem(
+          value: 'delete_audio',
+          child: Text('Xoá âm thanh của nhóm'),
+        ),
+      ],
+      if (folderKey.isNotEmpty) ...[
+        const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
+        const PopupMenuItem(value: 'delete', child: Text('Xoá thư mục')),
+      ],
+    ],
+  );
+
+  Widget _folderRow(
+    String folder,
+    int count, {
+    int withAudio = 0,
+    int audioBytes = 0,
+    List<SavedLibraryEntry>? scopeEntries,
+    List<SubsInfo>? scopeSubs,
+  }) {
     final open =
         _expanded.contains(folder) ||
         widget.includeBookmarks && _query.trim().isNotEmpty;
+    final unit = widget.includeBookmarks ? 'mục' : 'phụ đề';
     return FolderGroupHeader(
       expanded: open,
       title: folder,
-      subtitle: '$count ${widget.includeBookmarks ? 'mục' : 'phụ đề'}',
+      subtitle: _groupSubtitle(count, withAudio, audioBytes, unit),
       onTap: () => setState(() {
         if (!_expanded.remove(folder)) _expanded.add(folder);
       }),
-      actions: PopupMenuButton<String>(
-        tooltip: 'Sửa thư mục',
-        onSelected: (v) => _folderAction(folder, v),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: 'pick', child: Text('Chọn cả thư mục')),
-          PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
-          PopupMenuItem(value: 'delete', child: Text('Xoá thư mục')),
-        ],
-      ),
+      actions: widget.includeBookmarks
+          ? _groupMenu(folder, scopeEntries ?? const [], withAudio)
+          : PopupMenuButton<String>(
+              tooltip: 'Sửa thư mục',
+              onSelected: (v) =>
+                  _folderAction(folder, v, scopeSubs: scopeSubs),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'pick',
+                  child: Text('Chọn cả thư mục'),
+                ),
+                if (withAudio > 0)
+                  const PopupMenuItem(
+                    value: 'delete_audio',
+                    child: Text('Xoá âm thanh của nhóm'),
+                  ),
+                const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
+                const PopupMenuItem(value: 'delete', child: Text('Xoá thư mục')),
+              ],
+            ),
     );
   }
 
@@ -1293,24 +1881,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         : web.where((s) => (_folderOf[s.id] ?? '').isEmpty).length +
               _videos.length;
     final retained = widget.includeBookmarks
-        ? _entries
-                  .where(
-                    (e) => e.subtitles.any((s) => _audio.containsKey(s.id)),
-                  )
-                  .length +
+        ? _entries.where((e) => _entryAudioIds(e).isNotEmpty).length +
               _videos
                   .where(
                     (v) =>
                         _audio.containsKey('file:${v.$1.file.absolute.path}'),
                   )
-                  .length
+                  .length +
+              _orphanAudio.length
         : web.where((s) => _audio.containsKey(s.id)).length +
               _videos
                   .where(
                     (v) =>
                         _audio.containsKey('file:${v.$1.file.absolute.path}'),
                   )
-                  .length;
+                  .length +
+              _orphanAudio.length;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Wrap(
@@ -1342,7 +1928,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             switch (_filter) {
               'subtitles' => e.subtitles.isNotEmpty,
               'unclassified' => e.folder.isEmpty,
-              'audio' => e.subtitles.any((s) => _audio.containsKey(s.id)),
+              'audio' => _entryAudioIds(e).isNotEmpty,
               _ => true,
             },
       )
@@ -1378,12 +1964,59 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ),
   );
 
+  Widget _errorNotice(String text) => Card(
+    margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    color: Theme.of(context).colorScheme.errorContainer,
+    child: ListTile(
+      leading: Icon(
+        Icons.error_outline,
+        color: Theme.of(context).colorScheme.onErrorContainer,
+      ),
+      title: Text(
+        text,
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onErrorContainer,
+        ),
+      ),
+      trailing: TextButton(
+        onPressed: _reload,
+        child: const Text('Thử lại'),
+      ),
+    ),
+  );
+
+  Widget _orphanAudioNotice() {
+    final bytes = _orphanAudio.fold<int>(0, (s, a) => s + a.bytes);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: ListTile(
+        leading: const Icon(Icons.audio_file_outlined),
+        title: Text(
+          'Âm thanh lưu riêng (${_orphanAudio.length} mục · ${_size(bytes)})',
+        ),
+        subtitle: const Text(
+          'Âm thanh còn lại chưa gắn trang hay phụ đề nào — bấm để xem hoặc xoá',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const RetainedAudioScreen()),
+        ).then((_) => _reload(includeVideos: false)),
+      ),
+    );
+  }
+
   MediaRows _mergedRows() {
     final shown = _visibleEntries;
+    final err = [?_loadError, ?_audioError].join('\n');
     final rows = MediaRows([
       _filters,
+      if (err.isNotEmpty) () => _errorNotice(err),
+      if (_orphanAudio.isNotEmpty && (_filter == 'all' || _filter == 'audio'))
+        _orphanAudioNotice,
       () => const PcWorkCard(),
       () => const _ActiveCard(),
+      () => const _RevisionJobsCards(),
       () => const _StoppedCards(),
     ]);
     Widget entryRow(SavedLibraryEntry e) => e.subtitles.isEmpty
@@ -1397,7 +2030,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               !folder.toLowerCase().contains(_query.trim().toLowerCase()))) {
         continue;
       }
-      rows.add(() => _folderRow(folder, inside.length));
+      final stats = _statsForEntries(inside);
+      rows.add(
+        () => _folderRow(
+          folder,
+          stats.count,
+          withAudio: stats.withAudio,
+          audioBytes: stats.bytes,
+          scopeEntries: inside,
+        ),
+      );
       if (_expanded.contains(folder) || _query.trim().isNotEmpty) {
         if (inside.isEmpty) {
           rows.add(
@@ -1420,21 +2062,35 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     final top = shown.where((e) => e.folder.isEmpty).toList();
     if (top.isNotEmpty) {
+      final stats = _statsForEntries(top);
+      final topOpen = !_collapsed.contains('') || _query.trim().isNotEmpty;
       rows.add(
         () => FolderGroupHeader(
           title: 'Chưa có thư mục',
-          subtitle: '${top.length} mục',
-          expanded: true,
+          subtitle: _groupSubtitle(
+            stats.count,
+            stats.withAudio,
+            stats.bytes,
+            'mục',
+          ),
+          expanded: topOpen,
+          isUnclassified: true,
+          onTap: () => setState(() {
+            if (!_collapsed.remove('')) _collapsed.add('');
+          }),
+          actions: _groupMenu('', top, stats.withAudio),
         ),
       );
-      for (final e in top) {
-        rows.card(
-          () => FolderGroupEntry(
-            key: ValueKey(e.id),
-            last: e == top.last,
-            child: entryRow(e),
-          ),
-        );
+      if (topOpen) {
+        for (final e in top) {
+          rows.card(
+            () => FolderGroupEntry(
+              key: ValueKey(e.id),
+              last: e == top.last,
+              child: entryRow(e),
+            ),
+          );
+        }
       }
     }
     final videos = _videos
@@ -1491,6 +2147,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       _filters,
       () => const PcWorkCard(),
       () => const _ActiveCard(),
+      () => const _RevisionJobsCards(),
       () => const _StoppedCards(),
     ]);
     if (web.isNotEmpty) {
@@ -1517,7 +2174,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       }
       for (final folder in byFolder.keys.toList()..sort()) {
         final list = byFolder[folder]!;
-        rows.add(() => _folderRow(folder, list.length));
+        final ids = {
+          for (final s in list)
+            if ((_audio[s.id] ?? 0) > 0) s.id,
+        };
+        final bytes = ids.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
+        rows.add(
+          () => _folderRow(
+            folder,
+            list.length,
+            withAudio: ids.length,
+            audioBytes: bytes,
+            scopeSubs: list,
+          ),
+        );
         if (_expanded.contains(folder)) {
           for (final s in list) {
             rows.card(
@@ -1527,17 +2197,44 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       }
       if (top.isNotEmpty) {
+        final ids = {
+          for (final s in top)
+            if ((_audio[s.id] ?? 0) > 0) s.id,
+        };
+        final bytes = ids.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
+        final topOpen = !_collapsed.contains('');
         rows.add(
           () => FolderGroupHeader(
             title: 'Chưa phân loại',
-            subtitle: '${top.length} phụ đề',
-            expanded: true,
+            subtitle: _groupSubtitle(top.length, ids.length, bytes, 'phụ đề'),
+            expanded: topOpen,
+            isUnclassified: true,
+            onTap: () => setState(() {
+              if (!_collapsed.remove('')) _collapsed.add('');
+            }),
+            actions: PopupMenuButton<String>(
+              tooltip: 'Thao tác nhóm',
+              onSelected: (v) => _folderAction('', v, scopeSubs: top),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'pick',
+                  child: Text('Chọn cả nhóm'),
+                ),
+                if (ids.isNotEmpty)
+                  const PopupMenuItem(
+                    value: 'delete_audio',
+                    child: Text('Xoá âm thanh của nhóm'),
+                  ),
+              ],
+            ),
           ),
         );
-        for (final s in top) {
-          rows.card(
-            () => FolderGroupEntry(last: s == top.last, child: _webRow(s)),
-          );
+        if (topOpen) {
+          for (final s in top) {
+            rows.card(
+              () => FolderGroupEntry(last: s == top.last, child: _webRow(s)),
+            );
+          }
         }
       }
     }
@@ -1617,7 +2314,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 value: 'folder',
                 child: Text('Chuyển vào thư mục…'),
               ),
-              if (chosen.any((s) => _audio.containsKey(s.id)))
+              if (chosen.any((s) => _audio.containsKey(s.id)) ||
+                  (widget.includeBookmarks &&
+                      _entries.any(
+                        (e) =>
+                            _picked.contains(e.id) &&
+                            _entryAudioIds(e).isNotEmpty,
+                      )))
                 const PopupMenuItem(
                   value: 'audio',
                   child: Text('Xoá âm thanh đã giữ'),
@@ -1705,8 +2408,53 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       },
       child: Scaffold(
         appBar: _appBar(web),
-        body: web == null
+        body: web == null && _loadError != null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.error_outline, size: 42),
+                      const SizedBox(height: 12),
+                      Text(
+                        _loadError!,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: _reload,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Thử lại'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            : web == null
             ? const Center(child: CircularProgressIndicator())
+            : widget.includeBookmarks &&
+                  _entries.isEmpty &&
+                  _videos.isEmpty &&
+                  _orphanAudio.isEmpty &&
+                  ActiveWork.current.value == null &&
+                  _loadError == null &&
+                  _audioError == null
+            ? RefreshIndicator(
+                onRefresh: _reload,
+                child: ListView(
+                  children: [
+                    _filters(),
+                    const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Text(
+                        'Chưa có trang lưu hay phụ đề nào.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ),
+              )
             : !widget.includeBookmarks &&
                   web.isEmpty &&
                   _videos.isEmpty &&
@@ -2380,4 +3128,160 @@ class _StoppedCards extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// Persistent background "Dịch lại" jobs so users can track progress,
+/// reopen drafts, cancel, or retry even after leaving the modal or switching tabs.
+class _RevisionJobsCards extends StatelessWidget {
+  const _RevisionJobsCards();
+
+  @override
+  Widget build(BuildContext context) {
+    final manager = SubtitleRevisionManager.instance;
+    return ListenableBuilder(
+      listenable: manager,
+      builder: (context, _) {
+        final jobs = manager.jobs;
+        if (jobs.isEmpty) return const SizedBox.shrink();
+        return Column(
+          children: [
+            for (final job in jobs)
+              Card(
+                margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            job.running
+                                ? Icons.translate
+                                : job.applied
+                                ? Icons.check_circle_outline
+                                : Icons.edit_note_outlined,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Dịch lại: ${job.title.isEmpty ? job.videoId : job.title}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                          if (!job.running)
+                            IconButton(
+                              tooltip: 'Bỏ nháp',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () =>
+                                  unawaited(manager.dismiss(job.videoId)),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (job.running) ...[
+                        LinearProgressIndicator(
+                          value: job.total > 0 ? job.fraction : null,
+                        ),
+                        const SizedBox(height: 4),
+                        Text('Đang dịch lại ${job.done}/${job.total} câu…'),
+                      ] else if (job.error != null)
+                        Text(
+                          job.error!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        )
+                      else if (job.paused && job.hasIncomplete)
+                        Text(
+                          'Tạm dừng ở ${job.translatedCount}/${job.total} câu',
+                        )
+                      else
+                        Text(
+                          job.applied
+                              ? 'Đã áp dụng bản dịch mới (${job.draft?.before.length ?? 0} câu)'
+                              : 'Bản nháp sẵn sàng (${job.draft?.before.length ?? 0} câu · Chờ áp dụng)',
+                        ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          TextButton(
+                            onPressed: () async {
+                              final saved = await SubtitleStore.load(
+                                job.videoId,
+                              );
+                              if (!context.mounted) return;
+                              await showSubtitleRevision(
+                                context,
+                                videoId: job.videoId,
+                                language: job.language,
+                                title: job.title,
+                                filmContext:
+                                    saved?.filmContext ?? job.filmContext,
+                                all: job.scope == 'all',
+                                onlyMissing: job.scope == 'missing',
+                                currentCues: () => List.of(
+                                  ActiveWork.find(job.videoId)?.session.cues ??
+                                      saved?.cues ??
+                                      job.before,
+                                ),
+                                onContextChanged: (text) async {
+                                  final latest =
+                                      await SubtitleStore.load(job.videoId) ??
+                                      saved;
+                                  if (latest != null) {
+                                    await SubtitleStore.save(
+                                      latest.withContext(text),
+                                    );
+                                  }
+                                  ActiveWork.find(
+                                    job.videoId,
+                                  )?.session.editContext(text);
+                                },
+                                onApply: (next) async {
+                                  final latest =
+                                      await SubtitleStore.load(job.videoId) ??
+                                      saved;
+                                  if (latest != null) {
+                                    await SubtitleStore.save(
+                                      latest.withCues(next),
+                                    );
+                                  }
+                                  ActiveWork.find(
+                                    job.videoId,
+                                  )?.session.applyCues(next);
+                                },
+                              );
+                            },
+                            child: Text(
+                              job.running ? 'Xem tiến trình' : 'Mở bản nháp',
+                            ),
+                          ),
+                          if (job.running)
+                            TextButton(
+                              onPressed: () =>
+                                  unawaited(manager.cancel(job.videoId)),
+                              child: const Text('Huỷ'),
+                            )
+                          else if (job.hasIncomplete)
+                            TextButton(
+                              onPressed: () =>
+                                  unawaited(manager.retry(job.videoId)),
+                              child: const Text('Thử lại'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }

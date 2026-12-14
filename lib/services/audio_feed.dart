@@ -91,6 +91,10 @@ class AudioFeed {
       '-dn',
       '-map',
       '0:a:0',
+      // Keep audio aligned with video timeline origin even when audio starts
+      // later than video or HLS PTS jumps mid-stream.
+      '-af',
+      'aresample=async=1:first_pts=0',
       '-ac',
       '1',
       '-ar',

@@ -934,7 +934,13 @@ class SubtitleStore {
   static Future<int> storageBytes() async {
     var total = 0;
     await for (final e in (await _dir()).list()) {
-      if (e is File && _idOf(e.path) != null) total += await e.length();
+      if (e is File && _idOf(e.path) != null) {
+        try {
+          total += await e.length();
+        } on FileSystemException {
+          /* File removed or busy while scanning. */
+        }
+      }
     }
     return total;
   }

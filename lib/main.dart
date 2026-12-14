@@ -13,6 +13,7 @@ import 'services/background_subtitles.dart';
 import 'widgets/background_subtitles_bar.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
+import 'services/startup_metrics.dart';
 import 'services/open_page.dart';
 import 'services/page_translation.dart';
 import 'services/carry_on.dart';
@@ -24,6 +25,9 @@ import 'services/transfer/media_relay.dart';
 import 'services/transfer/pc_wifi.dart';
 
 Future<void> main() async {
+  StartupMetrics.instance
+    ..reset()
+    ..start();
   WidgetsFlutterBinding.ensureInitialized();
   await AppLog.init();
   try {
@@ -48,6 +52,9 @@ Future<void> main() async {
   );
   setupTransfers();
   runApp(VideoSubApp(crash: crash));
+  WidgetsBinding.instance.addPostFrameCallback(
+    (_) => StartupMetrics.instance.markFirstFrame(),
+  );
 }
 
 class VideoSubApp extends StatefulWidget {
@@ -76,7 +83,7 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
         .load()
         .then((_) => cleaning)
         .then((_) => Future<void>.delayed(const Duration(seconds: 2)))
-        .then((_) => carryOnUnfinished())
+        .then((_) => carryOnUnfinished(autoStart: appSettings.autoCarryOn))
         .catchError((Object e) {
           AppLog.e('phụ đề', 'Chưa làm tiếp được phim dở: $e');
         });
@@ -166,6 +173,8 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
+  final _builtTabs = <bool>[true, false, false];
+  Timer? _warmSaved;
 
   /// A page asked for elsewhere opens in the browser tab.
   void _toBrowser() {
@@ -177,6 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _warmSaved?.cancel();
     openPageRequest.removeListener(_toBrowser);
     openPagesRequest.removeListener(_toBrowser);
     openSubtitleLibrary.removeListener(_toSubtitles);
@@ -187,6 +197,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) {
       setState(() {
         _savedVisit++;
+        _builtTabs[1] = true;
         _tab = 1;
       });
     }
@@ -201,7 +212,18 @@ class _HomeScreenState extends State<HomeScreen> {
     openPageRequest.addListener(_toBrowser);
     openPagesRequest.addListener(_toBrowser);
     openSubtitleLibrary.addListener(_toSubtitles);
-    if (openSubtitleLibrary.value > 0) _tab = 1;
+    if (openSubtitleLibrary.value > 0) {
+      _tab = 1;
+      _builtTabs[1] = true;
+    }
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => StartupMetrics.instance.markInteractive(),
+    );
+    _warmSaved = Timer(const Duration(milliseconds: 350), () {
+      if (mounted && !_builtTabs[1]) {
+        setState(() => _builtTabs[1] = true);
+      }
+    });
     mediaPageOpener = (page, {resume = false}) {
       if (mounted) openMediaPage(context, page, resume: resume);
     };
@@ -266,8 +288,14 @@ class _HomeScreenState extends State<HomeScreen> {
           const BrowserScreen(),
           // Watching on the web works well now; saved pages are what is
           // reached for. The video library sits in Settings.
-          SavedPagesScreen(visit: _savedVisit),
-          const SettingsScreen(),
+          if (_builtTabs[1] || _tab == 1)
+            SavedPagesScreen(visit: _savedVisit, active: _tab == 1)
+          else
+            const SizedBox.shrink(),
+          if (_builtTabs[2] || _tab == 2)
+            const SettingsScreen()
+          else
+            const SizedBox.shrink(),
         ],
       ),
       // Watching sideways in the browser: no tab bar over the film.
@@ -284,6 +312,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   selectedIndex: _tab,
                   onDestinationSelected: (i) => setState(() {
                     if (i == 1 && _tab != 1) _savedVisit++;
+                    _builtTabs[i] = true;
                     _tab = i;
                   }),
                   destinations: [

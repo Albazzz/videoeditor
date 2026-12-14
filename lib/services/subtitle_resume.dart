@@ -24,11 +24,14 @@ class SubtitleResume {
   _createSession;
   final _starting = <String, Future<SubtitleResumeResult>>{};
 
+  bool isStarting(String id) => _starting.containsKey(id);
+
   Future<SubtitleResumeResult> resume(
     SavedSubs saved, {
     required Future<bool> Function() ensureRecognition,
     Future<void> Function(SubtitleSession)? onSave,
     bool hidden = false,
+    bool fromRestore = false,
   }) {
     final pending = _starting[saved.id];
     if (pending != null) return pending;
@@ -37,6 +40,7 @@ class SubtitleResume {
       ensureRecognition: ensureRecognition,
       onSave: onSave,
       hidden: hidden,
+      fromRestore: fromRestore,
     );
     _starting[saved.id] = future;
     unawaited(
@@ -57,7 +61,9 @@ class SubtitleResume {
     required Future<bool> Function() ensureRecognition,
     Future<void> Function(SubtitleSession)? onSave,
     required bool hidden,
+    required bool fromRestore,
   }) async {
+    if (!fromRestore) await ActiveWork.waitForRestore(saved.id);
     await ActiveWork.waitForAudio(saved.id);
     if (onSave == null) saved = await SubtitleStore.load(saved.id) ?? saved;
     final running = ActiveWork.find(saved.id);

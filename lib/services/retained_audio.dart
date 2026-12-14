@@ -429,6 +429,7 @@ class RetainedAudioStore {
   Future<List<RetainedAudio>> list({
     bool includeHidden = false,
     String? videoId,
+    bool withAvailability = true,
   }) async {
     final root = await _directory();
     final summaries = <String, RetainedAudio>{};
@@ -437,7 +438,13 @@ class RetainedAudioStore {
           !RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(video.path))) {
         continue;
       }
-      await for (final session in video.list(followLinks: false)) {
+      List<FileSystemEntity> sessions;
+      try {
+        sessions = await video.list(followLinks: false).toList();
+      } on FileSystemException {
+        continue;
+      }
+      for (final session in sessions) {
         if (session is! Directory) continue;
         Map<String, dynamic> info;
         try {
@@ -459,18 +466,22 @@ class RetainedAudioStore {
         }
         final hidden = info['hidden'] == true;
         var bytes = 0, chunks = 0;
-        await for (final file in session.list(
-          recursive: true,
-          followLinks: false,
-        )) {
-          if (file is File && p.extension(file.path) == '.wav') {
-            try {
-              bytes += await file.length();
-              chunks++;
-            } on FileSystemException {
-              /* A writer may be closing. */
+        try {
+          await for (final file in session.list(
+            recursive: true,
+            followLinks: false,
+          )) {
+            if (file is File && p.extension(file.path) == '.wav') {
+              try {
+                bytes += await file.length();
+                chunks++;
+              } on FileSystemException {
+                /* A writer may be closing or file unreadable. */
+              }
             }
           }
+        } on FileSystemException {
+          continue;
         }
         final updated = DateTime.fromMillisecondsSinceEpoch(
           (info['updated'] as int?) ?? 0,
@@ -497,12 +508,18 @@ class RetainedAudioStore {
     final visible = summaries.values
         .where((s) => includeHidden || !s.hidden)
         .toList();
-    for (final audio in visible) {
-      audio._availability = await availability(
-        audio.videoId,
-        duration: audio.duration,
-        includeHidden: includeHidden,
-      );
+    if (withAvailability) {
+      for (final audio in visible) {
+        try {
+          audio._availability = await availability(
+            audio.videoId,
+            duration: audio.duration,
+            includeHidden: includeHidden,
+          );
+        } on FileSystemException {
+          /* Corrupt or missing chunk should not break the whole audio list. */
+        }
+      }
     }
     return visible..sort((a, b) => b.updated.compareTo(a.updated));
   }

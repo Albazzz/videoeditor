@@ -22,6 +22,8 @@ import '../services/bookmarks.dart';
 import '../services/browser_tabs.dart';
 import '../services/browsing_history.dart';
 import '../services/open_page.dart';
+import '../services/playback_trace.dart';
+import '../services/startup_metrics.dart';
 import '../services/page_translation.dart';
 import '../services/subtitle_resume.dart';
 import '../services/subtitle_session.dart';
@@ -64,6 +66,7 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   final _tabs = BrowserTabs(homeUrl: kHomePage);
+  final _activatedTabs = <int>{};
   final _pages = <int, GlobalKey<_BrowserTabViewState>>{};
   bool _disposing = false;
   bool _restored = false;
@@ -113,6 +116,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
       final existing = _tabs.tabs.where((t) => t.url == urls[i]).firstOrNull;
       if (existing != null) {
         if (i == 0) _tabs.select(existing.id);
+        final state = _pages[existing.id]?.currentState;
+        if (state != null) unawaited(state.ensureLoaded(urls[i]));
       } else {
         _newTab(url: urls[i], select: i == 0);
       }
@@ -129,6 +134,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final existing = _tabs.tabs.where((t) => t.url == url).firstOrNull;
     if (existing != null) {
       _tabs.select(existing.id);
+      final state = _pages[existing.id]?.currentState;
+      if (state != null) unawaited(state.ensureLoaded(url));
     } else {
       _newTab(url: url);
     }
@@ -158,6 +165,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void _closeTab(int id) {
     if (_disposing) return;
     _tabs.close(id);
+    _activatedTabs.remove(id);
     _pages.remove(id);
   }
 
@@ -191,6 +199,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final selectedId = _tabs.selected.id;
+    _activatedTabs.add(selectedId);
+    _activatedTabs.removeWhere((id) => !_tabs.tabs.any((t) => t.id == id));
+    bool shouldMount(BrowserTab tab) =>
+        _activatedTabs.contains(tab.id) ||
+        tab.windowId != null ||
+        !tab.restored;
+    final mountedCount = _tabs.tabs.where(shouldMount).length;
     return PopScope(
       canPop: !_tabs.selected.canGoBack && _tabs.tabs.length == 1,
       onPopInvokedWithResult: (didPop, _) async {
@@ -206,28 +222,32 @@ class _BrowserScreenState extends State<BrowserScreen> {
         index: _tabs.selectedIndex,
         children: [
           for (final tab in _tabs.tabs)
-            _BrowserTabView(
-              key: _pages.putIfAbsent(
-                tab.id,
-                () => GlobalKey<_BrowserTabViewState>(),
-              ),
-              tab: tab,
-              active: tab.id == _tabs.selected.id,
-              tabCount: _tabs.tabs.length,
-              onTabs: _showTabs,
-              onNewTab: _newTab,
-              onClose: () => _closeTab(tab.id),
-              onPage: ({url, title, canGoBack}) {
-                if (_disposing) return;
-                _tabs.update(
+            if (shouldMount(tab))
+              _BrowserTabView(
+                key: _pages.putIfAbsent(
                   tab.id,
-                  url: url,
-                  title: title,
-                  canGoBack: canGoBack,
-                );
-              },
-              onWork: _updateWork,
-            ),
+                  () => GlobalKey<_BrowserTabViewState>(),
+                ),
+                tab: tab,
+                active: tab.id == selectedId,
+                tabCount: _tabs.tabs.length,
+                mountedTabCount: mountedCount,
+                onTabs: _showTabs,
+                onNewTab: _newTab,
+                onClose: () => _closeTab(tab.id),
+                onPage: ({url, title, canGoBack}) {
+                  if (_disposing) return;
+                  _tabs.update(
+                    tab.id,
+                    url: url,
+                    title: title,
+                    canGoBack: canGoBack,
+                  );
+                },
+                onWork: _updateWork,
+              )
+            else
+              const SizedBox.shrink(),
         ],
       ),
     );
@@ -240,6 +260,7 @@ class _BrowserTabView extends StatefulWidget {
     required this.tab,
     required this.active,
     required this.tabCount,
+    required this.mountedTabCount,
     required this.onTabs,
     required this.onNewTab,
     required this.onClose,
@@ -250,6 +271,7 @@ class _BrowserTabView extends StatefulWidget {
   final BrowserTab tab;
   final bool active;
   final int tabCount;
+  final int mountedTabCount;
   final VoidCallback onTabs;
   final void Function({String? url, int? windowId, bool select}) onNewTab;
   final VoidCallback onClose;
@@ -260,7 +282,8 @@ class _BrowserTabView extends StatefulWidget {
   State<_BrowserTabView> createState() => _BrowserTabViewState();
 }
 
-class _BrowserTabViewState extends State<_BrowserTabView> {
+class _BrowserTabViewState extends State<_BrowserTabView>
+    with WidgetsBindingObserver {
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
   InAppWebViewController? _web;
@@ -269,7 +292,31 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   bool _canForward = false;
   bool _panelHidden = false;
   bool _appliedAdBlock = appSettings.adBlock;
+  bool _loadFailed = false;
+  bool _processTerminated = false;
+  int _bgSeq = 0;
+  bool _appPaused = false;
+  bool? _lastObservedVideoPaused;
+  DateTime _seekGuardUntil = DateTime(0);
+  double? _seekGuardOrigin;
   int _historyRequest = 0;
+
+  /// Reloads an existing tab only when it is blank, killed, or failed to load,
+  /// leaving healthy playing tabs untouched.
+  Future<void> ensureLoaded(String targetUrl) async {
+    final web = _web;
+    if (web == null) return;
+    var needsLoad = _loadFailed || _processTerminated;
+    if (!needsLoad) {
+      final current = (await web.getUrl())?.toString() ?? '';
+      needsLoad = current.isEmpty || current == 'about:blank';
+    }
+    if (!needsLoad) return;
+    _loadFailed = false;
+    _processTerminated = false;
+    if (mounted) _address.text = targetUrl;
+    await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
+  }
   DateTime _lastBackgroundPause = DateTime(0);
 
   WebVideo? _video;
@@ -678,6 +725,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pageUrl = widget.tab.initialUrl;
     _address.text = _pageUrl;
     appSettings.addListener(_onSettings);
@@ -724,29 +772,65 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (!_appPaused && widget.active) {
+        _appPaused = true;
+        _pauseBackground(
+          reason: 'app_background',
+          source: PlaybackCommandSource.app,
+        );
+      }
+    } else if (state == AppLifecycleState.resumed && _appPaused) {
+      _appPaused = false;
+      if (widget.active) _resumeForeground();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant _BrowserTabView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active && !widget.active) {
       _addressFocus.unfocus();
-      _pauseBackground();
+      _pauseBackground(
+        reason: 'tab_background',
+        source: PlaybackCommandSource.app,
+      );
       // Off screen: its work becomes background and gives way.
       _session?.foreground = false;
     } else if (!oldWidget.active && widget.active) {
       _checkBookmark();
-      _web?.evaluateJavascript(
-        source:
-            'window.__vsubSend && window.__vsubSend({"__vsub":"background","value":false});',
-      );
+      _resumeForeground();
       _refreshHistory();
     }
   }
 
-  void _pauseBackground() {
+  void _resumeForeground() {
+    final seq = ++_bgSeq;
+    _web?.evaluateJavascript(
+      source:
+          'window.__vsubSend && window.__vsubSend({"__vsub":"background","value":false,"seq":$seq});',
+    );
+  }
+
+  void _pauseBackground({
+    String reason = 'tab_background',
+    PlaybackCommandSource source = PlaybackCommandSource.app,
+  }) {
     _lastBackgroundPause = DateTime.now();
+    final seq = ++_bgSeq;
+    PlaybackTrace.instance.record(
+      tabId: PlaybackTrace.anonTab(widget.tab.id),
+      videoId: _video?.src ?? '',
+      state: 'bg_pause',
+      source: source,
+      reason: reason,
+    );
     // Pause all frames, including players the app has not selected yet.
     _web?.evaluateJavascript(
       source:
-          'window.__vsubSend && window.__vsubSend({"__vsub":"background","value":true});',
+          'window.__vsubSend && window.__vsubSend({"__vsub":"background","value":true,"seq":$seq});',
     );
   }
 
@@ -822,6 +906,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_pageTr?.dispose());
     appSettings.removeListener(_onSettings);
     ActiveWork.all.removeListener(_onWorks);
@@ -852,6 +937,26 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   /// Sends a command to the page. Only the frame holding the chosen video
   /// acts on it (clearing goes to all), so adverts get no subtitles.
   void _send(Map<String, Object?> message) {
+    final kind = message['__vsub'];
+    if (kind == 'seek' || kind == 'skip') {
+      _seekGuardOrigin = _video?.time;
+      _seekGuardUntil = DateTime.now().add(const Duration(milliseconds: 450));
+      PlaybackTrace.instance.record(
+        tabId: PlaybackTrace.anonTab(widget.tab.id),
+        videoId: _video?.src ?? '',
+        state: 'seek',
+        source: PlaybackCommandSource.user,
+        reason: 'browser_${kind == 'skip' ? 'skip' : 'seek'}',
+      );
+    } else if (kind == 'pause') {
+      PlaybackTrace.instance.record(
+        tabId: PlaybackTrace.anonTab(widget.tab.id),
+        videoId: _video?.src ?? '',
+        state: 'pause_cmd',
+        source: PlaybackCommandSource.app,
+        reason: 'app_pause',
+      );
+    }
     final target = _session != null ? _sessionSrc : _video?.src;
     final full = message['__vsub'] == 'clear' || target == null
         ? message
@@ -867,15 +972,20 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
   }
 
   void _onReport(Object? message) {
+    final rawReport = WebVideo.fromMessage(message);
     if (!widget.active) {
-      if (DateTime.now().difference(_lastBackgroundPause) >
-          const Duration(seconds: 1)) {
-        _pauseBackground();
+      if ((rawReport == null || !rawReport.paused) &&
+          DateTime.now().difference(_lastBackgroundPause) >
+              const Duration(seconds: 1)) {
+        _pauseBackground(
+          reason: 'bg_report_playing',
+          source: PlaybackCommandSource.page,
+        );
       }
       return;
     }
     final wasVisible = _videoVisible;
-    final report = WebVideo.fromMessage(message);
+    final report = rawReport;
     if (report == null || !mounted) return;
     // Every frame with a video reports; adverts too. Keep the latest of
     // each and follow only the one that looks like the film.
@@ -893,10 +1003,21 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     final video = WebVideo.main(
       _seen.values.map((e) => e.$1),
       keep: _selectedVideoKey,
+      prefer: _video?.reportKey ?? '',
     );
     if (video == null || video.reportKey != report.reportKey) return;
     _lastReport = now;
     final changed = _video?.reportKey != video.reportKey;
+    if (changed || _lastObservedVideoPaused != video.paused) {
+      _lastObservedVideoPaused = video.paused;
+      PlaybackTrace.instance.record(
+        tabId: PlaybackTrace.anonTab(widget.tab.id),
+        videoId: video.src,
+        state: video.paused ? 'paused' : 'playing',
+        source: PlaybackCommandSource.page,
+        reason: changed ? 'video_selected' : 'page_report',
+      );
+    }
     if (changed &&
         (_session != null || _fileCues != null) &&
         ((_session != null ? _sessionSrc : _fileSource) != video.src ||
@@ -977,10 +1098,14 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       }
       // On screen in the active tab: this film's stretch ahead comes first.
       session.foreground = widget.active && !other;
-      if (!other) {
+      final staleSeekReport =
+          _seekGuardOrigin != null &&
+          now.isBefore(_seekGuardUntil) &&
+          (video.time - _seekGuardOrigin!).abs() < 1.5;
+      if (!other && !staleSeekReport) {
+        if (!now.isBefore(_seekGuardUntil)) _seekGuardOrigin = null;
         session.updatePosition(video.time, duration: video.duration);
         // The player frame was reloaded and lost its lines: send them again.
-        final now = DateTime.now();
         if (!_hidden &&
             video.cueCount < session.cues.length &&
             now.difference(_lastResend) > const Duration(seconds: 1)) {
@@ -989,7 +1114,11 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         }
       }
     }
-    _rememberPosition(video);
+    if (_seekGuardOrigin == null ||
+        !now.isBefore(_seekGuardUntil) ||
+        (video.time - _seekGuardOrigin!).abs() >= 1.5) {
+      _rememberPosition(video);
+    }
     // "Làm tiếp" from the subtitle store: carry on once the film plays.
     if (_session == null &&
         video.playable &&
@@ -1318,7 +1447,11 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     setState(() => _startingSubtitles = true);
     try {
       final (page, title) = await _pageInfo();
+      await ActiveWork.waitForRestorePage(page);
+      if (!mounted || _session != null || page != _pageUrl) return;
       final lookupId = SubtitleStore.idForVideo(page, video.src);
+      await ActiveWork.waitForRestore(lookupId);
+      if (!mounted || _session != null || page != _pageUrl) return;
       final running = ActiveWork.findVideo(
         lookupId,
         page,
@@ -1343,6 +1476,10 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         return;
       }
       final id = saved?.id ?? lookupId;
+      if (id != lookupId) {
+        await ActiveWork.waitForRestore(id);
+        if (!mounted || _session != null || page != _pageUrl) return;
+      }
       final selectedWork = ActiveWork.find(id);
       if (selectedWork != null) {
         _attachWork(selectedWork, video);
@@ -1971,6 +2108,17 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
       widget.onPage(url: url?.toString(), title: '');
     },
     onLoadStop: (_, url) {
+      if (widget.active) {
+        StartupMetrics.instance.markWebReady(
+          tabCount: widget.tabCount,
+          mountedTabs: widget.mountedTabCount,
+        );
+      }
+      final loadedUrl = '${url ?? ''}';
+      if (loadedUrl.isNotEmpty && loadedUrl != 'about:blank') {
+        _loadFailed = false;
+        _processTerminated = false;
+      }
       if (_speed != 1) _send({'__vsub': 'rate', 'v': _speed});
       _onLoadStop('${url ?? ''}');
       // A tab opened again from last time reloads its page: not a visit.
@@ -2004,6 +2152,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
         return;
       }
       _slowLoad?.cancel();
+      _loadFailed = true;
       AppLog.e(
         'web',
         'Không tải được ${AppLog.url('${request.url}')}: '
@@ -2018,6 +2167,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     },
     onReceivedHttpError: (_, request, response) {
       if (request.isForMainFrame != true) return;
+      if ((response.statusCode ?? 0) >= 400) _loadFailed = true;
       AppLog.e(
         'web',
         'Máy chủ trả lỗi ${response.statusCode} cho '
@@ -2030,6 +2180,7 @@ class _BrowserTabViewState extends State<_BrowserTabView> {
     // iOS kills a page that uses too much memory and leaves it
     // blank; load it again.
     onWebContentProcessDidTerminate: (c) {
+      _processTerminated = true;
       AppLog.e('web', 'iOS đã tắt trang (thiếu bộ nhớ), tải lại');
       c.reload();
     },

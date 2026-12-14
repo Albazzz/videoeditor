@@ -68,6 +68,7 @@ class _RevisionSheet extends StatefulWidget {
 }
 
 class _RevisionSheetState extends State<_RevisionSheet> {
+  final _manager = SubtitleRevisionManager.instance;
   late final List<Cue> _basis;
   int? get _initialIndex => widget.initialCue == null
       ? widget.initialIndex
@@ -102,21 +103,39 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     final p = appSettings.aiProvider;
     return p == null ? kDefaultSummaryModel : appSettings.summaryModelFor(p);
   }();
-  Translator? _translator;
-  CueRevision? _draft;
-  String? _error;
-  bool _busy = false, _summarizing = false, _applied = false;
-  int _done = 0;
+  String? _localError;
+  bool _summarizing = false, _applying = false, _starting = false;
+
+  SubtitleRevisionJob? get _job => _manager.jobFor(widget.videoId);
+  bool get _busy => _starting || (_job?.running ?? false) || _applying;
+
+  void _onManagerChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
     _basis = List.of(widget.currentCues());
+    final existing = _job;
+    if (existing != null) {
+      _scope = existing.scope;
+      _from.text = '${existing.fromLine}';
+      _to.text = '${existing.toLine}';
+      if (existing.instruction.isNotEmpty) {
+        _instruction.text = existing.instruction;
+      }
+      if (existing.filmContext.isNotEmpty) {
+        _filmContext.text = existing.filmContext;
+      }
+    }
+    _manager.addListener(_onManagerChanged);
   }
 
   @override
   void dispose() {
-    unawaited(_translator?.dispose());
+    // Only detach this modal sheet: background revision keeps running!
+    _manager.removeListener(_onManagerChanged);
     _instruction.dispose();
     _filmContext.dispose();
     _from.dispose();
@@ -128,7 +147,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     if (_busy || _summarizing) return;
     if (!appSettings.useCloud) {
       setState(
-        () => _error =
+        () => _localError =
             'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để tóm tắt bối cảnh.',
       );
       return;
@@ -139,7 +158,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
         if (c.source.trim().isNotEmpty) c.source.trim(),
     ];
     if (lines.isEmpty) {
-      setState(() => _error = 'Chưa có lời gốc để tóm tắt.');
+      setState(() => _localError = 'Chưa có lời gốc để tóm tắt.');
       return;
     }
     final t = Translator.create(force: true, videoId: widget.videoId);
@@ -149,7 +168,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     }
     setState(() {
       _summarizing = true;
-      _error = null;
+      _localError = null;
     });
     try {
       final text = await t.summarize(
@@ -165,7 +184,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
         await widget.onContextChanged?.call(text);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = 'Chưa tóm tắt được: $e');
+      if (mounted) setState(() => _localError = 'Chưa tóm tắt được: $e');
     } finally {
       await t.dispose();
       if (mounted) setState(() => _summarizing = false);
@@ -251,7 +270,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     if (_busy) return;
     if (!appSettings.useCloud) {
       setState(
-        () => _error =
+        () => _localError =
             'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để yêu cầu AI dịch lại.',
       );
       return;
@@ -259,10 +278,12 @@ class _RevisionSheetState extends State<_RevisionSheet> {
     final whole = _scope == 'all' || _scope == 'missing';
     final cues = List.of(whole ? widget.currentCues() : _basis);
     final List<int> indices;
+    var fromLine = 1;
+    var toLine = cues.length;
     if (_scope == 'missing') {
       indices = _missingIn(cues);
       if (indices.isEmpty) {
-        setState(() => _error = 'Không còn câu nào chưa dịch.');
+        setState(() => _localError = 'Không còn câu nào chưa dịch.');
         return;
       }
     } else {
@@ -273,93 +294,90 @@ class _RevisionSheetState extends State<_RevisionSheet> {
           ? from
           : (int.tryParse(_to.text) ?? 0) - 1;
       if (from < 0 || to < from || to >= cues.length) {
-        setState(() => _error = 'Số câu không hợp lệ (1–${cues.length}).');
+        setState(() => _localError = 'Số câu không hợp lệ (1–${cues.length}).');
         return;
       }
+      fromLine = from + 1;
+      toLine = to + 1;
       indices = [for (var i = from; i <= to; i++) i];
     }
-    final first = indices.first;
-    final nearby = [
-      for (var i = (first - 4).clamp(0, cues.length); i < first; i++)
-        (cues[i].source, cues[i].text),
-    ];
-    final editedContext = _filmContext.text.trim();
-    if (editedContext != widget.filmContext.trim()) {
-      await widget.onContextChanged?.call(editedContext);
-    }
-    final translator = Translator.create(
-      force: true,
-      videoId: widget.videoId,
-      additionalInstruction: _instruction.text.trim(),
-      filmContext: editedContext,
-      contextBefore: nearby,
-    );
-    _translator = translator;
     setState(() {
-      _busy = true;
-      _done = 0;
-      _error = null;
-      _draft = null;
-      _applied = false;
+      _starting = true;
+      _localError = null;
     });
     try {
-      final draft = await CueRevision.generate(
+      final editedContext = _filmContext.text.trim();
+      if (editedContext != widget.filmContext.trim()) {
+        await widget.onContextChanged?.call(editedContext);
+      }
+      await _manager.start(
         videoId: widget.videoId,
         cues: cues,
         indices: indices,
         language: widget.language,
-        translator: translator,
-        onProgress: (n) {
-          if (mounted) setState(() => _done = n);
-        },
+        title: widget.title,
+        scope: _scope,
+        filmContext: editedContext,
+        instruction: _instruction.text.trim(),
+        fromLine: fromLine,
+        toLine: toLine,
       );
-      if (mounted) {
-        setState(() {
-          _draft = draft;
-          _error = draft.skipped > 0
-              ? '${draft.skipped} câu không dịch được (bị từ chối hoặc thiếu), '
-                    'giữ nguyên bản cũ; các câu còn lại xem bên dưới.'
-              : null;
-        });
-      }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _localError = '$e');
     } finally {
-      await translator.dispose();
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _translator = null;
-        });
-      }
+      if (mounted) setState(() => _starting = false);
     }
   }
 
+  Future<void> _retry() async {
+    if (_busy) return;
+    if (!appSettings.useCloud) {
+      setState(
+        () => _localError =
+            'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để tiếp tục.',
+      );
+      return;
+    }
+    setState(() => _localError = null);
+    await _manager.retry(widget.videoId);
+  }
+
   Future<void> _apply({bool undo = false}) async {
-    final draft = _draft;
-    if (draft == null || _busy) return;
+    if (_job?.draft == null || _busy) return;
     setState(() {
-      _busy = true;
-      _error = null;
+      _applying = true;
+      _localError = null;
     });
     try {
-      final next = draft.apply(
+      final result = _manager.applyToCues(
         widget.videoId,
         widget.currentCues(),
         undo: undo,
       );
-      await widget.onApply(next);
-      if (mounted) setState(() => _applied = !undo);
+      await widget.onApply(result.cues);
+      if (mounted && result.conflicts > 0) {
+        setState(() {
+          _localError = undo
+              ? 'Đã hoàn tác ${result.applied} câu (bỏ qua ${result.conflicts} câu đã đổi trước đó).'
+              : 'Đã áp dụng ${result.applied} câu (bỏ qua ${result.conflicts} câu đã sửa hoặc bị xoá trong lúc dịch).';
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _localError = '$e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _applying = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final draft = _draft;
+    final job = _job;
+    final draft = job?.draft;
+    final applied = job?.applied ?? false;
+    final error = _localError ?? job?.error;
+    final running = job?.running ?? false;
+    final done = job?.done ?? 0;
+    final total = job?.total ?? 0;
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -407,10 +425,15 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                   ],
                   onChanged: _busy
                       ? null
-                      : (v) => setState(() {
-                          _scope = v!;
-                          _draft = null;
-                        }),
+                      : (v) {
+                          if (_job != null && !(_job!.running)) {
+                            unawaited(_manager.dismiss(widget.videoId));
+                          }
+                          setState(() {
+                            _scope = v!;
+                            _localError = null;
+                          });
+                        },
                 ),
                 if (_scope == 'one' || _scope == 'range')
                   Row(
@@ -489,13 +512,13 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                   'Giữ lời gốc, thời gian và mức độ diễn đạt; không nói giảm hay che lời tục.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
-                if (_busy) ...[
-                  const LinearProgressIndicator(),
-                  Text('Đã xử lý $_done câu…'),
+                if (running) ...[
+                  LinearProgressIndicator(value: total > 0 ? job?.fraction : null),
+                  Text('Đang xử lý $done/$total câu… (đóng bảng vẫn tiếp tục chạy)'),
                 ],
-                if (_error != null)
+                if (error != null)
                   Text(
-                    _error!,
+                    error,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.error,
                     ),
@@ -537,10 +560,24 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                   alignment: WrapAlignment.end,
                   spacing: 8,
                   children: [
-                    if (_busy && _translator != null)
+                    if (running)
                       TextButton(
-                        onPressed: () => _translator?.dispose(),
+                        onPressed: () => unawaited(_manager.cancel(widget.videoId)),
                         child: const Text('Huỷ dịch'),
+                      )
+                    else if (job != null && job.hasIncomplete)
+                      OutlinedButton(
+                        onPressed: _busy ? null : _retry,
+                        child: Text(
+                          job.translatedCount > 0
+                              ? 'Tiếp tục dịch lại (${job.translatedCount}/$total)'
+                              : 'Thử lại',
+                        ),
+                      ),
+                    if (!running && draft != null)
+                      TextButton(
+                        onPressed: () => unawaited(_manager.dismiss(widget.videoId)),
+                        child: const Text('Xoá nháp'),
                       ),
                     OutlinedButton(
                       onPressed: _busy ? null : _generate,
@@ -548,8 +585,8 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                     ),
                     if (draft != null)
                       FilledButton(
-                        onPressed: _busy ? null : () => _apply(undo: _applied),
-                        child: Text(_applied ? 'Hoàn tác' : 'Áp dụng'),
+                        onPressed: _busy ? null : () => _apply(undo: applied),
+                        child: Text(applied ? 'Hoàn tác' : 'Áp dụng'),
                       ),
                   ],
                 ),

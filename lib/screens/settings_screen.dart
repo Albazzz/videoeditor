@@ -257,6 +257,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
           ),
           SwitchListTile(
+            title: const Text('Tự làm tiếp phụ đề khi mở app'),
+            subtitle: const Text(
+              'Khi tắt, vẫn giữ tiến độ và nút Làm tiếp để tự bấm lại',
+            ),
+            value: appSettings.autoCarryOn,
+            onChanged: appSettings.setAutoCarryOn,
+          ),
+          SwitchListTile(
             title: const Text('Làm phụ đề song song'),
             subtitle: const Text(
               'Nhanh hơn khi làm hết phim, dùng thêm pin và bộ nhớ',

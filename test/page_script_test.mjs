@@ -19,7 +19,8 @@ function page() {
   };
   const listeners = {};
   const document = {
-    querySelectorAll: (selector) => selector === 'video' ? videos : [],
+    querySelectorAll: (selector) =>
+      selector === 'video' || selector === 'video,audio' ? videos : [],
     getElementsByTagName: () => videos,
     addEventListener(type, fn) { listeners[type] = fn; },
   };
@@ -187,4 +188,52 @@ test('page translation retry keeps successful text and retries exhausted failure
   p.tr.stop();
   p.tr.start({});
   assert.deepEqual([...p.calls[3].data.texts], ['Hello', 'World']);
+});
+
+test('background seq ignores stale foreground flips and restores mute without auto-play', () => {
+  const p = page();
+  p.videos[0].pause = function () { this.paused = true; };
+  p.videos[1].muted = true;
+  p.videos[1].pause = function () { this.paused = true; };
+  // Tab goes background (seq 2), stale foreground (seq 1) must be ignored.
+  p.window.__vsubSend({ __vsub: 'background', value: true, seq: 2 });
+  assert.equal(p.videos[0].paused, true);
+  assert.equal(p.videos[0].muted, true);
+  assert.equal(p.videos[1].paused, true);
+  p.window.__vsubSend({ __vsub: 'background', value: false, seq: 1 });
+  // Stale seq=1 did not restore mute or unpause.
+  assert.equal(p.videos[0].muted, true);
+  assert.equal(p.videos[0].paused, true);
+  // Site autoplay attempt while backgrounded is blocked cleanly.
+  p.videos[0].paused = false;
+  p.listeners.play({ target: p.videos[0] });
+  assert.equal(p.videos[0].paused, true);
+  // Current foreground (seq 3) restores original muted state without auto-playing!
+  p.window.__vsubSend({ __vsub: 'background', value: false, seq: 3 });
+  assert.equal(p.videos[0].muted, false);
+  assert.equal(p.videos[1].muted, true);
+  assert.equal(p.videos[0].paused, true);
+});
+
+test('seek and seeked immediately refresh or clear displayed cue in silence gap', () => {
+  const p = page();
+  const [a] = p.report();
+  p.videos[0].paused = true;
+  p.videos[0].webkitDisplayingFullscreen = false;
+  p.window.__vsubSend({
+    __vsub: 'cues',
+    target: a.src,
+    element: a.element,
+    list: [
+      [1, 3, 'First', 'Src1'],
+      [10, 12, 'Second', 'Src2'],
+    ],
+  });
+  // Seek to active cue at 11s -> drawn immediately without waiting for timer.
+  p.window.__vsubSend({ __vsub: 'seek', target: a.src, element: a.element, t: 11 });
+  assert.equal(p.videos[0].currentTime, 11);
+  // Seek into silence gap (5s) -> clears immediately on seek & seeked.
+  p.window.__vsubSend({ __vsub: 'seek', target: a.src, element: a.element, t: 5 });
+  p.listeners.seeked({ target: p.videos[0] });
+  assert.equal(p.videos[0].currentTime, 5);
 });
