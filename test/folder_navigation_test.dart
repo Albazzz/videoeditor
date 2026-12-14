@@ -746,7 +746,8 @@ void main() {
       await tester.tap(find.text('Dịch lại (giữ câu gốc & âm thanh)'));
       await settleFiles(tester);
       expect(find.text('Dịch lại phụ đề'), findsOneWidget);
-      expect(find.text('Đổi model tóm tắt…'), findsOneWidget);
+      expect(find.text('Đổi model/nguồn…'), findsOneWidget);
+      expect(find.text('Sửa prompt…'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
