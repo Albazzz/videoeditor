@@ -1,4 +1,5 @@
 import 'bookmarks.dart';
+import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 
 /// A single page, with every subtitle set belonging to it kept separately.
@@ -16,11 +17,22 @@ class SavedLibraryEntry {
   final String folder;
 
   String get page => bookmark?.url ?? subtitles.first.page;
+
+  /// Merged, deduplicated tags across the saved page and all its subtitle sets.
+  late final List<String> tags = mergeFilmTags(
+    [
+      ...?bookmark?.tags,
+      for (final s in subtitles) ...s.tags,
+    ],
+    const [],
+  );
+
   String get title => bookmark?.title.isNotEmpty == true
       ? bookmark!.title
       : subtitles.isNotEmpty && subtitles.first.title.isNotEmpty
       ? subtitles.first.title
       : Uri.tryParse(page)?.host ?? page;
+
   DateTime get updated {
     final saved = bookmark?.added;
     final sub = subtitles.isEmpty ? null : subtitles.first.updated;
@@ -32,10 +44,20 @@ class SavedLibraryEntry {
   }
 
   bool matches(String query) {
-    final text =
-        '$title $page $folder ${subtitles.map((s) => s.title).join(' ')}'
-            .toLowerCase();
-    return query.toLowerCase().split(RegExp(r'\s+')).every(text.contains);
+    final text = [
+      title,
+      page,
+      folder,
+      ...subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
+      ...tags,
+    ].join(' ').toLowerCase();
+    final compact = text.replaceAll(RegExp(r'[-_\s]+'), '');
+    return query.trim().toLowerCase().split(RegExp(r'\s+')).every(
+      (w) =>
+          w.isEmpty ||
+          text.contains(w) ||
+          compact.contains(w.replaceAll('-', '')),
+    );
   }
 
   static String subtitleId(SubsInfo s) =>

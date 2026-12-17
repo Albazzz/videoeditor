@@ -1,0 +1,256 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/models/cue.dart';
+import 'package:video/services/app_settings.dart';
+import 'package:video/services/batch_retranslate.dart';
+import 'package:video/services/bookmarks.dart';
+import 'package:video/services/openrouter_translator.dart';
+import 'package:video/services/saved_library.dart';
+import 'package:video/services/subtitle_revision.dart';
+import 'package:video/services/subtitle_store.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory root;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    OpenRouterTranslator.resetRateLimits();
+    root = await Directory.systemTemp.createTemp('vsub_meta_test_');
+    SubtitleStore.overrideDir = root;
+    SubtitleRevisionManager.overrideDir = root;
+    await appSettings.load();
+  });
+
+  tearDown(() async {
+    await SubtitleRevisionManager.instance.resetForTest();
+    SubtitleStore.overrideDir = null;
+    SubtitleRevisionManager.overrideDir = null;
+    if (await root.exists()) {
+      await root.delete(recursive: true);
+    }
+  });
+
+  test('parseFilmSummaryMetadata splits Tiêu đề, Tags, and keeps 3-part context', () {
+    const raw = '''
+Tiêu đề: ABC-121 - Nữ nhân viên mới - Yuna
+Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
+1. Thể loại, thế giới, giọng điệu: Phim tâm lý công sở hiện đại, nhẹ nhàng.
+2. Nội dung chính: Cô nhân viên mới làm quen với trưởng phòng.
+3. Xưng hô lẫn nhau: A ↔ B: A gọi B là 'anh', xưng 'em'.
+''';
+    final meta = parseFilmSummaryMetadata(
+      raw,
+      fallbackTitle: 'Watch ABC121 Free HD Online',
+    );
+    expect(meta.suggestedTitle, 'ABC-121 - Nữ nhân viên mới - Yuna');
+    expect(
+      meta.suggestedTags,
+      ['ABC-121', 'Yuna', 'Công sở', 'Lãng mạn'],
+    );
+    expect(meta.filmContext, isNot(contains('Tiêu đề:')));
+    expect(meta.filmContext, isNot(contains('Tags:')));
+    expect(meta.filmContext, contains('1. Thể loại, thế giới, giọng điệu:'));
+    expect(meta.filmContext, contains('2. Nội dung chính:'));
+    expect(meta.filmContext, contains('3. Xưng hô lẫn nhau:'));
+  });
+
+  test('parseFilmSummaryMetadata keeps legacy/custom context and extracts local code', () {
+    const raw = '''
+1. Thể loại, thế giới, giọng điệu: Hành động.
+2. Nội dung chính: Điệp viên giải cứu con tin.
+3. Xưng hô lẫn nhau: Tôi - anh.
+''';
+    final meta = parseFilmSummaryMetadata(
+      raw,
+      fallbackTitle: '[HD] ssis001 Tên phim ví dụ',
+    );
+    expect(meta.suggestedTitle, isEmpty);
+    expect(meta.suggestedTags, ['SSIS-001']);
+    expect(meta.filmContext, raw.trim());
+    expect(
+      extractMovieCodes('Phim 1080p h264 mp4 không mã'),
+      isEmpty,
+    );
+  });
+
+  test('SavedSubs, SubsInfo, and Bookmark stay backward-compatible and preserve tags + userTitled', () async {
+    final legacySub = SavedSubs.fromJson({
+      'id': 'legacy-1',
+      'title': 'Phim cũ',
+      'page': 'https://example.com/1',
+      'source': '',
+      'language': 'ja',
+      'updated': 1700000000000,
+      'duration': 120,
+      'covered': [
+        [0, 120],
+      ],
+      'cues': [
+        [0, 2, 'Xin chào'],
+      ],
+    });
+    expect(legacySub.tags, isEmpty);
+    expect(legacySub.userTitled, isFalse);
+
+    final modern = legacySub.withMetadata(
+      title: 'Tên đặt tay',
+      userTitled: true,
+      tags: ['ABC-121', 'Hành động'],
+    );
+    await SubtitleStore.save(modern);
+    final loaded = await SubtitleStore.load('legacy-1');
+    final summaries = await SubtitleStore.summaries();
+    expect(loaded!.userTitled, isTrue);
+    expect(loaded.tags, ['ABC-121', 'Hành động']);
+    expect(summaries.single.userTitled, isTrue);
+    expect(summaries.single.tags, ['ABC-121', 'Hành động']);
+
+    final bm = Bookmark.fromJson({
+      'url': 'https://example.com/1',
+      'title': 'Raw title',
+      'folder': '',
+      'added': 1700000000000,
+    })!;
+    expect(bm.tags, isEmpty);
+    expect(bm.userTitled, isFalse);
+  });
+
+  test('BatchRetranslate updates title when userTitled is false, protects userTitled true, and merges tags', () async {
+    final client = MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      final sys = ((body['messages'] as List).first as Map)['content'] as String;
+      if (sys.contains('Tiêu đề:')) {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'model': body['model'],
+              'choices': [
+                {
+                  'message': {
+                    'content':
+                        'Tiêu đề: ABC-121 - Phim chuẩn - Ana\n'
+                        'Tags: ABC-121, Ana, Tình cảm\n'
+                        '1. Thể loại, thế giới, giọng điệu: Tình cảm.\n'
+                        '2. Nội dung chính: Gặp lại.\n'
+                        '3. Xưng hô lẫn nhau: Anh - em.',
+                  },
+                },
+              ],
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'model': body['model'],
+            'choices': [
+              {
+                'message': {'content': '{"1":"Chào em"}'},
+              },
+            ],
+          }),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    OpenRouterTranslator makeTranslator(String videoId) => OpenRouterTranslator(
+          apiKey: 'test-key',
+          model: kOpenRouter.defaultModel,
+          provider: kOpenRouter,
+          videoId: videoId,
+          client: client,
+          gatherFor: Duration.zero,
+          holdFor: Duration.zero,
+        );
+
+    await Bookmarks.add('https://phim.example/auto', 'Watch ABC121 Free HD');
+    await SubtitleStore.save(
+      SavedSubs(
+        id: 'auto-1',
+        title: 'Watch ABC121 Free HD',
+        page: 'https://phim.example/auto',
+        source: 'https://cdn.example/a.mp4',
+        language: 'ja',
+        updated: DateTime(2026, 12, 17),
+        cues: const [Cue(start: 0, end: 2, source: 'やあ', text: 'Chào')],
+        covered: const [(0, 2)],
+        duration: 30,
+        complete: true,
+        tags: ['TagTay'],
+        userTitled: false,
+      ),
+    );
+
+    await Bookmarks.add('https://phim.example/manual', 'Watch Manual');
+    await Bookmarks.rename('https://phim.example/manual', 'Tên tôi thích');
+    await SubtitleStore.save(
+      SavedSubs(
+        id: 'manual-1',
+        title: 'Tên tôi thích',
+        page: 'https://phim.example/manual',
+        source: 'https://cdn.example/b.mp4',
+        language: 'ja',
+        updated: DateTime(2026, 12, 17),
+        cues: const [Cue(start: 0, end: 2, source: 'やあ', text: 'Chào')],
+        covered: const [(0, 2)],
+        duration: 30,
+        complete: true,
+        tags: ['TagRieng'],
+        userTitled: true,
+      ),
+    );
+
+    BatchRetranslate.enqueue(
+      ['auto-1', 'manual-1'],
+      resummarize: true,
+      createSummarizer: makeTranslator,
+      createTranslator: ({
+        required videoId,
+        required instruction,
+        required filmContext,
+        required contextBefore,
+      }) =>
+          makeTranslator(videoId),
+    );
+    await BatchRetranslate.idle();
+
+    final autoSub = (await SubtitleStore.load('auto-1'))!;
+    expect(autoSub.title, 'ABC-121 - Phim chuẩn - Ana');
+    expect(autoSub.tags, ['TagTay', 'ABC-121', 'Ana', 'Tình cảm']);
+    expect(autoSub.filmContext, isNot(contains('Tiêu đề:')));
+
+    final manualSub = (await SubtitleStore.load('manual-1'))!;
+    expect(manualSub.title, 'Tên tôi thích');
+    expect(manualSub.userTitled, isTrue);
+    expect(manualSub.tags, ['TagRieng', 'ABC-121', 'Ana', 'Tình cảm']);
+
+    final bms = await Bookmarks.load();
+    final autoBm = bms.firstWhere((b) => b.url == 'https://phim.example/auto');
+    final manualBm = bms.firstWhere((b) => b.url == 'https://phim.example/manual');
+    expect(autoBm.title, 'ABC-121 - Phim chuẩn - Ana');
+    expect(manualBm.title, 'Tên tôi thích');
+    final entryAuto = SavedLibraryEntry(
+      id: 'auto',
+      bookmark: autoBm,
+      subtitles: [SubsInfo.of(autoSub)],
+      folder: '',
+    );
+    expect(entryAuto.matches('abc121'), isTrue);
+    expect(entryAuto.matches('ABC-121'), isTrue);
+    expect(entryAuto.matches('tình cảm'), isTrue);
+  });
+}

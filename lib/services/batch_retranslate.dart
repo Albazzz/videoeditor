@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'active_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
+import 'bookmarks.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_revision.dart';
 import 'subtitle_store.dart';
@@ -110,10 +111,39 @@ class BatchRetranslate {
           fresh: true,
         )).trim();
         if (text.isNotEmpty) {
-          context = text;
+          final meta = parseFilmSummaryMetadata(
+            text,
+            fallbackTitle: saved.title,
+          );
+          context = meta.filmContext;
           final latest = await SubtitleStore.load(id) ?? saved;
-          await SubtitleStore.save(latest.withContext(text));
-          live?.editContext(text);
+          final nextTitle =
+              !latest.userTitled && meta.suggestedTitle.isNotEmpty
+                  ? meta.suggestedTitle
+                  : latest.title;
+          final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+          await SubtitleStore.save(
+            latest.withMetadata(
+              filmContext: meta.filmContext,
+              title: nextTitle,
+              tags: nextTags,
+            ),
+          );
+          live?.applySummaryMetadata(meta);
+          if (latest.page.startsWith('http') &&
+              ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
+                  nextTags.isNotEmpty)) {
+            try {
+              await Bookmarks.applyAiMetadata(
+                latest.page,
+                suggestedTitle:
+                    !latest.userTitled ? meta.suggestedTitle : '',
+                suggestedTags: nextTags,
+              );
+            } catch (_) {
+              // Unit tests without widget binding don't initialize SharedPreferences.
+            }
+          }
         }
       } finally {
         await summarizer.dispose();

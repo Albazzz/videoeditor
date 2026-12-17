@@ -226,6 +226,14 @@ class ActiveWork {
     session.audioTitle = title;
     session.audioPage = saver?.page ?? '';
     session.audioHidden = hidden;
+    session.seedTitleTags(title);
+    SubtitleSession.onAiMetadataApplied ??=
+        (pageUrl, {suggestedTitle = '', suggestedTags = const []}) =>
+            Bookmarks.applyAiMetadata(
+              pageUrl,
+              suggestedTitle: suggestedTitle,
+              suggestedTags: suggestedTags,
+            );
     final work = ActiveWork(
       id: id,
       title: title,

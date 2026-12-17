@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 
 /// A page the user saved to come back to.
@@ -18,28 +19,47 @@ class Bookmark {
     required this.added,
     this.folder = '',
     this.thumb = '',
+    this.tags = const [],
+    this.userTitled = false,
   });
 
   final String url;
   final String title;
   final DateTime added;
   final String folder;
+  final List<String> tags;
+  final bool userTitled;
 
   /// File name of a small picture of the page (in [Bookmarks.thumbDir]),
   /// or empty.
   final String thumb;
 
-  Bookmark copyWith({String? title, String? folder, String? thumb}) => Bookmark(
-    url: url,
+  Bookmark copyWith({
+    String? url,
+    String? title,
+    String? folder,
+    String? thumb,
+    List<String>? tags,
+    bool? userTitled,
+  }) => Bookmark(
+    url: url ?? this.url,
     title: title ?? this.title,
     folder: folder ?? this.folder,
     thumb: thumb ?? this.thumb,
+    tags: tags ?? this.tags,
+    userTitled: userTitled ?? this.userTitled,
     added: added,
   );
 
   bool matches(String query) {
-    final haystack = '$title $url $folder'.toLowerCase();
-    return query.toLowerCase().split(RegExp(r'\s+')).every(haystack.contains);
+    final haystack = '$title $url $folder ${tags.join(' ')}'.toLowerCase();
+    final compact = haystack.replaceAll(RegExp(r'[-_\s]+'), '');
+    return query.trim().toLowerCase().split(RegExp(r'\s+')).every(
+      (w) =>
+          w.isEmpty ||
+          haystack.contains(w) ||
+          compact.contains(w.replaceAll('-', '')),
+    );
   }
 
   String get host => Uri.tryParse(url)?.host ?? url;
@@ -50,6 +70,8 @@ class Bookmark {
     'title': title,
     'added': added.millisecondsSinceEpoch,
     if (thumb.isNotEmpty) 'thumb': thumb,
+    if (tags.isNotEmpty) 'tags': tags,
+    if (userTitled) 'userTitled': true,
   };
 
   static Bookmark? fromJson(Object? j) {
@@ -59,6 +81,10 @@ class Bookmark {
       folder: j['folder'] as String? ?? '',
       title: (j['title'] as String?) ?? '',
       thumb: j['thumb'] as String? ?? '',
+      tags: normalizeFilmTags([
+        for (final t in (j['tags'] as List? ?? const [])) '$t',
+      ]),
+      userTitled: j['userTitled'] == true,
       added: DateTime.fromMillisecondsSinceEpoch((j['added'] as int?) ?? 0),
     );
   }
@@ -337,8 +363,12 @@ class Bookmarks {
     return file.readAsBytes();
   }
 
-  static Future<void> rename(String url, String title) =>
-      update(url, title: title);
+  static Future<void> rename(
+    String url,
+    String title, {
+    bool userTitled = true,
+  }) => update(url, title: title, userTitled: userTitled);
+
   static Future<void> move(String url, String folder) =>
       update(url, folder: folder);
   static Future<void> moveMany(Iterable<String> urls, String folder) =>
@@ -360,8 +390,10 @@ class Bookmarks {
   static Future<void> update(
     String url, {
     String? title,
+    bool? userTitled,
     String? folder,
     String? thumb,
+    List<String>? tags,
   }) => _change((prefs) async {
     final all = await load();
     final i = all.indexWhere((b) => key(b.url) == key(url));
@@ -373,12 +405,93 @@ class Bookmarks {
     }
     all[i] = all[i].copyWith(
       title: title?.trim(),
+      userTitled: userTitled,
       folder: folder,
       thumb: thumb,
+      tags: tags == null ? null : normalizeFilmTags(tags),
     );
     await _write(all);
     if (folder != null) await prefs.setString('lastBookmarkFolder', folder);
   });
+
+  /// Merges AI tags into any bookmark for [pageUrl] and updates its display
+  /// title only if the user has not renamed it manually.
+  static Future<void> applyAiMetadata(
+    String pageUrl, {
+    String suggestedTitle = '',
+    List<String> suggestedTags = const [],
+  }) => _change((_) async {
+    final k = key(pageUrl);
+    if (k.isEmpty) return;
+    final all = await load();
+    var touched = false;
+    for (var i = 0; i < all.length; i++) {
+      if (key(all[i].url) != k) continue;
+      final cleanTitle = suggestedTitle.trim();
+      final nextTitle = !all[i].userTitled && cleanTitle.isNotEmpty
+          ? cleanTitle
+          : all[i].title;
+      final nextTags = mergeFilmTags(all[i].tags, suggestedTags);
+      if (nextTitle != all[i].title ||
+          !listEquals(nextTags, all[i].tags)) {
+        all[i] = all[i].copyWith(title: nextTitle, tags: nextTags);
+        touched = true;
+      }
+    }
+    if (touched) await _write(all);
+  });
+
+  /// Updates tags across [urls] using [transform].
+  static Future<void> updateTagsMany(
+    Iterable<String> urls,
+    List<String> Function(List<String> current) transform,
+  ) => _change((_) async {
+    final target = urls.map(key).toSet();
+    if (target.isEmpty) return;
+    final all = await load();
+    var touched = false;
+    for (var i = 0; i < all.length; i++) {
+      if (!target.contains(key(all[i].url))) continue;
+      final next = normalizeFilmTags(transform(all[i].tags));
+      if (!listEquals(next, all[i].tags)) {
+        all[i] = all[i].copyWith(tags: next);
+        touched = true;
+      }
+    }
+    if (touched) await _write(all);
+  });
+
+  /// Updates the saved bookmark URL from [oldUrl] to [newUrl], migrating its
+  /// stored thumbnail picture key to match the new URL.
+  static Future<void> replaceUrl(String oldUrl, String newUrl) =>
+      _change((_) async {
+        final oldKey = key(oldUrl);
+        final newKey = key(newUrl);
+        if (oldKey.isEmpty || newKey.isEmpty) return;
+        final all = await load();
+        final idx = all.indexWhere((b) => key(b.url) == oldKey);
+        if (idx < 0) return;
+        var nextThumb = all[idx].thumb;
+        if (oldKey != newKey) {
+          final dir = await thumbDir();
+          if (dir != null) {
+            final oldFile = File(p.join(dir.path, thumbName(oldUrl)));
+            final newName = thumbName(newUrl);
+            final newFile = File(p.join(dir.path, newName));
+            if (await oldFile.exists()) {
+              final bytes = await oldFile.readAsBytes();
+              await newFile.writeAsBytes(bytes, flush: true);
+              await oldFile.delete();
+              await FileImage(oldFile).evict();
+              await FileImage(newFile).evict();
+              nextThumb = newName;
+              pictureChanges.value++;
+            }
+          }
+        }
+        all[idx] = all[idx].copyWith(url: newUrl, thumb: nextThumb);
+        await _write(all);
+      });
 
   static Future<void> remove(String url) => _change((prefs) async {
     final all = await load();

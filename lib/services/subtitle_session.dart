@@ -233,6 +233,54 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   String filmContext = '';
   String summaryNote = '';
   String summaryModelUsed = '';
+  String suggestedTitle = '';
+  List<String> tags = const [];
+  DateTime? lastSummaryAt;
+  double lastSummaryMinutes = 0;
+
+  /// Hook wired by app startup / [ActiveWork] to sync AI title & tags into
+  /// saved bookmarks without introducing service import cycles.
+  static Future<void> Function(
+    String pageUrl, {
+    String suggestedTitle,
+    List<String> suggestedTags,
+  })? onAiMetadataApplied;
+
+  void seedTitleTags(String title) {
+    final codes = extractMovieCodes(title);
+    if (codes.isEmpty) return;
+    tags = mergeFilmTags(tags, codes);
+  }
+
+  void applySummaryMetadata(FilmSummaryMetadata meta) {
+    filmContext = meta.filmContext;
+    if (meta.suggestedTitle.isNotEmpty) {
+      suggestedTitle = meta.suggestedTitle;
+    }
+    tags = mergeFilmTags(tags, meta.suggestedTags);
+    lastSummaryAt = DateTime.now();
+    lastSummaryMinutes = coveredSeconds(covered) / 60;
+    if (_translator case final OpenRouterTranslator ai) {
+      ai.setFilmContext(meta.filmContext);
+    }
+    if (audioPage.startsWith('http')) {
+      final hook = onAiMetadataApplied;
+      if (hook != null) {
+        unawaited(
+          hook(
+            audioPage,
+            suggestedTitle: suggestedTitle,
+            suggestedTags: tags,
+          ),
+        );
+      }
+    }
+  }
+
+  void _applySummaryOutput(String raw) {
+    final meta = parseFilmSummaryMetadata(raw, fallbackTitle: audioTitle);
+    applySummaryMetadata(meta);
+  }
   bool _planning = false, _writingContext = false;
   bool awaitingApproval = false;
   bool get _holdTranslation =>
@@ -431,10 +479,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (_disposed || stopped) return;
       if (text.isEmpty) throw StateError('Trống');
-      filmContext = text;
-      if (_translator case final OpenRouterTranslator ai) {
-        ai.setFilmContext(text);
-      }
+      _applySummaryOutput(text);
       summaryModelUsed = exec.model;
       cueRevision++;
       awaitingApproval = true;
@@ -493,10 +538,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         );
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
-        filmContext = text;
-        if (_translator case final OpenRouterTranslator ai) {
-          ai.setFilmContext(text);
-        }
+        _applySummaryOutput(text);
         summaryModelUsed = exec.model;
         cueRevision++;
         _planning = false;

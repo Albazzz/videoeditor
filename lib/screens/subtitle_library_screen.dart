@@ -12,6 +12,7 @@ import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/app_settings.dart';
 import '../services/batch_retranslate.dart';
+import '../services/openrouter_translator.dart';
 import '../services/subtitle_cleanup.dart';
 import '../services/bookmarks.dart';
 import '../services/cloud/cloud_library.dart';
@@ -839,6 +840,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await SubtitleStore.save(current);
         ActiveWork.find(current.id)?.session.editContext(text);
       },
+      onMetadataChanged: (meta) async {
+        final latest = await SubtitleStore.load(current.id) ?? current;
+        final nextTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty
+            ? meta.suggestedTitle
+            : latest.title;
+        final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+        current = latest.withMetadata(
+          filmContext: meta.filmContext,
+          title: nextTitle,
+          tags: nextTags,
+        );
+        await SubtitleStore.save(current);
+        ActiveWork.find(current.id)?.session.applySummaryMetadata(meta);
+        if (current.page.startsWith('http')) {
+          await Bookmarks.applyAiMetadata(
+            current.page,
+            suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
+            suggestedTags: nextTags,
+          );
+        }
+      },
       onApply: (next) async {
         final latest = await SubtitleStore.load(current.id) ?? current;
         current = latest.withCues(next);
@@ -1105,7 +1127,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (name == null || name.isEmpty) return;
         final latest = await SubtitleStore.load(s.id);
         if (latest == null) return;
-        await SubtitleStore.save(latest.withTitle(name));
+        await SubtitleStore.save(latest.withTitle(name, userTitled: true));
         await _reload();
       case 'audio':
         if (!mounted) return;
@@ -1909,7 +1931,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
         final name = await askText(context, 'Đổi tên', initial: e.title);
         if (name == null || name.trim().isEmpty) return;
-        await Bookmarks.rename(b.url, name);
+        await Bookmarks.rename(b.url, name, userTitled: true);
       case 'page:folder':
         final folder = await pickFolder(context, current: e.folder);
         if (folder == null) return;
@@ -3164,7 +3186,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
     final name = await _ask('Đổi tên', title);
     if (name == null || name.isEmpty) return;
     final latest = await SubtitleStore.load(s.id) ?? s;
-    await _store(latest.withTitle(name));
+    await _store(latest.withTitle(name, userTitled: true));
   }
 
   Future<void> _editLine(int i) async {

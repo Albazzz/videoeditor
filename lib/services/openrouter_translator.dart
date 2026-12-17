@@ -65,18 +65,179 @@ const kDefaultOpenRouterModel = 'mistralai/mistral-small-3.2-24b-instruct';
 const kDefaultSummaryModel = 'google/gemini-2.5-flash';
 const kCustomSummaryEngine = 'custom';
 
-/// Default system prompt used when summarizing a film's setting and plot.
+/// Default system prompt used when summarizing a film's setting, title,
+/// tags, and plot/pronouns.
 const kDefaultSummaryPrompt =
-    'Tóm tắt phim bằng tiếng Việt dựa trên tiêu đề, mô tả và lời thoại '
-    '(lời thoại do nhận dạng giọng nói nên có thể có chỗ nghe nhầm). '
-    'Chỉ viết đúng 3 mục sau, không thêm mục nào khác:\n'
-    '1. Thể loại, thế giới, giọng điệu: thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung '
-    '(nghiêm túc, hài, lãng mạn, cổ trang…).\n'
-    '2. Nội dung chính: diễn biến chính của phim, ngắn gọn.\n'
-    '3. Xưng hô lẫn nhau: với từng cặp nhân vật hay nói chuyện với nhau, ghi họ xưng hô bằng tiếng Việt thế nào '
-    '(ví dụ: "A ↔ B: A gọi B là \'anh\', xưng \'em\'; B gọi A là \'em\', xưng \'anh\'"), dựa trên tuổi, quan hệ và thái độ. '
-    'Dùng tên nhân vật nếu biết, không thì mô tả ngắn (ông chủ, cô gái…).\n'
-    'Không giải thích thêm ngoài 3 mục trên.';
+    'Phân tích thông tin của ĐÚNG MỘT bộ phim dựa trên dữ liệu JSON được cung cấp gồm '
+    '`title` (tiêu đề trang hiện tại), `description` (mô tả nếu có) và `dialogue` '
+    '(lời thoại do nhận dạng giọng nói nên có thể có từ nghe nhầm). '
+    'Chỉ sử dụng thông tin có thật trong dữ liệu của phim này; TUYỆT ĐỐI không suy đoán từ phim khác, '
+    'không tự bịa mã phim (code) hay tên diễn viên nếu không xuất hiện trong `title`, `description` hoặc `dialogue`.\n\n'
+    'Trả lời bằng tiếng Việt theo ĐÚNG cấu trúc 5 phần dưới đây (không thêm lời dẫn hay giải thích ngoài cấu trúc):\n\n'
+    'Tiêu đề: <Chuẩn hoá thật ngắn gọn từ `title` và `dialogue` theo mẫu: "MÃ CODE - Tựa đề ngắn gọn - Tên diễn viên". '
+    'Quy tắc: (1) Nếu có mã phim/mã tập như ABC-121, SSIS-001, EP05… phải giữ chính xác mã đó viết hoa ở đầu; '
+    '(2) Bỏ toàn bộ rác quảng cáo, tên website, domain, chữ [HD], [Vietsub], Free, Watch online…; '
+    '(3) Nếu không rõ tựa đề hoặc chỉ có mã và diễn viên thì ghi "MÃ CODE - Tên diễn viên" hoặc "MÃ CODE - Tựa đề ngắn gọn"; '
+    'nếu không có mã thì ghi "Tựa đề ngắn gọn - Tên diễn viên">\n'
+    'Tags: <Danh sách 3–8 tag ngắn gọn, phân tách bằng dấu phẩy, gồm: mã phim (nếu có), tên từng diễn viên (nếu biết), '
+    'và các nhãn thể loại / bối cảnh chính của phim như Cổ trang, Tâm lý, Công sở, Gia đình, Hài, Lãng mạn, Hành động… Không dùng dấu #>\n'
+    '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
+    '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
+    '3. Xưng hô lẫn nhau: <Với từng cặp nhân vật hay nói chuyện với nhau, ghi rõ họ xưng hô tiếng Việt thế nào '
+    'dựa trên tuổi, quan hệ và thái độ, ví dụ: "A ↔ B: A gọi B là \'anh\', xưng \'em\'; B gọi A là \'em\', xưng \'anh\'". '
+    'Dùng tên nhân vật nếu biết, không thì mô tả vai ngắn gọn>';
+
+/// Structured metadata extracted from a film summary response.
+class FilmSummaryMetadata {
+  const FilmSummaryMetadata({
+    required this.filmContext,
+    this.suggestedTitle = '',
+    this.suggestedTags = const [],
+  });
+
+  final String filmContext;
+  final String suggestedTitle;
+  final List<String> suggestedTags;
+}
+
+const _ignoredCodePrefixes = {
+  'MP',
+  'MKV',
+  'H264',
+  'H265',
+  'X264',
+  'X265',
+  'AVC',
+  'HEVC',
+  'AAC',
+  'UTF',
+  'HTTP',
+  'HTTPS',
+  'VP',
+  'AV',
+};
+
+/// Normalizes tag strings (trims, drops `#`, removes duplicates case-insensitively).
+List<String> normalizeFilmTags(Iterable<String> raw) {
+  final out = <String>[];
+  final seen = <String>{};
+  for (final item in raw) {
+    var clean = item
+        .replaceAll(RegExp(r'^#+'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (clean.isEmpty) continue;
+    final lower = clean.toLowerCase();
+    if (lower == 'không có' ||
+        lower == 'không rõ' ||
+        lower == 'none' ||
+        lower == 'n/a' ||
+        (clean.startsWith('<') && clean.endsWith('>'))) {
+      continue;
+    }
+    if (seen.add(lower)) out.add(clean);
+  }
+  return List.unmodifiable(out);
+}
+
+/// Merges existing tags with newly added ones while preserving user order.
+List<String> mergeFilmTags(Iterable<String> existing, Iterable<String> added) =>
+    normalizeFilmTags([...existing, ...added]);
+
+/// Extracts probable uppercase movie/episode codes (e.g. `ABC-121`, `SSIS-001`)
+/// from [text] without altering the title itself.
+List<String> extractMovieCodes(String text) {
+  final found = <String>[];
+  final seen = <String>{};
+  final re = RegExp(r'(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_\s]?(\d{3,5})(?![A-Za-z0-9])');
+  for (final m in re.allMatches(text)) {
+    final prefix = m.group(1)!.toUpperCase();
+    final digits = m.group(2)!;
+    if (_ignoredCodePrefixes.contains(prefix)) continue;
+    if (RegExp(r'^\d+P$').hasMatch('$prefix$digits')) continue;
+    final code = '$prefix-$digits';
+    if (seen.add(code)) found.add(code);
+  }
+  return List.unmodifiable(found);
+}
+
+String _stripWrappingDecorations(String value) => value
+    .trim()
+    .replaceFirst(RegExp(r'^[\*`_"\s]+'), '')
+    .replaceFirst(RegExp(r'[\*`_"\s]+$'), '')
+    .trim();
+
+/// Parses AI summary output into clean [filmContext] (3 sections 1..3),
+/// [suggestedTitle], and [suggestedTags]. If the model output does not contain
+/// `Tiêu đề:` or `Tags:` (custom prompt or legacy summary), keeps [raw] as-is.
+FilmSummaryMetadata parseFilmSummaryMetadata(
+  String raw, {
+  String fallbackTitle = '',
+}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return FilmSummaryMetadata(
+      filmContext: '',
+      suggestedTags: extractMovieCodes(fallbackTitle),
+    );
+  }
+  String title = '';
+  final parsedTags = <String>[];
+  final contextLines = <String>[];
+  var sawHeaderField = false;
+
+  for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
+    final cleanLine = rawLine
+        .replaceFirst(RegExp(r'^\s*[-•*]+\s*'), '')
+        .replaceAll('**', '')
+        .trim();
+    final titleMatch = RegExp(
+      r'^tiêu\s*đề\s*[:：]\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(cleanLine);
+    if (titleMatch != null) {
+      sawHeaderField = true;
+      final candidate = _stripWrappingDecorations(titleMatch.group(1)!);
+      final lower = candidate.toLowerCase();
+      if (candidate.isNotEmpty &&
+          lower != 'không có' &&
+          lower != 'không rõ' &&
+          !(candidate.startsWith('<') && candidate.endsWith('>'))) {
+        title = candidate.replaceAll(RegExp(r'\s+'), ' ');
+      }
+      continue;
+    }
+    final tagsMatch = RegExp(
+      r'^tags?\s*[:：]\s*(.*)$',
+      caseSensitive: false,
+    ).firstMatch(cleanLine);
+    if (tagsMatch != null) {
+      sawHeaderField = true;
+      final body = tagsMatch.group(1)!.trim();
+      if (body.isNotEmpty) {
+        parsedTags.addAll(
+          body.split(RegExp(r'[,;|•]+')).map(_stripWrappingDecorations),
+        );
+      }
+      continue;
+    }
+    contextLines.add(rawLine);
+  }
+
+  final context = sawHeaderField
+      ? contextLines.join('\n').trim()
+      : trimmed;
+  final codes = [
+    ...extractMovieCodes(title),
+    ...extractMovieCodes(fallbackTitle),
+  ];
+  final tags = normalizeFilmTags([...codes, ...parsedTags]);
+  return FilmSummaryMetadata(
+    filmContext: context.isNotEmpty ? context : trimmed,
+    suggestedTitle: title,
+    suggestedTags: tags,
+  );
+}
 
 /// Normalizes an OpenAI-compatible base URL or full completions URL into a
 /// `/chat/completions` endpoint URI string.

@@ -15,6 +15,7 @@ Future<void> showSubtitleRevision(
   required List<Cue> Function() currentCues,
   required Future<void> Function(List<Cue>) onApply,
   Future<void> Function(String contextText)? onContextChanged,
+  Future<void> Function(FilmSummaryMetadata meta)? onMetadataChanged,
   int? initialIndex,
   Cue? initialCue,
   bool onlyMissing = false,
@@ -31,6 +32,7 @@ Future<void> showSubtitleRevision(
     currentCues: currentCues,
     onApply: onApply,
     onContextChanged: onContextChanged,
+    onMetadataChanged: onMetadataChanged,
     initialIndex: initialIndex,
     initialCue: initialCue,
     onlyMissing: onlyMissing,
@@ -47,6 +49,7 @@ class _RevisionSheet extends StatefulWidget {
     required this.currentCues,
     required this.onApply,
     this.onContextChanged,
+    this.onMetadataChanged,
     this.initialIndex,
     this.initialCue,
     this.onlyMissing = false,
@@ -62,6 +65,7 @@ class _RevisionSheet extends StatefulWidget {
   final List<Cue> Function() currentCues;
   final Future<void> Function(List<Cue>) onApply;
   final Future<void> Function(String)? onContextChanged;
+  final Future<void> Function(FilmSummaryMetadata)? onMetadataChanged;
   final int? initialIndex;
   final Cue? initialCue;
   @override
@@ -204,9 +208,14 @@ class _RevisionSheetState extends State<_RevisionSheet> {
         fresh: true,
       );
       if (mounted && text.isNotEmpty) {
-        _filmContext.text = text;
+        final meta = parseFilmSummaryMetadata(
+          text,
+          fallbackTitle: widget.title,
+        );
+        _filmContext.text = meta.filmContext;
         if (picked != null) _summaryModel = picked.model;
-        await widget.onContextChanged?.call(text);
+        await widget.onContextChanged?.call(meta.filmContext);
+        await widget.onMetadataChanged?.call(meta);
       }
     } catch (e) {
       if (mounted) setState(() => _localError = 'Chưa tóm tắt được: $e');

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/cue.dart';
+import 'openrouter_translator.dart';
 import 'subtitle_session.dart';
 import 'app_log.dart';
 import 'open_page.dart';
@@ -231,6 +232,8 @@ class SubsInfo implements SubsHeader {
     this.complete = false,
     this.imported = false,
     this.pageTitle = '',
+    this.tags = const [],
+    this.userTitled = false,
   });
 
   factory SubsInfo.of(SavedSubs s) => SubsInfo(
@@ -247,10 +250,14 @@ class SubsInfo implements SubsHeader {
     complete: s.complete,
     imported: s.imported,
     pageTitle: s.pageTitle,
+    tags: s.tags,
+    userTitled: s.userTitled,
   );
 
   /// The page's own title when the subtitles were made (not renamed).
   final String pageTitle;
+  final List<String> tags;
+  final bool userTitled;
 
   @override
   final String id, title, page;
@@ -294,6 +301,8 @@ class SubsInfo implements SubsHeader {
     'complete': complete,
     'imported': imported,
     'pageTitle': pageTitle,
+    if (tags.isNotEmpty) 'tags': tags,
+    if (userTitled) 'userTitled': true,
   };
 
   static SubsInfo fromJson(Map<String, Object?> j) {
@@ -315,6 +324,10 @@ class SubsInfo implements SubsHeader {
       complete: j['complete'] == true,
       imported: j['imported'] == true,
       pageTitle: (j['pageTitle'] as String?) ?? '',
+      tags: normalizeFilmTags([
+        for (final t in (j['tags'] as List? ?? const [])) '$t',
+      ]),
+      userTitled: j['userTitled'] == true,
     );
   }
 }
@@ -336,11 +349,15 @@ class SavedSubs implements SubsHeader {
     this.source = '',
     this.pageTitle = '',
     this.filmContext = '',
-  });
+    List<String> tags = const [],
+    this.userTitled = false,
+  }) : tags = normalizeFilmTags(tags);
 
   /// The page's own title when the subtitles were made: [title] may be
   /// renamed, this tells episodes on one page apart.
   final String pageTitle, filmContext;
+  final List<String> tags;
+  final bool userTitled;
 
   @override
   final String id;
@@ -384,8 +401,10 @@ class SavedSubs implements SubsHeader {
     imported: imported,
     pageTitle: pageTitle,
     filmContext: value,
+    tags: tags,
+    userTitled: userTitled,
   );
-  SavedSubs withTitle(String newTitle) => SavedSubs(
+  SavedSubs withTitle(String newTitle, {bool? userTitled}) => SavedSubs(
     id: id,
     title: newTitle,
     page: page,
@@ -399,6 +418,67 @@ class SavedSubs implements SubsHeader {
     imported: imported,
     pageTitle: pageTitle,
     filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled ?? this.userTitled,
+  );
+
+  SavedSubs withTags(List<String> newTags) => SavedSubs(
+    id: id,
+    title: title,
+    page: page,
+    source: source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: covered,
+    duration: duration,
+    complete: complete,
+    imported: imported,
+    pageTitle: pageTitle,
+    filmContext: filmContext,
+    tags: newTags,
+    userTitled: userTitled,
+  );
+
+  SavedSubs withMetadata({
+    String? title,
+    bool? userTitled,
+    List<String>? tags,
+    String? filmContext,
+  }) => SavedSubs(
+    id: id,
+    title: title ?? this.title,
+    page: page,
+    source: source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: covered,
+    duration: duration,
+    complete: complete,
+    imported: imported,
+    pageTitle: pageTitle,
+    filmContext: filmContext ?? this.filmContext,
+    tags: tags ?? this.tags,
+    userTitled: userTitled ?? this.userTitled,
+  );
+
+  SavedSubs withLink({required String page, String? source}) => SavedSubs(
+    id: id,
+    title: title,
+    page: page,
+    source: source ?? this.source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: covered,
+    duration: duration,
+    complete: complete,
+    imported: imported,
+    pageTitle: pageTitle,
+    filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
   );
 
   /// Lines still in the original language (translation failed or was
@@ -420,6 +500,8 @@ class SavedSubs implements SubsHeader {
     imported: imported,
     pageTitle: pageTitle,
     filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
   );
 
   bool get canResume => !imported && (!isWholeVideo || untranslated > 0);
@@ -438,6 +520,8 @@ class SavedSubs implements SubsHeader {
     imported: imported,
     pageTitle: pageTitle,
     filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
   );
 
   /// A temporary playback connection; the subtitle/audio identity stays fixed.
@@ -455,6 +539,8 @@ class SavedSubs implements SubsHeader {
     imported: imported,
     pageTitle: pageTitle,
     filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
   );
 
   bool get isWholeVideo =>
@@ -486,6 +572,8 @@ class SavedSubs implements SubsHeader {
     'imported': imported,
     if (pageTitle.isNotEmpty) 'pageTitle': pageTitle,
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
+    if (tags.isNotEmpty) 'tags': tags,
+    if (userTitled) 'userTitled': true,
     'covered': [
       for (final r in covered) [_ms(r.$1), _ms(r.$2)],
     ],
@@ -519,6 +607,10 @@ class SavedSubs implements SubsHeader {
       imported: j['imported'] == true,
       filmContext: j['filmContext'] as String? ?? '',
       pageTitle: (j['pageTitle'] as String?) ?? '',
+      tags: normalizeFilmTags([
+        for (final t in (j['tags'] as List? ?? const [])) '$t',
+      ]),
+      userTitled: j['userTitled'] == true,
       covered: [
         for (final r in (j['covered'] as List? ?? const []))
           (d((r as List)[0]), d(r[1])),
@@ -1058,11 +1150,18 @@ class SessionSaver {
         .then((_) async {
           if (await SubtitleStore.load(id) != null) return;
           final length = duration?.call() ?? 0;
+          final initialTags = mergeFilmTags(
+            session.tags,
+            extractMovieCodes(title),
+          );
           await SubtitleStore.save(
             ifEpoch: _epoch,
             SavedSubs(
               id: id,
-              title: title,
+              // Keep AI suggested clean title if already computed, else raw title.
+              title: session.suggestedTitle.isNotEmpty
+                  ? session.suggestedTitle
+                  : title,
               page: page,
               source: source,
               language: session.language,
@@ -1071,6 +1170,7 @@ class SessionSaver {
               covered: session.covered,
               duration: length > 0 ? length : session.duration,
               pageTitle: pageTitle,
+              tags: initialTags,
             ),
           );
         })
@@ -1091,13 +1191,21 @@ class SessionSaver {
     _savedRevision = session.cueRevision;
     _savedFinished = finished;
     _savedCovered = coveredSeconds(covered);
+    final prevUserTitled = previous?.userTitled ?? false;
+    final resolvedTitle = !prevUserTitled && session.suggestedTitle.isNotEmpty
+        ? session.suggestedTitle
+        : (previous?.title.isNotEmpty == true ? previous!.title : title);
+    final mergedTags = mergeFilmTags([
+      ...?previous?.tags,
+      ...session.tags,
+      ...extractMovieCodes(resolvedTitle),
+    ], const []);
     try {
       await SubtitleStore.save(
         ifEpoch: _epoch,
         SavedSubs(
           id: id,
-          // A name the user gave the entry meanwhile is kept.
-          title: previous?.title.isNotEmpty == true ? previous!.title : title,
+          title: resolvedTitle,
           page: page,
           source: source,
           language: language,
@@ -1112,6 +1220,8 @@ class SessionSaver {
           pageTitle: pageTitle.isNotEmpty
               ? pageTitle
               : (previous?.pageTitle ?? ''),
+          tags: mergedTags,
+          userTitled: prevUserTitled,
         ),
       );
     } catch (e) {
