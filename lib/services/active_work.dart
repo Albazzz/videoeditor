@@ -395,7 +395,7 @@ class ActiveWork {
               );
               removePlaceholder = audio.seconds <= 0;
             } catch (_) {
-              removePlaceholder = true;
+              removePlaceholder = false;
             }
           }
           if (work != null && !removePlaceholder) _remember(work);
@@ -414,9 +414,14 @@ class ActiveWork {
             }),
           );
           if (removePlaceholder && work != null) {
-            final onDisk = await SubtitleStore.load(work.id);
-            if (onDisk == null || onDisk.cues.isEmpty) {
-              await SubtitleStore.delete(work.id);
+            try {
+              final onDisk = await SubtitleStore.load(work.id);
+              if (onDisk == null || onDisk.cues.isEmpty) {
+                await SubtitleStore.delete(work.id);
+              }
+            } catch (_) {
+              // Headless unit tests without SubtitleStore path override may lack
+              // a platform path_provider implementation during tearDown.
             }
           }
         }

@@ -21,8 +21,9 @@ DownloadIssue downloadIssue(String raw) {
   ).hasMatch(s)) {
     return DownloadIssue.expired;
   }
-  if (RegExp(r'429|503|chậm|chưa tải đủ').hasMatch(s))
+  if (RegExp(r'429|503|chậm|chưa tải đủ').hasMatch(s)) {
     return DownloadIssue.slow;
+  }
   if (RegExp(
     r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error|content size below|broken pipe|end of file|reset by peer|kết thúc sớm',
   ).hasMatch(s)) {
