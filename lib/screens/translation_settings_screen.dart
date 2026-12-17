@@ -87,6 +87,122 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     setState(() => _testResult = null);
   }
 
+  Future<void> _editExtraKeys(AiProvider provider) async {
+    final controller = TextEditingController(
+      text: appSettings.extraKeysFor(provider).join('\n'),
+    );
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Key phụ ${provider.name}'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Dán thêm nhiều key (mỗi dòng 1 key) để chia tải song song và '
+                'tự động chuyển khi gặp giới hạn 429 hoặc hết tín dụng.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                autocorrect: false,
+                enableSuggestions: false,
+                minLines: 3,
+                maxLines: 7,
+                keyboardType: TextInputType.multiline,
+                decoration: InputDecoration(
+                  hintText: '${provider.keyHint}\n${provider.keyHint}',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('Xoá hết'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (raw == null) return;
+    await appSettings.setExtraKeys(
+      provider,
+      AppSettings.parseKeyList(raw),
+    );
+    if (mounted) setState(() => _testResult = null);
+  }
+
+  String _maskKey(String key) =>
+      '…${key.substring(key.length < 4 ? 0 : key.length - 4)}';
+
+  List<Widget> _buildKeyTiles(AiProvider target, {bool showCredits = true}) {
+    final primary = appSettings.keyFor(target);
+    final extras = appSettings.extraKeysFor(target);
+    final total = appSettings.allKeysFor(target).length;
+    return [
+      ListTile(
+        leading: const Icon(Icons.key),
+        title: Text('Key ${target.name}'),
+        subtitle: Text(
+          total == 0
+              ? 'Chưa có key: chưa dịch bằng ${target.name} được'
+              : primary.isEmpty
+              ? 'Đang dùng ${extras.length} key phụ'
+              : '${_maskKey(primary)}${extras.isEmpty ? '' : ' · +${extras.length} key phụ'}',
+          style: total == 0 ? const TextStyle(color: Colors.orange) : null,
+        ),
+        trailing: const Icon(Icons.edit),
+        onTap: () => _editKey(target),
+      ),
+      ListTile(
+        leading: const Icon(Icons.vpn_key_outlined),
+        title: Text('Key phụ ${target.name} (song song)'),
+        subtitle: Text(
+          extras.isEmpty
+              ? 'Thêm 1 hoặc nhiều key để tăng tốc & giảm lỗi 429'
+              : '${extras.length} key phụ · nhấn để dán/sửa (1 dòng/key)',
+        ),
+        trailing: const Icon(Icons.playlist_add),
+        onTap: () => _editExtraKeys(target),
+      ),
+      if (extras.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (var i = 0; i < extras.length; i++)
+                InputChip(
+                  label: Text('Key phụ ${i + 1} (${_maskKey(extras[i])})'),
+                  onDeleted: () async {
+                    final next = List<String>.of(extras)..removeAt(i);
+                    await appSettings.setExtraKeys(target, next);
+                    if (mounted) setState(() => _testResult = null);
+                  },
+                ),
+            ],
+          ),
+        ),
+      if (showCredits && target == kVercel)
+        VercelCreditsPanel(apiKey: appSettings.allKeysFor(kVercel).firstOrNull ?? ''),
+    ];
+  }
+
   Future<void> _editCustomModel(AiProvider provider) async {
     final controller = TextEditingController(
       text: appSettings.modelFor(provider),
@@ -203,14 +319,18 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   }
 
   Future<void> _test(AiProvider provider) async {
+    final slots = appSettings.translationSlots();
+    if (slots.isEmpty) return;
     setState(() {
       _testing = true;
       _testResult = null;
     });
+    final first = slots.first;
     final t = OpenRouterTranslator(
-      provider: provider,
-      apiKey: appSettings.keyFor(provider),
-      model: appSettings.modelFor(provider),
+      provider: first.provider,
+      apiKey: first.apiKey,
+      model: first.model,
+      slots: slots,
       systemPrompt: appSettings.aiPrompt,
       retryDelay: const Duration(milliseconds: 500),
     );
@@ -233,7 +353,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final provider = appSettings.aiProvider;
-    final key = provider == null ? '' : appSettings.keyFor(provider);
+    final slots = appSettings.translationSlots();
     final model = provider == null ? '' : appSettings.modelFor(provider);
     final preset = provider?.models.where((m) => m.id == model).firstOrNull;
     return Scaffold(
@@ -311,13 +431,22 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
           ],
           if (provider != null) ...[
             SwitchListTile(
-              title: const Text('Dùng nhà cung cấp dự phòng'),
+              title: const Text('Dùng song song cả OpenRouter & Vercel'),
               subtitle: const Text(
-                'Khi gặp lỗi 429, gửi câu sang OpenRouter hoặc Vercel nếu bạn đã lưu cả hai key.',
+                'Chia đều các lô câu qua tất cả key OpenRouter và Vercel hiện có cùng lúc.',
               ),
-              value: appSettings.aiFallback,
-              onChanged: (v) => appSettings.setAiOption('aiFallback', v),
+              value: appSettings.aiParallelProviders,
+              onChanged: (v) => appSettings.setAiOption('aiParallelProviders', v),
             ),
+            if (!appSettings.aiParallelProviders)
+              SwitchListTile(
+                title: const Text('Dùng nhà cung cấp dự phòng'),
+                subtitle: const Text(
+                  'Khi gặp lỗi 429, gửi câu sang OpenRouter hoặc Vercel nếu bạn đã lưu cả hai key.',
+                ),
+                value: appSettings.aiFallback,
+                onChanged: (v) => appSettings.setAiOption('aiFallback', v),
+              ),
             SwitchListTile(
               title: const Text('Tự kiểm bản dịch'),
               subtitle: const Text(
@@ -327,21 +456,13 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
               onChanged: (v) => appSettings.setAiOption('aiReview', v),
             ),
             const Divider(),
-            ListTile(
-              leading: const Icon(Icons.key),
-              title: Text('Key ${provider.name}'),
-              subtitle: Text(
-                key.isEmpty
-                    ? 'Chưa có key: chưa dịch bằng ${provider.name} được'
-                    : '…${key.substring(key.length < 4 ? 0 : key.length - 4)}',
-                style: key.isEmpty
-                    ? const TextStyle(color: Colors.orange)
-                    : null,
+            ..._buildKeyTiles(provider),
+            if (appSettings.aiParallelProviders) ...[
+              const Divider(),
+              ..._buildKeyTiles(
+                provider == kVercel ? kOpenRouter : kVercel,
               ),
-              trailing: const Icon(Icons.edit),
-              onTap: () => _editKey(provider),
-            ),
-            if (provider == kVercel) VercelCreditsPanel(apiKey: key),
+            ],
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text('Model', style: theme.textTheme.titleSmall),
@@ -393,7 +514,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   FilledButton.tonalIcon(
-                    onPressed: key.isEmpty || _testing
+                    onPressed: slots.isEmpty || _testing
                         ? null
                         : () => _test(provider),
                     icon: _testing
@@ -446,10 +567,18 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
 String translationSummary() {
   final p = appSettings.aiProvider;
   if (p == null) return 'Trên máy (Google ML Kit)';
-  if (appSettings.keyFor(p).isEmpty) {
+  final slots = appSettings.translationSlots();
+  if (slots.isEmpty) {
     return '${p.name} · chưa có key, đang dùng dịch trên máy';
   }
   final id = appSettings.modelFor(p);
   final m = p.models.where((x) => x.id == id).firstOrNull;
-  return '${p.name} · ${m?.name ?? id}';
+  final name = m?.name ?? id;
+  if (appSettings.aiParallelProviders &&
+      appSettings.allKeysFor(kOpenRouter).isNotEmpty &&
+      appSettings.allKeysFor(kVercel).isNotEmpty) {
+    return 'OpenRouter + Vercel (${slots.length} key) · $name';
+  }
+  final countSuffix = slots.length > 1 ? ' (${slots.length} key)' : '';
+  return '${p.name}$countSuffix · $name';
 }

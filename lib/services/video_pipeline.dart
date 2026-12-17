@@ -4,8 +4,16 @@ import 'dart:collection';
 /// Each stage has its own capacity. A film reaching translation does not
 /// block another film's recognition. Within a stage, ready films take turns.
 class PipelineStage {
-  PipelineStage(this.capacity);
-  final int capacity;
+  PipelineStage(int capacity) : _capacity = capacity < 1 ? 1 : capacity;
+  int _capacity;
+  int get capacity => _capacity;
+  set capacity(int value) {
+    final next = value < 1 ? 1 : value;
+    if (next == _capacity) return;
+    _capacity = next;
+    _drain();
+  }
+
   int _active = 0;
   final _waiting = <String, Queue<Completer<void Function()>>>{};
   String? _last;
@@ -67,7 +75,16 @@ class VideoPipeline {
     2,
     minHold: const Duration(seconds: 20),
   );
+  /// Concurrent API translation requests across all videos (default 3,
+  /// scaled within 3..8 when multiple keys/providers run in parallel).
   static final translation = PipelineStage(3);
+
+  /// Scales translation concurrency from active credential slots while keeping
+  /// [extraction] (1) and [recognizers] (2) fixed to protect CPU/RAM.
+  static void configureTranslationConcurrency(int activeSlotCount) {
+    translation.capacity =
+        activeSlotCount <= 1 ? 3 : (activeSlotCount * 2).clamp(3, 8);
+  }
 }
 
 /// Speech recognisers (CPU, ~300 MB each) shared by every film, handed

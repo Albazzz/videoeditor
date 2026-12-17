@@ -90,13 +90,16 @@ class AppSettings extends ChangeNotifier {
 
   /// Kept in the Keychain, not with the other settings.
   String openRouterKey = '';
+  List<String> openRouterExtraKeys = const [];
 
   String vercelModel = kVercel.defaultModel;
   String vercelKey = '';
+  List<String> vercelExtraKeys = const [];
 
   /// Custom prompt for AI translation. Empty uses [kDefaultAiPrompt].
   String customAiPrompt = '';
   bool aiFallback = false,
+      aiParallelProviders = false,
       aiReview = false,
       filmPlanning = true,
       contextApproval = true;
@@ -111,6 +114,8 @@ class AppSettings extends ChangeNotifier {
     switch (key) {
       case 'aiFallback':
         aiFallback = value;
+      case 'aiParallelProviders':
+        aiParallelProviders = value;
       case 'aiReview':
         aiReview = value;
       case 'filmPlanning':
@@ -134,8 +139,8 @@ class AppSettings extends ChangeNotifier {
     final p = aiProviderById(summaryEngine);
     if (p != null) return p;
     if (translateProvider != null) return translateProvider;
-    if (openRouterKey.isNotEmpty) return kOpenRouter;
-    if (vercelKey.isNotEmpty) return kVercel;
+    if (allKeysFor(kOpenRouter).isNotEmpty) return kOpenRouter;
+    if (allKeysFor(kVercel).isNotEmpty) return kVercel;
     return null;
   }
 
@@ -186,7 +191,7 @@ class AppSettings extends ChangeNotifier {
     if (prov == null) return null;
     final key = (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
         ? apiKeyOverride.trim()
-        : keyFor(prov);
+        : (allKeysFor(prov).firstOrNull ?? '');
     final model = chosenModel.isNotEmpty ? chosenModel : summaryModelFor(prov);
     return AiSummaryTarget(
       engineId: prov.id,
@@ -253,13 +258,66 @@ class AppSettings extends ChangeNotifier {
   AiProvider? get aiProvider => aiProviderById(translateEngine);
 
   String keyFor(AiProvider p) => p == kVercel ? vercelKey : openRouterKey;
+  List<String> extraKeysFor(AiProvider p) =>
+      p == kVercel ? vercelExtraKeys : openRouterExtraKeys;
   String modelFor(AiProvider p) => p == kVercel ? vercelModel : openRouterModel;
 
-  /// Translation goes to an AI service (one is chosen and has a key).
-  bool get useCloud {
-    final p = aiProvider;
-    return p != null && keyFor(p).isNotEmpty;
+  /// Parses newline- or comma-separated keys, removing blanks and duplicates.
+  static List<String> parseKeyList(String raw) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final part in raw.split(RegExp(r'[\r\n,]+'))) {
+      final k = part.trim();
+      if (k.isNotEmpty && seen.add(k)) out.add(k);
+    }
+    return List.unmodifiable(out);
   }
+
+  /// Primary key followed by deduplicated extra keys for [p].
+  List<String> allKeysFor(AiProvider p) {
+    final seen = <String>{};
+    final out = <String>[];
+    final primary = keyFor(p).trim();
+    if (primary.isNotEmpty && seen.add(primary)) out.add(primary);
+    for (final extra in extraKeysFor(p)) {
+      final k = extra.trim();
+      if (k.isNotEmpty && seen.add(k)) out.add(k);
+    }
+    return out;
+  }
+
+  /// Active credential slots for parallel translation.
+  ///
+  /// When [aiParallelProviders] is on, interleaves keys from the selected
+  /// [aiProvider] and the other AI provider so both run concurrently.
+  List<AiCredentialSlot> translationSlots() {
+    final primary = aiProvider;
+    if (primary == null) return const [];
+    List<AiCredentialSlot> slotsOf(AiProvider p) {
+      final model = modelFor(p);
+      return [
+        for (final k in allKeysFor(p))
+          AiCredentialSlot(provider: p, model: model, apiKey: k),
+      ];
+    }
+
+    if (!aiParallelProviders) return slotsOf(primary);
+    final other = primary == kVercel ? kOpenRouter : kVercel;
+    final a = slotsOf(primary);
+    final b = slotsOf(other);
+    if (b.isEmpty) return a;
+    if (a.isEmpty) return b;
+    final out = <AiCredentialSlot>[];
+    final len = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < len; i++) {
+      if (i < a.length) out.add(a[i]);
+      if (i < b.length) out.add(b[i]);
+    }
+    return out;
+  }
+
+  /// Translation goes to an AI service (one is chosen and has at least one key).
+  bool get useCloud => translationSlots().isNotEmpty;
 
   static const _secure = FlutterSecureStorage();
 
@@ -296,6 +354,7 @@ class AppSettings extends ChangeNotifier {
     subWhole = prefs.getBool('subWhole') ?? true;
     translateEngine = prefs.getString('translateEngine') ?? 'device';
     aiFallback = prefs.getBool('aiFallback') ?? false;
+    aiParallelProviders = prefs.getBool('aiParallelProviders') ?? false;
     aiReview = prefs.getBool('aiReview') ?? false;
     filmPlanning = prefs.getBool('filmPlanning') ?? true;
     contextApproval = prefs.getBool('contextApproval') ?? true;
@@ -323,7 +382,13 @@ class AppSettings extends ChangeNotifier {
     }
     try {
       openRouterKey = await _secure.read(key: 'openrouter_key') ?? '';
+      openRouterExtraKeys = parseKeyList(
+        await _secure.read(key: 'openrouter_extra_keys') ?? '',
+      );
       vercelKey = await _secure.read(key: 'vercel_key') ?? '';
+      vercelExtraKeys = parseKeyList(
+        await _secure.read(key: 'vercel_extra_keys') ?? '',
+      );
       summaryKey = await _secure.read(key: 'summary_key') ?? '';
     } catch (_) {}
     notifyListeners();
@@ -391,6 +456,34 @@ class AppSettings extends ChangeNotifier {
     } else {
       setOpenRouterModel(value);
     }
+  }
+
+  Future<void> setExtraKeys(AiProvider p, List<String> keys) async {
+    final primary = keyFor(p).trim();
+    final seen = <String>{if (primary.isNotEmpty) primary};
+    final cleaned = <String>[];
+    for (final raw in keys) {
+      for (final part in raw.split(RegExp(r'[\r\n,]+'))) {
+        final k = part.trim();
+        if (k.isNotEmpty && seen.add(k)) cleaned.add(k);
+      }
+    }
+    final storageKey = p == kVercel
+        ? 'vercel_extra_keys'
+        : 'openrouter_extra_keys';
+    if (p == kVercel) {
+      vercelExtraKeys = List.unmodifiable(cleaned);
+    } else {
+      openRouterExtraKeys = List.unmodifiable(cleaned);
+    }
+    try {
+      if (cleaned.isEmpty) {
+        await _secure.delete(key: storageKey);
+      } else {
+        await _secure.write(key: storageKey, value: cleaned.join('\n'));
+      }
+    } catch (_) {}
+    notifyListeners();
   }
 
   Future<void> setKey(AiProvider p, String value) async {

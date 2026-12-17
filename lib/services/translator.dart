@@ -7,6 +7,7 @@ import 'app_log.dart';
 import 'app_settings.dart';
 import 'crash_trail.dart';
 import 'openrouter_translator.dart';
+import 'video_pipeline.dart';
 
 enum TranslationState {
   ready,
@@ -90,8 +91,12 @@ abstract class Translator {
   }) {
     if (!force && !appSettings.translate) return PassthroughTranslator();
     final cloud = appSettings.aiProvider;
-    if (cloud != null && appSettings.useCloud) {
+    final slots = appSettings.translationSlots();
+    if (cloud != null && slots.isNotEmpty) {
+      VideoPipeline.configureTranslationConcurrency(slots.length);
+      final primary = slots.first;
       final other = cloud == kVercel ? kOpenRouter : kVercel;
+      final otherKeys = appSettings.allKeysFor(other);
       final sumTarget = appSettings.resolveSummaryTarget();
       return OpenRouterTranslator(
         filmContext: filmContext,
@@ -102,23 +107,33 @@ abstract class Translator {
         summaryEndpoint: sumTarget?.isCustom == true ? sumTarget?.endpoint : null,
         summaryPrompt: appSettings.summaryPrompt,
         fallback:
-            appSettings.aiFallback &&
+            !appSettings.aiParallelProviders &&
+                appSettings.aiFallback &&
                 !forPage &&
-                appSettings.keyFor(other).isNotEmpty
+                otherKeys.isNotEmpty
             ? OpenRouterTranslator(
                 provider: other,
                 filmContext: filmContext,
                 model: appSettings.modelFor(other),
-                apiKey: appSettings.keyFor(other),
+                apiKey: otherKeys.first,
+                slots: [
+                  for (final k in otherKeys)
+                    AiCredentialSlot(
+                      provider: other,
+                      model: appSettings.modelFor(other),
+                      apiKey: k,
+                    ),
+                ],
                 videoId: videoId,
                 contextBefore: contextBefore,
                 additionalInstruction: additionalInstruction,
                 systemPrompt: appSettings.aiPrompt,
               )
             : null,
-        provider: cloud,
-        apiKey: appSettings.keyFor(cloud),
-        model: appSettings.modelFor(cloud),
+        provider: primary.provider,
+        apiKey: primary.apiKey,
+        model: primary.model,
+        slots: slots,
         videoId: videoId,
         additionalInstruction: additionalInstruction,
         contextBefore: contextBefore,
@@ -152,18 +167,35 @@ abstract class Translator {
     );
     if (target == null || !target.configured) return null;
     final baseProv = target.provider ?? kOpenRouter;
+    final customEndpoint =
+        target.isCustom || (endpointOverride?.trim().isNotEmpty ?? false);
+    final summarySlots = (!customEndpoint && target.provider != null)
+        ? [
+            AiCredentialSlot(
+              provider: baseProv,
+              model: target.model,
+              apiKey: target.apiKey,
+            ),
+            for (final k in appSettings.allKeysFor(baseProv))
+              if (k != target.apiKey)
+                AiCredentialSlot(
+                  provider: baseProv,
+                  model: target.model,
+                  apiKey: k,
+                ),
+          ]
+        : null;
     return OpenRouterTranslator(
       provider: baseProv,
       apiKey: target.apiKey,
       model: target.model,
+      slots: summarySlots,
       videoId: videoId,
       filmContext: filmContext,
       summaryModel: target.model,
       summaryProvider: target.provider,
       summaryApiKey: target.apiKey,
-      summaryEndpoint: target.isCustom || (endpointOverride?.trim().isNotEmpty ?? false)
-          ? target.endpoint
-          : null,
+      summaryEndpoint: customEndpoint ? target.endpoint : null,
       summaryPrompt: target.prompt,
     );
   }
