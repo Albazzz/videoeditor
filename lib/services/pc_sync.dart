@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/cue.dart';
+import 'app_identity.dart';
 import 'subtitle_store.dart';
 import 'transfer/pc_media.dart';
 
@@ -366,7 +367,7 @@ class PcSyncServer {
     ];
     switch (path) {
       case '/hello':
-        return {'name': _handler.name, 'version': 1};
+        return {'name': _handler.name, 'app': kAppName, 'version': 1};
       case '/jobs':
         final jobs = [
           for (final j in (m['jobs'] as List? ?? const []))

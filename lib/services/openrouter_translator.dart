@@ -5,6 +5,7 @@ import 'dart:math' show max;
 
 import 'package:http/http.dart' as http;
 
+import 'app_identity.dart';
 import 'app_log.dart';
 import 'translator.dart';
 import 'video_pipeline.dart';
@@ -1171,7 +1172,8 @@ class OpenRouterTranslator implements Translator {
                   headers: {
                     'Authorization': 'Bearer ${hasOverride ? activeKey : slot.apiKey}',
                     'Content-Type': 'application/json',
-                    'X-Title': 'Aicall',
+                    'X-Title': kAppName,
+                    'User-Agent': appUserAgent(),
                   },
                   body: jsonEncode({
                     'model': hasOverride ? activeModel : slot.model,
@@ -1449,7 +1451,8 @@ class OpenRouterTranslator implements Translator {
                   ..headers.addAll({
                     'Authorization': 'Bearer ${slot.apiKey}',
                     'Content-Type': 'application/json',
-                    'X-Title': 'Aicall',
+                    'X-Title': kAppName,
+                    'User-Agent': appUserAgent(),
                   });
             request.body = jsonEncode({
               'model': slot.model,

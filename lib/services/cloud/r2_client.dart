@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../app_identity.dart';
 import 'r2_config.dart';
 import 'r2_usage.dart';
 import 'sigv4.dart';
@@ -173,6 +174,7 @@ class R2Client {
       for (final e in {...headers, ...signed}.entries) {
         req.headers.set(e.key, e.value);
       }
+      req.headers.set(HttpHeaders.userAgentHeader, appUserAgent());
       if (stream != null) {
         req.contentLength = length ?? -1;
         var sent = 0;
@@ -410,6 +412,7 @@ class R2Client {
         'x-amz-copy-source': _path(staged.key),
         'x-amz-copy-source-if-match': staged.etag,
         'cf-copy-destination-if-match': originalEtag,
+        'x-amz-meta-app': kAppName,
       },
       cls: R2OpClass.a,
       timeout: const Duration(minutes: 5),
@@ -430,7 +433,11 @@ class R2Client {
       'PUT',
       key: key,
       body: bytes,
-      headers: {'content-type': contentType, ...conditions},
+      headers: {
+        'content-type': contentType,
+        'x-amz-meta-app': kAppName,
+        ...conditions,
+      },
       cls: R2OpClass.a,
     );
   }
@@ -449,7 +456,7 @@ class R2Client {
       key: key,
       stream: file.openRead(),
       length: length,
-      headers: {'content-type': contentType},
+      headers: {'content-type': contentType, 'x-amz-meta-app': kAppName},
       cls: R2OpClass.a,
       cancel: cancel,
       onSent: onSent,
@@ -465,7 +472,7 @@ class R2Client {
       'POST',
       key: key,
       query: {'uploads': ''},
-      headers: {'content-type': contentType},
+      headers: {'content-type': contentType, 'x-amz-meta-app': kAppName},
       cls: R2OpClass.a,
     );
     final id = _tag(r.text, 'UploadId');

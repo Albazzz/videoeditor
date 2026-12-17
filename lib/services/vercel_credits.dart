@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'app_identity.dart';
+
 class VercelCredits {
   const VercelCredits({
     required this.balance,
@@ -77,6 +79,8 @@ class VercelCreditsApi {
             ..headers.addAll({
               'Authorization': 'Bearer $key',
               'Accept': 'application/json',
+              'X-Title': kAppName,
+              'User-Agent': appUserAgent(),
             }),
         );
         if (response.statusCode != 200) {
