@@ -1,0 +1,242 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/models/cue.dart';
+import 'package:video/screens/subtitle_library_screen.dart';
+import 'package:video/services/bookmarks.dart';
+import 'package:video/services/subtitle_store.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory root;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    root = await Directory.systemTemp.createTemp('vsub_tags_link_test_');
+    SubtitleStore.overrideDir = root;
+    Bookmarks.overrideThumbDir = root;
+  });
+
+  tearDown(() async {
+    SubtitleStore.overrideDir = null;
+    Bookmarks.overrideThumbDir = null;
+    if (await root.exists()) {
+      try {
+        await root.delete(recursive: true);
+      } catch (_) {}
+    }
+  });
+
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  Future<void> waitFor(WidgetTester tester, Finder f) async {
+    for (var i = 0; i < 20 && f.evaluate().isEmpty; i++) {
+      await settle(tester);
+    }
+    expect(f, findsWidgets);
+  }
+
+  SavedSubs makeSub({
+    required String id,
+    required String title,
+    required String page,
+    List<String> tags = const [],
+  }) =>
+      SavedSubs(
+        id: id,
+        title: title,
+        page: page,
+        source: 'https://cdn.example.com/$id.m3u8',
+        language: 'ja',
+        updated: DateTime(2026, 12, 17, 10),
+        cues: const [
+          Cue(start: 0, end: 2, source: 'こんにちは', text: 'Xin chào'),
+        ],
+        covered: const [(0, 2)],
+        duration: 60,
+        complete: true,
+        tags: tags,
+      );
+
+  testWidgets('tag filter bar & search filter entries by tag and compact code', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await Bookmarks.add('https://phim.example/1', 'ABC-121 - Phim Một');
+      await SubtitleStore.save(
+        makeSub(
+          id: 'sub-1',
+          title: 'ABC-121 - Phim Một',
+          page: 'https://phim.example/1',
+          tags: ['ABC-121', 'Hành động', 'Yuna'],
+        ),
+      );
+      await Bookmarks.add('https://phim.example/2', 'XYZ-999 - Phim Hai');
+      await SubtitleStore.save(
+        makeSub(
+          id: 'sub-2',
+          title: 'XYZ-999 - Phim Hai',
+          page: 'https://phim.example/2',
+          tags: ['XYZ-999', 'Cổ trang', 'Hành động'],
+        ),
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SubtitleLibraryScreen(
+          includeBookmarks: true,
+          source: SubtitleLibrarySource(
+            loadAudio: () async => const [],
+            loadVideos: ({required bool hidden}) async => const [],
+            loadThumbDir: () async => root,
+          ),
+        ),
+      ),
+    );
+    await waitFor(tester, find.text('ABC-121 - Phim Một'));
+
+    // FilterChip bar should render tag counts, including Hành động (2).
+    expect(find.widgetWithText(FilterChip, 'Hành động (2)'), findsOneWidget);
+    expect(find.widgetWithText(FilterChip, 'Cổ trang (1)'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilterChip, 'Cổ trang (1)'));
+    await settle(tester);
+    expect(find.text('ABC-121 - Phim Một'), findsNothing);
+    expect(find.text('XYZ-999 - Phim Hai'), findsOneWidget);
+
+    await tester.tap(find.text('Xoá lọc'));
+    await settle(tester);
+    expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
+
+    // Search compact code "abc121" should match "ABC-121".
+    await tester.enterText(find.byType(TextField).first, 'abc121');
+    await settle(tester);
+    expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
+    expect(find.text('XYZ-999 - Phim Hai'), findsNothing);
+  });
+
+  testWidgets('manual tag edit and edit video link update Bookmark + SavedSubs + thumb key', (
+    tester,
+  ) async {
+    const oldUrl = 'https://old-domain.example/watch/12';
+    const newUrl = 'https://new-domain.example/watch/12';
+
+    await tester.runAsync(() async {
+      await Bookmarks.createFolder('Yêu thích');
+      await Bookmarks.add(oldUrl, 'ABC-121 - Bản Cũ', folder: 'Yêu thích');
+      await Bookmarks.saveThumb(oldUrl, Uint8List.fromList([1, 2, 3, 4]));
+      await SubtitleStore.save(
+        makeSub(
+          id: 'sub-edit',
+          title: 'ABC-121 - Bản Cũ',
+          page: oldUrl,
+          tags: ['ABC-121'],
+        ),
+      );
+      await Bookmarks.moveSubtitles(['sub-edit'], 'Yêu thích');
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SubtitleLibraryScreen(
+          includeBookmarks: true,
+          source: SubtitleLibrarySource(
+            loadAudio: () async => const [],
+            loadVideos: ({required bool hidden}) async => const [],
+            loadThumbDir: () async => root,
+          ),
+        ),
+      ),
+    );
+    await waitFor(tester, find.text('Yêu thích'));
+    await tester.tap(find.text('Yêu thích'));
+    await waitFor(tester, find.text('ABC-121 - Bản Cũ'));
+
+    // 1. Edit tags manually.
+    await tester.tap(find.byTooltip('Thêm').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gắn / sửa tag…'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is TextField &&
+            w.decoration?.hintText == 'Nhập tag (phân cách bằng dấu phẩy)',
+      ),
+      'Tâm lý, Hana',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Lưu'));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 20; i++) {
+      await settle(tester);
+      final check = await tester.runAsync(() => SubtitleStore.load('sub-edit'));
+      final bms = await tester.runAsync(Bookmarks.load);
+      if (check != null &&
+          check.tags.length > 1 &&
+          (bms?.single.tags.length ?? 0) > 1) {
+        break;
+      }
+    }
+
+    final taggedSub = (await tester.runAsync(() => SubtitleStore.load('sub-edit')))!;
+    expect(taggedSub.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+    final taggedBm = (await tester.runAsync(Bookmarks.load))!.single;
+    expect(taggedBm.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+
+    // 2. Edit video link -> preserves cues, folder, tags & migrates thumbnail!
+    await tester.tap(find.byTooltip('Thêm').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sửa link video…'));
+    await tester.pumpAndSettle();
+
+    final fields = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.at(0), newUrl);
+    await tester.enterText(fields.at(1), '');
+    await tester.tap(find.widgetWithText(FilledButton, 'Lưu'));
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 20; i++) {
+      await settle(tester);
+      final check = await tester.runAsync(() => SubtitleStore.load('sub-edit'));
+      final bms = await tester.runAsync(Bookmarks.load);
+      if (check != null &&
+          check.page == newUrl &&
+          bms?.single.url == newUrl) {
+        break;
+      }
+    }
+
+    final movedSub = (await tester.runAsync(() => SubtitleStore.load('sub-edit')))!;
+    expect(movedSub.page, newUrl);
+    expect(movedSub.source, isEmpty);
+    expect(movedSub.cues.length, 1);
+    expect(movedSub.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+
+    final movedBm = (await tester.runAsync(Bookmarks.load))!.single;
+    expect(movedBm.url, newUrl);
+    expect(movedBm.folder, 'Yêu thích');
+    expect(movedBm.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+
+    final dir = (await tester.runAsync(Bookmarks.thumbDir))!;
+    expect(
+      File(p.join(dir.path, Bookmarks.thumbName(newUrl))).existsSync(),
+      isTrue,
+    );
+  });
+}

@@ -170,6 +170,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   bool get _picking => _picked.isNotEmpty;
   Timer? _soon;
   String _filter = 'all';
+  final _selectedTags = <String>{};
 
   @override
   void didUpdateWidget(covariant SubtitleLibraryScreen oldWidget) {
@@ -1105,6 +1106,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _relistenSaved(s);
       case 'quick_redo':
         await _openQuickRedoSheet([s]);
+      case 'tags':
+        await _editTagsFor(sub: s);
+        return;
+      case 'edit_link':
+        await _editVideoLinkFor(sub: s);
+        return;
       case 'prefer':
         final session = ActiveWork.find(s.id)?.session;
         if (session != null) session.preferred = !session.preferred;
@@ -1527,6 +1534,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _runQuickCleanup(chosen, scopeTitle: 'Các mục đã chọn');
         setState(_picked.clear);
         return;
+      case 'tags':
+        await _editBatchTags(chosen, saved);
+        return;
       case 'resume':
         final eligible = chosen
             .where((s) => s.canResume && ActiveWork.find(s.id) == null)
@@ -1779,6 +1789,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       ),
     const PopupMenuItem(value: 'page:picture', child: Text('Đổi ảnh đại diện')),
     const PopupMenuItem(value: 'page:rename', child: Text('Đổi tên')),
+    const PopupMenuItem(value: 'page:tags', child: Text('Gắn / sửa tag…')),
+    const PopupMenuItem(
+      value: 'page:edit_link',
+      child: Text('Sửa link video…'),
+    ),
     const PopupMenuItem(
       value: 'page:folder',
       child: Text('Chuyển vào thư mục…'),
@@ -1910,6 +1925,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       );
       return;
     }
+    if (action == 'page:tags') {
+      await _editTagsFor(entry: e);
+      return;
+    }
+    if (action == 'page:edit_link') {
+      await _editVideoLinkFor(entry: e);
+      return;
+    }
     if (!action.startsWith('page:')) {
       await _chooseSubtitle(e, action);
       return;
@@ -2017,6 +2040,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             ),
             if (_entryOrphanAudio[e.id]?.isNotEmpty ?? false)
               const AssetMarks(translated: false, audio: true),
+            _tagChips(e.tags),
           ],
         ),
         onTap: tap,
@@ -2113,6 +2137,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   const PopupMenuItem(
                     value: 'picture',
                     child: Text('Đổi ảnh đại diện'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'tags',
+                    child: Text('Gắn / sửa tag…'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'edit_link',
+                    child: Text('Sửa link video…'),
                   ),
                   const PopupMenuItem(
                     value: 'view',
@@ -2233,6 +2265,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               '${s.untranslated > 0 ? ' · ${s.untranslated} câu chưa dịch' : ''}'
               '${audio != null ? ' · chưa xoá âm thanh ${_size(audio)}' : ''}',
             ),
+            _tagChips(entry?.tags ?? s.tags),
             ValueListenableBuilder(
               valueListenable: ActiveWork.all,
               builder: (context, _, _) {
@@ -2483,10 +2516,247 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
+  Map<String, (String label, int count)> _allTagStats() {
+    final counts = <String, int>{};
+    final labels = <String, String>{};
+    void addFrom(Iterable<String> tags) {
+      final seenInEntry = <String>{};
+      for (final raw in tags) {
+        final clean = raw.trim();
+        if (clean.isEmpty) continue;
+        final key = clean.toLowerCase();
+        labels.putIfAbsent(key, () => clean);
+        if (seenInEntry.add(key)) {
+          counts[key] = (counts[key] ?? 0) + 1;
+        }
+      }
+    }
+
+    if (widget.includeBookmarks) {
+      for (final e in _entries) {
+        addFrom(e.tags);
+      }
+    } else {
+      for (final s in _web ?? const <SubsInfo>[]) {
+        addFrom(s.tags);
+      }
+    }
+    final keys = counts.keys.toList()
+      ..sort((a, b) {
+        final sa = _selectedTags.contains(a) ? 0 : 1;
+        final sb = _selectedTags.contains(b) ? 0 : 1;
+        if (sa != sb) return sa.compareTo(sb);
+        final c = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+        if (c != 0) return c;
+        return labels[a]!.compareTo(labels[b]!);
+      });
+    return {for (final k in keys) k: (labels[k]!, counts[k]!)};
+  }
+
+  bool _matchesTags(Iterable<String> tags) {
+    if (_selectedTags.isEmpty) return true;
+    final lower = {for (final t in tags) t.trim().toLowerCase()};
+    return _selectedTags.every(lower.contains);
+  }
+
+  Widget _tagChips(List<String> tags) {
+    if (tags.isEmpty) return const SizedBox.shrink();
+    final shown = tags.take(5).toList();
+    final extra = tags.length - shown.length;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final t in shown)
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: _picking
+                  ? null
+                  : () => setState(() {
+                      final key = t.toLowerCase();
+                      if (!_selectedTags.remove(key)) {
+                        _selectedTags.add(key);
+                      }
+                    }),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: _selectedTags.contains(t.toLowerCase())
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : Theme.of(context).colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  t,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            ),
+          if (extra > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '+$extra',
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tagFilterBar() {
+    final stats = _allTagStats();
+    if (stats.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+        children: [
+          if (_selectedTags.isNotEmpty) ...[
+            ActionChip(
+              avatar: const Icon(Icons.clear, size: 16),
+              label: const Text('Xoá lọc'),
+              onPressed: () => setState(_selectedTags.clear),
+            ),
+            const SizedBox(width: 6),
+          ],
+          for (final entry in stats.entries) ...[
+            FilterChip(
+              label: Text('${entry.value.$1} (${entry.value.$2})'),
+              selected: _selectedTags.contains(entry.key),
+              onSelected: _picking
+                  ? null
+                  : (selected) => setState(() {
+                      if (selected) {
+                        _selectedTags.add(entry.key);
+                      } else {
+                        _selectedTags.remove(entry.key);
+                      }
+                    }),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _editTagsFor({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+  }) async {
+    final subs = entry?.subtitles ?? [?sub];
+    final initial = entry?.tags ?? sub?.tags ?? const <String>[];
+    final existingPool = _allTagStats().values.map((v) => v.$1).toList();
+    final savedTags = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => _TagEditDialog(
+        initialTags: initial,
+        suggestions: existingPool,
+      ),
+    );
+    if (savedTags == null || !mounted) return;
+    final normalized = normalizeFilmTags(savedTags);
+    for (final s in subs) {
+      final latest = await SubtitleStore.load(s.id);
+      if (latest != null) {
+        await SubtitleStore.save(latest.withTags(normalized));
+      }
+      ActiveWork.find(s.id)?.session.tags = normalized;
+    }
+    if (entry?.bookmark != null) {
+      await Bookmarks.update(entry!.bookmark!.url, tags: normalized);
+    }
+    if (mounted) await _reload(includeVideos: false);
+  }
+
+  Future<void> _editBatchTags(
+    List<SubsInfo> chosen,
+    List<Bookmark> saved,
+  ) async {
+    final existingTags = normalizeFilmTags([
+      for (final b in saved) ...b.tags,
+      for (final s in chosen) ...s.tags,
+    ]);
+    final delta = await showDialog<(List<String> add, Set<String> remove)>(
+      context: context,
+      builder: (_) => _BatchTagEditDialog(existingTags: existingTags),
+    );
+    if (delta == null) return;
+    final (toAdd, removeSelection) = delta;
+    if (toAdd.isEmpty && removeSelection.isEmpty) return;
+
+    List<String> applyDelta(List<String> current) => mergeFilmTags([
+      for (final t in current)
+        if (!removeSelection.contains(t.toLowerCase())) t,
+    ], toAdd);
+
+    for (final s in chosen) {
+      final latest = await SubtitleStore.load(s.id);
+      if (latest == null) continue;
+      final next = applyDelta(latest.tags);
+      await SubtitleStore.save(latest.withTags(next));
+      ActiveWork.find(s.id)?.session.tags = next;
+    }
+    if (saved.isNotEmpty) {
+      await Bookmarks.updateTagsMany(
+        saved.map((b) => b.url),
+        applyDelta,
+      );
+    }
+    if (mounted) {
+      setState(_picked.clear);
+      await _reload(includeVideos: false);
+    }
+  }
+
+  Future<void> _editVideoLinkFor({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+  }) async {
+    final subs = entry?.subtitles ?? [?sub];
+    final oldPage = entry?.page ?? sub!.page;
+    final oldSource =
+        subs.firstWhere((s) => s.source.isNotEmpty, orElse: () => subs.first)
+            .source;
+    final result = await showDialog<(String page, String source)>(
+      context: context,
+      builder: (_) => _VideoLinkDialog(
+        initialPage: oldPage,
+        initialSource: subs.isEmpty ? '' : oldSource,
+        showSourceField: subs.isNotEmpty,
+      ),
+    );
+    if (result == null || !mounted) return;
+    final (newPage, newSource) = result;
+    for (final s in subs) {
+      await ActiveWork.stop(ActiveWork.find(s.id)?.session);
+      final latest = await SubtitleStore.load(s.id);
+      if (latest != null) {
+        await SubtitleStore.save(
+          latest.withLink(page: newPage, source: newSource),
+        );
+      }
+    }
+    if (entry?.bookmark != null) {
+      await Bookmarks.replaceUrl(oldPage, newPage);
+    }
+    if (mounted) await _reload(includeVideos: false);
+  }
+
   List<SavedLibraryEntry> get _visibleEntries => _entries
       .where(
         (e) =>
             e.matches(_query) &&
+            _matchesTags(e.tags) &&
             switch (_filter) {
               'subtitles' => e.subtitles.isNotEmpty,
               'unclassified' => e.folder.isEmpty,
@@ -2503,7 +2773,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         Expanded(
           child: ClearableField(
             controller: _search,
-            hint: 'Tìm tên, địa chỉ hoặc thư mục',
+            hint: 'Tìm tên, mã, tag, link hoặc thư mục',
             prefixIcon: const Icon(Icons.search),
             onChanged: (v) => setState(() => _query = v),
           ),
@@ -2622,7 +2892,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           scopeEntries: inside,
         ),
       );
-      if (_expanded.contains(folder) || _query.trim().isNotEmpty) {
+      if (_expanded.contains(folder) ||
+          _query.trim().isNotEmpty ||
+          _selectedTags.isNotEmpty) {
         if (inside.isEmpty) {
           rows.add(
             () => const FolderGroupEntry(
@@ -2910,6 +3182,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               ],
               const PopupMenuItem(value: 'open', child: Text('Mở các trang')),
               const PopupMenuItem(
+                value: 'tags',
+                child: Text('Gắn / sửa tag hàng loạt…'),
+              ),
+              const PopupMenuItem(
                 value: 'folder',
                 child: Text('Chuyển vào thư mục…'),
               ),
@@ -3094,7 +3370,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                     final rows = _rows(web);
                     return Column(
                       children: [
-                        if (widget.includeBookmarks) _searchHeader(),
+                        if (widget.includeBookmarks) ...[
+                          _searchHeader(),
+                          _tagFilterBar(),
+                        ],
                         Expanded(
                           child: MediaBrowser(
                             rows: rows,
@@ -3898,6 +4177,318 @@ class _RevisionJobsCards extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _TagEditDialog extends StatefulWidget {
+  const _TagEditDialog({
+    required this.initialTags,
+    required this.suggestions,
+  });
+
+  final List<String> initialTags;
+  final List<String> suggestions;
+
+  @override
+  State<_TagEditDialog> createState() => _TagEditDialogState();
+}
+
+class _TagEditDialogState extends State<_TagEditDialog> {
+  late final _tags = List<String>.of(widget.initialTags);
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _addInput() {
+    final parsed = _controller.text
+        .split(RegExp(r'[,;|]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty);
+    setState(() {
+      final merged = mergeFilmTags(_tags, parsed);
+      _tags
+        ..clear()
+        ..addAll(merged);
+      _controller.clear();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentLower = {for (final t in _tags) t.toLowerCase()};
+    final suggestions = [
+      for (final candidate in widget.suggestions)
+        if (!currentLower.contains(candidate.toLowerCase())) candidate,
+    ];
+    return AlertDialog(
+      title: const Text('Gắn / sửa tag'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_tags.isEmpty)
+                const Text('Chưa có tag nào.')
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (var i = 0; i < _tags.length; i++)
+                      InputChip(
+                        label: Text(_tags[i]),
+                        onDeleted: () => setState(() => _tags.removeAt(i)),
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      decoration: const InputDecoration(
+                        hintText: 'Nhập tag (phân cách bằng dấu phẩy)',
+                        border: OutlineInputBorder(),
+                      ),
+                      onSubmitted: (_) => _addInput(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Thêm tag',
+                    icon: const Icon(Icons.add),
+                    onPressed: _addInput,
+                  ),
+                ],
+              ),
+              if (suggestions.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Chọn nhanh tag có sẵn:',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final s in suggestions.take(24))
+                      ActionChip(
+                        label: Text(s),
+                        onPressed: () => setState(() {
+                          final merged = mergeFilmTags(_tags, [s]);
+                          _tags
+                            ..clear()
+                            ..addAll(merged);
+                        }),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_controller.text.trim().isNotEmpty) _addInput();
+            Navigator.pop(context, List<String>.of(_tags));
+          },
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
+}
+
+class _BatchTagEditDialog extends StatefulWidget {
+  const _BatchTagEditDialog({required this.existingTags});
+
+  final List<String> existingTags;
+
+  @override
+  State<_BatchTagEditDialog> createState() => _BatchTagEditDialogState();
+}
+
+class _BatchTagEditDialogState extends State<_BatchTagEditDialog> {
+  final _addCtrl = TextEditingController();
+  final _removeSelection = <String>{};
+
+  @override
+  void dispose() {
+    _addCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Gắn / sửa tag hàng loạt'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _addCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Thêm tag mới (cách nhau dấu phẩy)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (widget.existingTags.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Chạm tag để gỡ khỏi các mục đã chọn:',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final t in widget.existingTags)
+                      FilterChip(
+                        label: Text(t),
+                        selected: _removeSelection.contains(t.toLowerCase()),
+                        onSelected: (sel) => setState(() {
+                          final k = t.toLowerCase();
+                          if (sel) {
+                            _removeSelection.add(k);
+                          } else {
+                            _removeSelection.remove(k);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final toAdd = normalizeFilmTags(
+              _addCtrl.text.split(RegExp(r'[,;|]+')).map((e) => e.trim()),
+            );
+            Navigator.pop(context, (toAdd, Set<String>.of(_removeSelection)));
+          },
+          child: const Text('Áp dụng'),
+        ),
+      ],
+    );
+  }
+}
+
+class _VideoLinkDialog extends StatefulWidget {
+  const _VideoLinkDialog({
+    required this.initialPage,
+    required this.initialSource,
+    required this.showSourceField,
+  });
+
+  final String initialPage;
+  final String initialSource;
+  final bool showSourceField;
+
+  @override
+  State<_VideoLinkDialog> createState() => _VideoLinkDialogState();
+}
+
+class _VideoLinkDialogState extends State<_VideoLinkDialog> {
+  late final _pageCtrl = TextEditingController(text: widget.initialPage);
+  late final _sourceCtrl = TextEditingController(text: widget.initialSource);
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    _sourceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Sửa link video'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _pageCtrl,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: 'Địa chỉ trang web',
+                hintText: 'https://…',
+                errorText: _errorText,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            if (widget.showSourceField) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _sourceCtrl,
+                autocorrect: false,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'Link luồng video (tuỳ chọn)',
+                  hintText: 'Để trống để xoá link luồng cũ',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final nextPage = _pageCtrl.text.trim();
+            final uri = Uri.tryParse(nextPage);
+            final validHttp =
+                uri != null &&
+                {'http', 'https'}.contains(uri.scheme.toLowerCase()) &&
+                uri.host.isNotEmpty;
+            if (!validHttp && !isMediaPage(nextPage)) {
+              setState(
+                () => _errorText = 'Nhập link hợp lệ (http:// hoặc https://)',
+              );
+              return;
+            }
+            Navigator.pop(context, (nextPage, _sourceCtrl.text.trim()));
+          },
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }
