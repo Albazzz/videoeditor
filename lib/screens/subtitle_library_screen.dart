@@ -849,6 +849,182 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (mounted) await _reload(includeVideos: false);
   }
 
+  Future<void> _relistenMany(List<SubsInfo> targets) async {
+    final eligible = [
+      for (final s in targets)
+        if (_audio.containsKey(s.id) && !s.imported) s,
+    ];
+    if (eligible.isEmpty) {
+      toast(context, 'Chưa có âm thanh lưu sẵn để nghe lại');
+      return;
+    }
+    if (eligible.length == 1) {
+      await _relistenSaved(eligible.single);
+      if (mounted) setState(() => _picked.remove(eligible.single.id));
+      return;
+    }
+    final totalBytes = eligible.fold<int>(
+      0,
+      (sum, s) => sum + (_audio[s.id] ?? 0),
+    );
+    if (!await confirmMany(
+      context,
+      'Nghe & dịch lại ${eligible.length} phim từ âm thanh đã lưu?',
+      'Giữ nguyên ${_size(totalBytes)} âm thanh đã lưu trên máy, nhận dạng lại '
+          'từ đầu và dịch mới trong nền (không tải lại âm thanh từ web).',
+    )) {
+      return;
+    }
+    for (final info in eligible) {
+      await ActiveWork.stop(ActiveWork.find(info.id)?.session);
+      final latest = await SubtitleStore.load(info.id);
+      if (latest == null || !mounted) continue;
+      await SubtitleStore.save(
+        SavedSubs(
+          id: latest.id,
+          title: latest.title,
+          page: latest.page,
+          source: latest.source,
+          language: latest.language,
+          updated: DateTime.now(),
+          cues: const [],
+          covered: const [],
+          duration: latest.duration,
+          complete: false,
+          imported: false,
+          pageTitle: latest.pageTitle,
+          filmContext: latest.filmContext,
+        ),
+      );
+      if (mounted) await _resume(info);
+    }
+    if (mounted) {
+      setState(_picked.clear);
+      await _reload(includeVideos: false);
+    }
+  }
+
+  Future<void> _openQuickRedoSheet(
+    List<SubsInfo> targets, {
+    List<Bookmark> saved = const [],
+  }) async {
+    final retranslateTargets = [
+      for (final s in targets)
+        if (s.lines > 0 && !s.imported) s,
+    ];
+    final relistenTargets = [
+      for (final s in targets)
+        if (_audio.containsKey(s.id) && !s.imported) s,
+    ];
+    final openUrls = <String>{
+      for (final b in saved)
+        if (_canOpen(b.url)) b.url,
+      for (final s in targets)
+        if (_canOpen(s.page)) s.page,
+    }.toList();
+    if (retranslateTargets.isEmpty &&
+        relistenTargets.isEmpty &&
+        openUrls.isEmpty) {
+      toast(context, 'Không có mục nào phù hợp để làm lại');
+      return;
+    }
+    final relistenBytes = relistenTargets.fold<int>(
+      0,
+      (sum, s) => sum + (_audio[s.id] ?? 0),
+    );
+    final countLabel = targets.isNotEmpty
+        ? '${targets.length} phụ đề'
+        : '${saved.length} trang';
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  'Làm lại nhanh ($countLabel)',
+                  style: Theme.of(ctx).textTheme.titleMedium,
+                ),
+                subtitle: const Text(
+                  'Chọn cách làm lại cho các mục đã chọn',
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.translate),
+                enabled: retranslateTargets.isNotEmpty,
+                title: const Text('Dịch lại bằng AI (giữ câu gốc)'),
+                subtitle: Text(
+                  retranslateTargets.isEmpty
+                      ? 'Chưa có câu gốc để dịch lại'
+                      : '${retranslateTargets.length} bộ · giữ lời thoại & âm thanh, tự tóm tắt nếu thiếu',
+                ),
+                onTap: retranslateTargets.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, 'retranslate'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.graphic_eq),
+                enabled: relistenTargets.isNotEmpty,
+                title: const Text('Nghe & dịch lại từ âm thanh đã giữ'),
+                subtitle: Text(
+                  relistenTargets.isEmpty
+                      ? 'Chưa có âm thanh giữ sẵn trên máy'
+                      : '${relistenTargets.length} bộ · ${_size(relistenBytes)} · chạy nền',
+                ),
+                onTap: relistenTargets.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, 'relisten'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.refresh),
+                enabled: openUrls.isNotEmpty,
+                title: const Text('Mở trang làm lại từ đầu'),
+                subtitle: Text(
+                  openUrls.isEmpty
+                      ? 'Không có liên kết trang web nguồn'
+                      : 'Mở lại ${openUrls.length} trang web nguồn để làm mới',
+                ),
+                onTap: openUrls.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, 'fresh'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'retranslate':
+        if (retranslateTargets.length == 1) {
+          await _retranslateSaved(retranslateTargets.single);
+        } else {
+          await _retranslateMany(retranslateTargets);
+          if (mounted) setState(_picked.clear);
+        }
+      case 'relisten':
+        await _relistenMany(relistenTargets);
+      case 'fresh':
+        if (targets.length == 1 && _canOpen(targets.single.page)) {
+          if (await restartSubtitles(
+            context,
+            targets.single,
+            lines: targets.single.lines,
+          )) {
+            await _reload();
+          }
+        } else if (openUrls.isNotEmpty) {
+          requestOpenPages(openUrls);
+          setState(_picked.clear);
+        }
+    }
+  }
+
   Future<void> _relistenSaved(SubsInfo info) async {
     if (!await confirmMany(
       context,
@@ -905,6 +1081,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _retranslateSaved(s);
       case 'relisten':
         await _relistenSaved(s);
+      case 'quick_redo':
+        await _openQuickRedoSheet([s]);
       case 'prefer':
         final session = ActiveWork.find(s.id)?.session;
         if (session != null) session.preferred = !session.preferred;
@@ -1596,6 +1774,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
 
   List<PopupMenuEntry<String>> _subtitleMenu(SavedLibraryEntry e) => [
     const PopupMenuDivider(),
+    const PopupMenuItem(value: 'quick_redo', child: Text('Làm lại nhanh…')),
     const PopupMenuItem(value: 'view', child: Text('Xem / sửa phụ đề')),
     if (e.subtitles.any((s) => s.canResume && ActiveWork.find(s.id) == null))
       const PopupMenuItem(value: 'resume', child: Text('Làm tiếp phụ đề')),
@@ -1700,6 +1879,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     if (action == 'pick_delete_subs') {
       await _pickDeleteEntrySubs(e);
+      return;
+    }
+    if (action == 'quick_redo') {
+      await _openQuickRedoSheet(
+        e.subtitles,
+        saved: e.bookmark == null ? const [] : [e.bookmark!],
+      );
       return;
     }
     if (!action.startsWith('page:')) {
@@ -1896,6 +2082,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               itemBuilder: (_) => [
                 if (entry != null) ..._pageMenu(entry),
                 if (entry == null) ...[
+                  if (!s.imported &&
+                      (s.lines > 0 || audio != null || web))
+                    const PopupMenuItem(
+                      value: 'quick_redo',
+                      child: Text('Làm lại nhanh…'),
+                    ),
                   const PopupMenuItem(
                     value: 'picture',
                     child: Text('Đổi ảnh đại diện'),
@@ -2642,6 +2834,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           ),
         ),
         actions: [
+          if (chosen.isNotEmpty || _pickedBookmarks.isNotEmpty)
+            IconButton(
+              tooltip: 'Làm lại nhanh',
+              icon: const Icon(Icons.replay),
+              onPressed: () =>
+                  _openQuickRedoSheet(chosen, saved: _pickedBookmarks),
+            ),
           if (canResume)
             IconButton(
               tooltip: 'Làm tiếp',
