@@ -81,7 +81,12 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
     final cleaning = SubtitleSession.cleanLeftovers();
     appSettings
         .load()
-        .then((_) => cleaning)
+        .then((_) {
+          BackgroundSubtitles.instance.setNativeAllowed(
+            appSettings.nativeProgress,
+          );
+          return cleaning;
+        })
         .then((_) => Future<void>.delayed(const Duration(seconds: 2)))
         .then((_) => carryOnUnfinished(autoStart: appSettings.autoCarryOn))
         .catchError((Object e) {
@@ -114,7 +119,7 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      BackgroundSubtitles.instance.refreshNative();
+      BackgroundSubtitles.instance.refreshNative(fromResume: true);
       unawaited(MediaRelay.instance.checkAfterResume());
     }
     // Leaving the app locks it again, unless asking is turned off.

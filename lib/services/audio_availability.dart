@@ -13,7 +13,14 @@ class AudioAvailability {
   final double duration;
   final double? endOfAudio;
 
-  double get total => endOfAudio ?? (duration.isFinite ? duration : 0);
+  double get total {
+    final d = duration.isFinite && duration > 0 ? duration : 0.0;
+    final e = endOfAudio;
+    if (e == null) return d;
+    if (d > 0 && e < d - 15) return d;
+    return e;
+  }
+
   double get seconds => ranges.fold(0, (sum, r) {
     final end = total > 0 ? math.min(total, r.$2) : r.$2;
     return sum + math.max(0, end - r.$1);

@@ -218,10 +218,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(filmContext);
     }
-    _planning =
-        appSettings.filmPlanning &&
-        filmContext.isEmpty &&
-        canSummarize;
+    _planning = appSettings.filmPlanning && filmContext.isEmpty && canSummarize;
     cues.addAll(saved?.cues ?? initialCues);
     _covered.addAll(saved?.covered ?? initialCovered);
   }
@@ -245,8 +242,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       _translator is OpenRouterTranslator ||
       (_ownsTranslator &&
           (appSettings.resolveSummaryTarget()?.configured ?? false));
-  String get translatorModelName =>
-      _translator is OpenRouterTranslator ? (_translator as OpenRouterTranslator).model : '';
+  String get translatorModelName => _translator is OpenRouterTranslator
+      ? (_translator as OpenRouterTranslator).model
+      : '';
   String get configuredSummaryModel {
     if (_ownsTranslator) {
       final m = appSettings.resolveSummaryTarget()?.model;
@@ -276,6 +274,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed || stopped) return;
     _planning = false;
     awaitingApproval = false;
+    if (!_elapsed.isRunning && _started) _elapsed.start();
     summaryNote = '';
     if (value != null) {
       filmContext = value.trim();
@@ -301,7 +300,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     String? apiKey,
     String? endpoint,
     String? prompt,
-  })? _resolveSummaryExecution({
+  })?
+  _resolveSummaryExecution({
     String? modelOverride,
     AiProvider? providerOverride,
     String? apiKeyOverride,
@@ -438,6 +438,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       summaryModelUsed = exec.model;
       cueRevision++;
       awaitingApproval = true;
+      _elapsed.stop();
       _set('Đã tóm tắt lại — chờ duyệt để bắt đầu dịch');
     } catch (e) {
       if (_disposed || stopped) return;
@@ -501,6 +502,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _planning = false;
         if (_requireApproval) {
           awaitingApproval = true;
+          _elapsed.stop();
           _set('Đã tóm tắt xong — chờ bạn duyệt bối cảnh để dịch');
         } else {
           readyToTranslate = true;
@@ -510,6 +512,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _planning = false;
         if (_requireApproval) {
           awaitingApproval = true;
+          _elapsed.stop();
           summaryNote =
               'Chưa tóm tắt được tự động ($e). Bạn có thể sửa/tóm tắt lại hoặc bấm Duyệt để dịch ngay.';
           _set('Chưa tóm tắt được — chờ bạn duyệt để dịch');
@@ -537,12 +540,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   FullAudioDownload? _download;
   List<RetainedAudioChunk> _partial = const [];
   final _elapsed = Stopwatch();
+  final _translationClock = Stopwatch();
   final _recognizing = Stopwatch();
   bool _firstLine = false, _firstTranslation = false, _loggedFinish = false;
-  void _timing(String step) => AppLog.i(
-    'tốc độ',
-    '$step · ${_elapsed.elapsedMilliseconds} ms từ lúc bắt đầu',
-  );
+  void _timing(String step, {String? extra}) {
+    final who = audioTitle.trim().isNotEmpty ? audioTitle.trim() : videoId;
+    final prefix = who.isEmpty ? '' : '$who · ';
+    AppLog.i(
+      'tốc độ',
+      '$prefix$step · ${_elapsed.elapsedMilliseconds} ms từ lúc bắt đầu'
+          '${extra == null || extra.isEmpty ? '' : ' · $extra'}',
+    );
+  }
+
   Future<void>? _audioTask;
   RetainedAudioLease? _retainedInput;
   bool needsAudioSource = false;
@@ -1008,6 +1018,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         }
         _schedule();
       },
+      isExpired: () => _proxy?.expired ?? false,
+      proxyError: () => _proxy?.lastError ?? '',
       onStatus: (message) {
         if (!_disposed && !stopped && !_useSavedAudio) _set(message);
       },
@@ -1189,6 +1201,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
 
   void _queueCue(Cue cue, String lang) {
     if (_holdTranslation) return;
+    if (!_translationClock.isRunning) _translationClock.start();
     final key = '$lang|${cue.source}';
     final id = (cue.start, cue.source);
     if (stopped ||
@@ -1220,7 +1233,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         if (text != null && text != cue.source) {
           if (!_firstTranslation) {
             _firstTranslation = true;
-            _timing('Câu dịch đầu tiên');
+            _timing(
+              'Câu dịch đầu tiên',
+              extra:
+                  '${_translationClock.elapsedMilliseconds} ms từ lúc gửi dịch',
+            );
           }
           _replaceText(cue.start, cue.source, text);
         }
@@ -1257,7 +1274,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       _failedTranslations.add('$lang|${c.source}');
       _lastTranslateError = '$e';
       if (_translateFailures <= 3 || _translateFailures % 25 == 0) {
-        AppLog.e('dịch', _lastTranslateError);
+        if (_lastTranslateError.toLowerCase().contains('bad file descriptor')) {
+          AppLog.i('dịch', _lastTranslateError);
+        } else {
+          AppLog.e('dịch', _lastTranslateError);
+        }
       }
       if (e is OpenRouterError && e.account && !_changingEngine) {
         _changingEngine = true;
@@ -1315,6 +1336,17 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     final proxy = _proxy ??= await HlsProxy.start(
       headers,
       credentialOrigin: Uri.parse(input),
+      refreshPlaylist: () async {
+        final live = _liveInput ?? this.input;
+        final liveHeaders = _liveHeaders ?? this.headers;
+        if (!live.startsWith('http')) return null;
+        final (nextUrl, _) = await resolveAudioStream(
+          live,
+          liveHeaders,
+          language: language == 'auto' ? '' : language,
+        );
+        return nextUrl;
+      },
     );
     if (_disposed || stopped || _useSavedAudio) {
       await proxy.close();
@@ -1825,8 +1857,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     if ((t - _seekTarget).abs() >= 2) _outOfRange = 0;
     _seekTarget = t;
-    if (++_outOfRange < 3 ||
-        now.difference(_lastSeekRestart).inSeconds < 3) {
+    if (++_outOfRange < 3 || now.difference(_lastSeekRestart).inSeconds < 3) {
       return;
     }
     _pendingSeekConfirm = false;

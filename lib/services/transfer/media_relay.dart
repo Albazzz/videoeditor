@@ -30,7 +30,14 @@ class MediaRelay {
     _http.connectionFactory = (uri, proxyHost, proxyPort) {
       final mark = Zone.current[_connectionMarker] as void Function()?;
       mark?.call();
-      return Socket.startConnect(proxyHost ?? uri.host, proxyPort ?? uri.port);
+      final host = proxyHost ?? uri.host;
+      final port =
+          proxyPort ??
+          (uri.hasPort ? uri.port : (uri.isScheme('https') ? 443 : 80));
+      if (uri.isScheme('https') && proxyHost == null) {
+        return SecureSocket.startConnect(host, port);
+      }
+      return Socket.startConnect(host, port);
     };
   }
   static final instance = MediaRelay._();
@@ -278,10 +285,7 @@ class MediaRelay {
       await body.cancel();
     }
     final rawBody = utf8.decode(bytes.takeBytes(), allowMalformed: true);
-    final detail = R2Error.fromXml(
-      rawBody,
-      status: response.statusCode,
-    );
+    final detail = R2Error.fromXml(rawBody, status: response.statusCode);
     final rawMessage = detail.message.isNotEmpty
         ? detail.message
         : response.headers.value('x-amz-error-message') ??

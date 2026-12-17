@@ -47,6 +47,23 @@ class BackgroundSubtitles {
   String? _sent;
   bool _cancelling = false;
   bool _blocked = false;
+  bool _loggedDenied = false;
+  bool _nativeAllowed = true;
+
+  bool get permissionDenied => _blocked;
+  bool get nativeAllowed => _nativeAllowed;
+
+  void setNativeAllowed(bool value) {
+    _nativeAllowed = value;
+    if (value) {
+      _blocked = false;
+      _sent = null;
+      if (_enabled) _send();
+    } else {
+      _soon?.cancel();
+      _soon = null;
+    }
+  }
 
   void initialize({
     required Future<void> Function() onCancel,
@@ -119,10 +136,11 @@ class BackgroundSubtitles {
     _publish(immediate: true);
   }
 
-  void refreshNative() {
+  void refreshNative({bool fromResume = false}) {
+    if (fromResume && (_blocked || !_nativeAllowed)) return;
     _blocked = false;
     _sent = null;
-    if (_enabled) _send();
+    if (_enabled && _nativeAllowed) _send();
   }
 
   void _publish({bool immediate = false}) {
@@ -155,23 +173,27 @@ class BackgroundSubtitles {
   }
 
   void _send() {
-    if (_cancelling || _blocked) return;
+    if (_cancelling || _blocked || !_nativeAllowed) return;
     final snapshot = state.value;
     final signature =
         '${snapshot.completed}/${snapshot.total}/${snapshot.active}/${snapshot.progress}';
     if (_sent == signature) return;
     _sent = signature;
     _sending = _sending.then((_) async {
-      if (_blocked) return;
+      if (_blocked || !_nativeAllowed) return;
       try {
         await _channel.invokeMethod<void>('update', snapshot.payload);
       } on MissingPluginException {
         // Desktop and older builds still show the in-app count.
       } on PlatformException catch (e) {
         if (e.code == 'subtitle_progress') {
-          if (!_blocked) {
-            _blocked = true;
-            AppLog.e('sub nền', 'Chưa cập nhật được thông báo: $e');
+          _blocked = true;
+          if (!_loggedDenied) {
+            _loggedDenied = true;
+            AppLog.i(
+              'sub nền',
+              'Chưa bật quyền tiến trình nền: ${e.message ?? e.code}',
+            );
           }
           return;
         }

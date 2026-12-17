@@ -8,14 +8,23 @@ import 'video_pipeline.dart';
 
 enum DownloadIssue { network, expired, slow, other }
 
+class ExpiredAudioException extends StateError {
+  ExpiredAudioException([
+    super.message = 'Link phim đã hết hạn: mở lại trang để làm tiếp',
+  ]);
+}
+
 DownloadIssue downloadIssue(String raw) {
   final s = raw.toLowerCase();
-  if (RegExp(r'401|403|404|410|invalid data|text/html|<html').hasMatch(s)) {
+  if (RegExp(
+    r'401|403|404|410|invalid data|text/html|<html|hết hạn',
+  ).hasMatch(s)) {
     return DownloadIssue.expired;
   }
-  if (RegExp(r'429|503|chậm').hasMatch(s)) return DownloadIssue.slow;
+  if (RegExp(r'429|503|chậm|chưa tải đủ').hasMatch(s))
+    return DownloadIssue.slow;
   if (RegExp(
-    r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error|content size below|broken pipe|end of file|reset by peer',
+    r'timeout|60 giây|socket|connection|network|resolve host|failed host|timed out|502|504|i/o error|content size below|broken pipe|end of file|reset by peer|kết thúc sớm',
   ).hasMatch(s)) {
     return DownloadIssue.network;
   }
@@ -41,6 +50,8 @@ class FullAudioDownload {
     this.hidden = false,
     this.retryDelay,
     this.onChunks,
+    this.isExpired,
+    this.proxyError,
   });
 
   final String videoId;
@@ -58,6 +69,8 @@ class FullAudioDownload {
   final bool hidden;
   final Duration? retryDelay;
   final void Function(List<RetainedAudioChunk>)? onChunks;
+  final bool Function()? isExpired;
+  final String Function()? proxyError;
   final _cancelled = Completer<void>();
   AudioFeed? _feed;
   Future<RetainedAudioLease?>? _task;
@@ -193,7 +206,12 @@ class FullAudioDownload {
             await _wait(const Duration(milliseconds: 250));
           }
           if (cancelled) return null;
+          if (isExpired?.call() == true) {
+            throw ExpiredAudioException();
+          }
           if (feed.error?.isNotEmpty == true) throw StateError(feed.error!);
+          final pErr = proxyError?.call() ?? '';
+          if (pErr.isNotEmpty) throw StateError(pErr);
           // Only a successful extraction aimed at the true tail proves EOF.
           if (audio.endOfAudio == null &&
               (gap.$2 == null ||
@@ -201,10 +219,21 @@ class FullAudioDownload {
             await archive.recordRunEnd(gen, gap.$1, videoDuration: duration());
           }
           final after = await _inspect();
-          if (!after.complete && after.seconds <= before + .001) {
+          final boundedGapDone =
+              gap.$2 != null &&
+              (duration() <= 0 || gap.$2! < duration() - 15) &&
+              after.seconds >= gap.$2! - 1;
+          if (after.complete || boundedGapDone) {
+            failures = 0;
+          } else if (after.seconds <= before + .001) {
             throw StateError('Nguồn kết thúc nhưng chưa tải đủ âm thanh');
+          } else {
+            // Partial progress still leaves missing tail: back off instead of
+            // restarting ffmpeg immediately in a loop.
+            throw StateError('Nguồn kết thúc sớm khi chưa tải đủ âm thanh');
           }
-          failures = 0;
+        } on ExpiredAudioException {
+          rethrow;
         } catch (e) {
           if (cancelled) return null;
           onRetry?.call('$e');

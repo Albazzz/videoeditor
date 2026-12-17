@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../services/app_settings.dart';
+import '../services/background_subtitles.dart';
 import '../services/model_store.dart';
 import '../services/pc_link.dart';
 import '../widgets/common.dart';
@@ -272,6 +275,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             value: appSettings.parallelSubtitles,
             onChanged: appSettings.setParallelSubtitles,
           ),
+          if (Platform.isIOS || Platform.isAndroid)
+            SwitchListTile(
+              title: const Text('Thông báo tiến trình nền của hệ thống'),
+              subtitle: Text(
+                BackgroundSubtitles.instance.permissionDenied
+                    ? 'Hệ thống chưa cấp quyền hiển thị tiến trình nền. Bật lại để thử.'
+                    : 'Hiện tiến trình làm phụ đề khi rời khỏi app',
+              ),
+              value:
+                  appSettings.nativeProgress &&
+                  !BackgroundSubtitles.instance.permissionDenied,
+              onChanged: (v) {
+                appSettings.setNativeProgress(v);
+                BackgroundSubtitles.instance.setNativeAllowed(v);
+                setState(() {});
+              },
+            ),
           ListTile(
             title: const Text('Độ nhạy nghe'),
             subtitle: Text(

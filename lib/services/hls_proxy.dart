@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'app_log.dart';
 import 'net.dart';
@@ -16,8 +16,24 @@ import 'net.dart';
 /// every piece is fetched through it, cuts the picture off the front, and
 /// adds the page's headers (cookies, referer) to every request.
 class HlsProxy {
-  HlsProxy._(this._server, this._headers, this._credentialOrigin);
+  HlsProxy._(
+    this._server,
+    this._headers,
+    this._credentialOrigin, {
+    this.refreshPlaylist,
+    this.notFoundDelay = const Duration(milliseconds: 300),
+  });
   Uri? _credentialOrigin;
+  final Future<String?> Function()? refreshPlaylist;
+  final Duration notFoundDelay;
+
+  /// Hosts whose MP4 servers drop parallel Range connections or return
+  /// inconsistent ranges; future reads use a single sequential connection.
+  static final sequentialHosts = <String>{};
+
+  @visibleForTesting
+  static void resetSequentialHosts() => sequentialHosts.clear();
+
   final _signer = Hmac(
     sha256,
     List<int>.generate(32, (_) => Random.secure().nextInt(256)),
@@ -29,6 +45,7 @@ class HlsProxy {
   final Map<String, String> _headers;
   int stripped = 0;
   bool _closed = false;
+  bool expired = false;
 
   /// What went wrong last, for the details panel.
   String lastError = '';
@@ -36,9 +53,17 @@ class HlsProxy {
   static Future<HlsProxy> start(
     Map<String, String> headers, {
     Uri? credentialOrigin,
+    Future<String?> Function()? refreshPlaylist,
+    Duration notFoundDelay = const Duration(milliseconds: 300),
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final proxy = HlsProxy._(server, Map.of(headers), credentialOrigin);
+    final proxy = HlsProxy._(
+      server,
+      Map.of(headers),
+      credentialOrigin,
+      refreshPlaylist: refreshPlaylist,
+      notFoundDelay: notFoundDelay,
+    );
     server.listen(proxy._handle);
     return proxy;
   }
@@ -106,12 +131,20 @@ class HlsProxy {
         return;
       }
       if (status != 200) {
-        lastError = 'máy chủ trả $status';
-        AppLog.e('relay', 'Máy chủ trả $status cho ${AppLog.url(target)}');
+        if (kind == 's' && (status == 404 || status == 410)) {
+          lastError = expired
+              ? 'Link phim đã hết hạn: mở lại trang để làm tiếp'
+              : 'máy chủ trả $status';
+        } else {
+          lastError = 'máy chủ trả $status';
+          AppLog.e('relay', 'Máy chủ trả $status cho ${AppLog.url(target)}');
+        }
         await req.response.close();
         return;
       }
       if (kind == 'p') {
+        _lastPlaylist = res.url ?? uri;
+        _lastSegments.clear();
         req.response.headers.contentType = ContentType(
           'application',
           'vnd.apple.mpegurl',
@@ -123,6 +156,7 @@ class HlsProxy {
             res.url ?? uri,
             playlistUrl: (u) => _local('p', u),
             segmentUrl: (u) {
+              _lastSegments.add(u);
               if (previous != null) _following[previous!] = u;
               previous = u;
               return _local('s', u);
@@ -157,31 +191,205 @@ class HlsProxy {
 
   /// The piece after each piece, from the playlists seen.
   final _following = <String, String>{};
+  final _deadSegments = <String, int>{};
+  final _remappedSegments = <String, String>{};
+  final _lastSegments = <String>[];
+  final _missCounts = <(int, String), int>{};
+  final _missSample = <(int, String), String>{};
+  Uri? _lastPlaylist;
+  int _consecutive404 = 0;
+  bool _playlistRefreshed = false;
+  Future<bool>? _refreshingPlaylist;
   DateTime _slowNoted = DateTime(0);
 
+  void _recordMiss(int status, Uri uri) {
+    final key = (status, uri.host);
+    _missCounts[key] = (_missCounts[key] ?? 0) + 1;
+    _missSample.putIfAbsent(key, () => AppLog.url(uri.toString()));
+  }
+
+  void _flushMissLogs() {
+    if (_missCounts.isEmpty) return;
+    for (final entry in _missCounts.entries) {
+      final sample = _missSample[entry.key] ?? entry.key.$2;
+      AppLog.e('relay', 'Đoạn $sample ${entry.key.$1} ×${entry.value}');
+    }
+    _missCounts.clear();
+    _missSample.clear();
+  }
+
+  Future<bool> _tryReloadPlaylist() => _refreshingPlaylist ??=
+      _doReloadPlaylist().whenComplete(() => _refreshingPlaylist = null);
+
+  Future<bool> _doReloadPlaylist() async {
+    if (_playlistRefreshed || _closed) return false;
+    _playlistRefreshed = true;
+    final candidates = <Uri>[];
+    if (_lastPlaylist != null) candidates.add(_lastPlaylist!);
+    if (refreshPlaylist != null) {
+      try {
+        final fresh = await refreshPlaylist!();
+        if (fresh != null && fresh.isNotEmpty) {
+          final parsed = Uri.tryParse(fresh);
+          if (parsed != null && parsed != _lastPlaylist) {
+            candidates.add(parsed);
+          }
+        }
+      } catch (_) {}
+    }
+    for (final playlistUri in candidates) {
+      if (_closed) return false;
+      try {
+        final origin = _credentialOrigin ?? playlistUri;
+        final res = await Net.fetch(
+          playlistUri,
+          Net.headersFor(origin, playlistUri, _headers),
+          timeout: const Duration(seconds: 30),
+        );
+        if (res.status != 200) continue;
+        final nextSegments = <String>[];
+        String? previous;
+        rewritePlaylist(
+          utf8.decode(res.bytes, allowMalformed: true),
+          res.url ?? playlistUri,
+          playlistUrl: (u) => u,
+          segmentUrl: (u) {
+            nextSegments.add(u);
+            if (previous != null) _following[previous!] = u;
+            previous = u;
+            return u;
+          },
+        );
+        if (nextSegments.isEmpty) continue;
+        final oldSnapshot = List.of(_lastSegments);
+        var changed = false;
+        final count = min(oldSnapshot.length, nextSegments.length);
+        for (var i = 0; i < count; i++) {
+          if (oldSnapshot[i] != nextSegments[i]) {
+            _remappedSegments[oldSnapshot[i]] = nextSegments[i];
+            _deadSegments.remove(nextSegments[i]);
+            changed = true;
+          }
+        }
+        // Only treat the refresh as valid when the playlist actually gave
+        // new segment URLs (not the same expired ones).
+        if (changed) {
+          _lastPlaylist = res.url ?? playlistUri;
+          _lastSegments
+            ..clear()
+            ..addAll(nextSegments);
+          _consecutive404 = 0;
+          AppLog.i(
+            'relay',
+            'Đã tải lại danh sách phát HLS vì đoạn trả 404 (${AppLog.url(playlistUri.toString())})',
+          );
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
   Future<NetResponse> _segment(Uri uri, Map<String, String> headers) async {
-    final key = uri.toString();
-    final piece = _pieces[key] ??= _fetchPiece(uri, headers);
-    var next = _following[key];
-    for (var i = 0; i < _window && next != null; i++) {
-      if (next == key) break;
-      if (!_pieces.containsKey(next)) {
+    final originalKey = uri.toString();
+    final effectiveKey = _remappedSegments[originalKey] ?? originalKey;
+    final deadStatus = _deadSegments[effectiveKey];
+    if (deadStatus != null) {
+      return NetResponse(deadStatus, Uint8List(0), const {});
+    }
+    if (expired) {
+      return NetResponse(404, Uint8List(0), const {});
+    }
+    final effectiveUri = effectiveKey == originalKey
+        ? uri
+        : Uri.parse(effectiveKey);
+    final effectiveHeaders = effectiveKey == originalKey
+        ? headers
+        : Net.headersFor(
+            _credentialOrigin ?? effectiveUri,
+            effectiveUri,
+            _headers,
+          );
+
+    final piece = _pieces[effectiveKey] ??= _fetchSegmentWithRetry(
+      originalKey,
+      effectiveUri,
+      effectiveHeaders,
+    );
+    var next = _following[effectiveKey] ?? _following[originalKey];
+    for (var i = 0; i < _window && next != null && !expired; i++) {
+      if (next == originalKey || next == effectiveKey) break;
+      final mappedNext = _remappedSegments[next] ?? next;
+      if (!_pieces.containsKey(mappedNext) &&
+          !_deadSegments.containsKey(mappedNext)) {
         if (_pieces.length >= 9) break;
-        final u = Uri.parse(next);
-        _pieces[next] = _fetchPiece(
+        final u = Uri.parse(mappedNext);
+        _pieces[mappedNext] = _fetchSegmentWithRetry(
+          next,
           u,
           Net.headersFor(_credentialOrigin!, u, _headers),
         )..ignore();
       }
-      next = _following[next];
+      next = _following[mappedNext] ?? _following[next];
     }
     // A seek can leave old speculative reads unconsumed.
     if (_pieces.length > 9) _pieces.remove(_pieces.keys.first);
     try {
       return await piece;
     } finally {
-      if (identical(_pieces[key], piece)) _pieces.remove(key);
+      if (identical(_pieces[effectiveKey], piece)) _pieces.remove(effectiveKey);
     }
+  }
+
+  Future<NetResponse> _fetchSegmentWithRetry(
+    String originalKey,
+    Uri uri,
+    Map<String, String> headers,
+  ) async {
+    final key = uri.toString();
+    if (_deadSegments.containsKey(key)) {
+      return NetResponse(_deadSegments[key]!, Uint8List(0), const {});
+    }
+    var res = await _fetchPiece(uri, headers);
+    if ((res.status == 404 || res.status == 410) && !_closed && !expired) {
+      _backOff();
+      await Future<void>.delayed(notFoundDelay);
+      if (!_closed && !expired) {
+        res = await _fetchPiece(uri, headers);
+      }
+    }
+    if (res.status == 404 || res.status == 410) {
+      _deadSegments[key] = res.status;
+      _recordMiss(res.status, uri);
+      _consecutive404++;
+      if (_consecutive404 >= 3 && !expired) {
+        final reloaded = await _tryReloadPlaylist();
+        if (reloaded) {
+          final remapped = _remappedSegments[originalKey];
+          if (remapped != null && remapped != key) {
+            final nextUri = Uri.parse(remapped);
+            final nextHeaders = Net.headersFor(
+              _credentialOrigin ?? nextUri,
+              nextUri,
+              _headers,
+            );
+            final retried = await _fetchPiece(nextUri, nextHeaders);
+            if (retried.status == 200 || retried.status == 206) {
+              _consecutive404 = 0;
+              _playlistRefreshed = false;
+              return retried;
+            }
+          }
+        }
+        expired = true;
+        lastError = 'Link phim đã hết hạn: mở lại trang để làm tiếp';
+        _flushMissLogs();
+      }
+    } else if (res.status == 200 || res.status == 206) {
+      _consecutive404 = 0;
+      _playlistRefreshed = false;
+    }
+    return res;
   }
 
   int _window = 4, _successes = 0;
@@ -245,6 +453,8 @@ class HlsProxy {
     final requestedEnd = int.tryParse(range?[2] ?? '');
     // Big enough that a film is not thousands of round trips.
     const block = 4 * 1024 * 1024;
+    final hostKey = target.host.toLowerCase();
+    var sequential = sequentialHosts.contains(hostKey);
     int? end;
     final pending = <int, Future<NetResponse>>{};
     Future<NetResponse> load(int start, int stop) => _fetchPiece(target, {
@@ -259,6 +469,7 @@ class HlsProxy {
       ),
     );
     var first = true;
+    var retriedSequential = false;
     while (!_closed && !clientClosed) {
       var to = offset + block - 1;
       if (requestedEnd != null && to > requestedEnd) to = requestedEnd;
@@ -274,13 +485,28 @@ class HlsProxy {
       final contentRange = RegExp(
         r'^bytes (\d+)-(\d+)/(\d+)$',
       ).firstMatch(response.headers['content-range'] ?? '');
-      if (response.status == 206 &&
+      final badRange =
+          response.status == 206 &&
           (contentRange == null ||
               int.parse(contentRange[1]!) != offset ||
               int.parse(contentRange[2]!) > to ||
               int.parse(contentRange[2]!) - offset + 1 !=
-                  response.bytes.length)) {
-        throw const HttpException('Máy chủ trả sai khoảng dữ liệu video');
+                  response.bytes.length);
+      final noSeekRange = first && offset > 0 && contentRange == null;
+      if (badRange || noSeekRange) {
+        sequentialHosts.add(hostKey);
+        pending.clear();
+        if (first && !sequential && !retriedSequential) {
+          sequential = true;
+          retriedSequential = true;
+          continue;
+        }
+        throw HttpException(
+          badRange
+              ? 'Máy chủ trả sai khoảng dữ liệu video'
+              : 'Máy chủ không hỗ trợ tua video',
+          uri: target,
+        );
       }
       if (first) {
         first = false;
@@ -302,13 +528,11 @@ class HlsProxy {
               'bytes $offset-$end/$total',
             );
           }
-        } else if (offset > 0) {
-          throw const HttpException('Máy chủ không hỗ trợ tua video');
         } else {
           req.response.contentLength = response.bytes.length;
         }
       }
-      if (end != null && response.status == 206) {
+      if (!sequential && end != null && response.status == 206) {
         if (response.bytes.length != to - offset + 1) pending.clear();
         for (int i = 0; i < _window; i++) {
           final start = offset + response.bytes.length + i * block;
@@ -334,6 +558,8 @@ class HlsProxy {
     }
     if (clientClosed) return;
     if (end != null && offset <= end) {
+      sequentialHosts.add(hostKey);
+      pending.clear();
       try {
         final s = await req.response.detachSocket(writeHeaders: false);
         s.destroy();
@@ -352,6 +578,7 @@ class HlsProxy {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _flushMissLogs();
     await _server.close(force: true);
   }
 }

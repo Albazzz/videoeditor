@@ -70,9 +70,11 @@ class AppSettings extends ChangeNotifier {
   /// Block adverts and pop-ups in the in-app browser.
   bool adBlock = true;
   bool backgroundLinks = false;
+
   /// Automatically resume unfinished subtitles when the app launches.
   bool autoCarryOn = true;
   bool parallelSubtitles = true;
+  bool nativeProgress = true;
 
   /// Applies to subtitles started after the change.
   ListenSensitivity listenSensitivity = ListenSensitivity.high;
@@ -226,8 +228,9 @@ class AppSettings extends ChangeNotifier {
 
   void setSummaryPrompt(String value) {
     final trimmed = value.trim();
-    customSummaryPrompt =
-        trimmed == kDefaultSummaryPrompt.trim() ? '' : value.trimRight();
+    customSummaryPrompt = trimmed == kDefaultSummaryPrompt.trim()
+        ? ''
+        : value.trimRight();
     if (customSummaryPrompt.isEmpty) {
       _prefs?.remove('customSummaryPrompt');
     } else {
@@ -280,6 +283,7 @@ class AppSettings extends ChangeNotifier {
     backgroundLinks = prefs.getBool('backgroundLinks') ?? false;
     autoCarryOn = prefs.getBool('autoCarryOn') ?? true;
     parallelSubtitles = prefs.getBool('parallelSubtitles') ?? true;
+    nativeProgress = prefs.getBool('nativeProgress') ?? true;
     listenSensitivity = ListenSensitivity.values.firstWhere(
       (s) => s.name == prefs.getString('listenSensitivity'),
       orElse: () => ListenSensitivity.high,
@@ -346,6 +350,12 @@ class AppSettings extends ChangeNotifier {
   void setParallelSubtitles(bool value) {
     parallelSubtitles = value;
     _prefs?.setBool('parallelSubtitles', value);
+    notifyListeners();
+  }
+
+  void setNativeProgress(bool value) {
+    nativeProgress = value;
+    _prefs?.setBool('nativeProgress', value);
     notifyListeners();
   }
 
