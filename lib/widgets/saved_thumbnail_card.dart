@@ -69,8 +69,43 @@ class SavedThumbnailCard extends StatelessWidget {
     );
   }
 
+  /// Top strip used instead of the picture when [showPictures] is off.
+  Widget _bar(BuildContext context) {
+    final badges = [?badge, ?duration];
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: SizedBox(
+        height: kNoPictureBarHeight,
+        child: Row(
+          children: [
+            if (picking)
+              Checkbox(value: selected, onChanged: (_) => onTap?.call())
+            else
+              const SizedBox(width: 8),
+            Expanded(
+              child: ClipRect(
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [for (final b in badges) MediaBadge(b)],
+                ),
+              ),
+            ),
+            if (!picking && actions != null) actions!,
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: showPictures,
+    builder: (context, pictures, _) => _card(context, pictures),
+  );
+
+  Widget _card(BuildContext context, bool pictures) {
     final colors = Theme.of(context).colorScheme;
     final grid = GridCard.of(context);
     final tile = child is ListTile ? child as ListTile : null;
@@ -94,52 +129,55 @@ class SavedThumbnailCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Stack(
-              children: [
-                _image(context),
-                if (duration != null)
-                  Positioned(
-                    bottom: 6,
-                    right: 5,
-                    child: IgnorePointer(child: MediaBadge(duration!)),
-                  ),
-                if (badge != null)
-                  Positioned(
-                    left: 5,
-                    bottom: 6,
-                    right: duration == null ? 5 : 74,
-                    child: IgnorePointer(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: MediaBadge(badge!),
+            if (!pictures)
+              _bar(context)
+            else
+              Stack(
+                children: [
+                  _image(context),
+                  if (duration != null)
+                    Positioned(
+                      bottom: 6,
+                      right: 5,
+                      child: IgnorePointer(child: MediaBadge(duration!)),
+                    ),
+                  if (badge != null)
+                    Positioned(
+                      left: 5,
+                      bottom: 6,
+                      right: duration == null ? 5 : 74,
+                      child: IgnorePointer(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: MediaBadge(badge!),
+                        ),
                       ),
                     ),
-                  ),
-                if (picking)
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Material(
-                      color: Colors.black54,
-                      shape: const CircleBorder(),
-                      child: Checkbox(
-                        value: selected,
-                        onChanged: (_) => onTap?.call(),
+                  if (picking)
+                    Positioned(
+                      top: 8,
+                      left: 8,
+                      child: Material(
+                        color: Colors.black54,
+                        shape: const CircleBorder(),
+                        child: Checkbox(
+                          value: selected,
+                          onChanged: (_) => onTap?.call(),
+                        ),
                       ),
                     ),
-                  ),
-                if (!picking && actions != null)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Material(
-                      color: Colors.black54,
-                      shape: const CircleBorder(),
-                      child: actions,
+                  if (!picking && actions != null)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Material(
+                        color: Colors.black54,
+                        shape: const CircleBorder(),
+                        child: actions,
+                      ),
                     ),
-                  ),
-              ],
-            ),
+                ],
+              ),
             if (grid && progress != null)
               LinearProgressIndicator(value: progress, minHeight: 3),
             if (!grid)

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -20,6 +22,29 @@ class GridCard extends InheritedWidget {
       context.dependOnInheritedWidgetOfExactType<GridCard>() != null;
   @override
   bool updateShouldNotify(GridCard oldWidget) => false;
+}
+
+/// Whether cards show their picture (cover image). Off gives a compact
+/// card with just the badges, name and details; kept for every list.
+final showPictures = ValueNotifier<bool>(true);
+bool _picturesLoaded = false;
+
+/// Height of a card's top strip when [showPictures] is off.
+const kNoPictureBarHeight = 44.0;
+
+Future<void> loadShowPictures() async {
+  if (_picturesLoaded) return;
+  _picturesLoaded = true;
+  final prefs = await SharedPreferences.getInstance();
+  final v = prefs.getBool('showPictures');
+  if (v != null) showPictures.value = v;
+}
+
+Future<void> toggleShowPictures() async {
+  _picturesLoaded = true;
+  showPictures.value = !showPictures.value;
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setBool('showPictures', showPictures.value);
 }
 
 class MediaBrowser extends StatefulWidget {
@@ -50,11 +75,23 @@ class _MediaBrowserState extends State<MediaBrowser> {
   @override
   void initState() {
     super.initState();
+    showPictures.addListener(_picturesChanged);
+    unawaited(loadShowPictures());
     SharedPreferences.getInstance().then((prefs) {
       if (mounted && !touched && prefs.getBool(pref) == false) {
         setState(() => grid = false);
       }
     });
+  }
+
+  void _picturesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    showPictures.removeListener(_picturesChanged);
+    super.dispose();
   }
 
   Future<void> toggle() async {
@@ -87,6 +124,16 @@ class _MediaBrowserState extends State<MediaBrowser> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               TextButton.icon(
+                onPressed: toggleShowPictures,
+                icon: Icon(
+                  showPictures.value
+                      ? Icons.hide_image_outlined
+                      : Icons.image_outlined,
+                  size: 19,
+                ),
+                label: Text(showPictures.value ? 'Ẩn ảnh' : 'Hiện ảnh'),
+              ),
+              TextButton.icon(
                 onPressed: toggle,
                 icon: Icon(
                   grid ? Icons.view_list_outlined : Icons.grid_view_outlined,
@@ -117,7 +164,12 @@ class _MediaBrowserState extends State<MediaBrowser> {
                   crossAxisCount: cols,
                   mainAxisSpacing: 10,
                   crossAxisSpacing: 10,
-                  mainAxisExtent: width * 9 / 16 + 80 * scale.clamp(1, 3) + 48,
+                  mainAxisExtent:
+                      (showPictures.value
+                          ? width * 9 / 16
+                          : kNoPictureBarHeight) +
+                      80 * scale.clamp(1, 3) +
+                      48,
                 ),
                 itemCount: i - start,
                 itemBuilder: (c, j) => GridCard(child: item(c, start + j)),

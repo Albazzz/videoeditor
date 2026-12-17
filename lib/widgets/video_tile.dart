@@ -42,7 +42,17 @@ class VideoTile extends StatelessWidget {
   final void Function(String action)? onAction;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: showPictures,
+    builder: (context, pictures, _) => _build(context, pictures),
+  );
+
+  Widget _menu() => PopupMenuButton<String>(
+    onSelected: onAction,
+    itemBuilder: (_) => actions,
+  );
+
+  Widget _build(BuildContext context, bool pictures) {
     final theme = Theme.of(context);
     final small = theme.textTheme.bodySmall;
     if (GridCard.of(context)) {
@@ -58,59 +68,81 @@ class VideoTile extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _Thumb(thumbnail),
-                    if (actions.isNotEmpty)
-                      Positioned(
-                        top: 4,
-                        right: 4,
-                        child: Material(
-                          color: Colors.black54,
-                          shape: const CircleBorder(),
-                          child: PopupMenuButton<String>(
-                            iconColor: Colors.white,
-                            onSelected: onAction,
-                            itemBuilder: (_) => actions,
+              if (!pictures)
+                SizedBox(
+                  height: kNoPictureBarHeight,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ClipRect(
+                          child: Wrap(
+                            spacing: 4,
+                            children: [
+                              if (place != null) MediaBadge(place!.$2),
+                              if (duration != null) MediaBadge(duration),
+                            ],
                           ),
                         ),
                       ),
-                    if (place != null)
-                      Positioned(
-                        left: 5,
-                        bottom: 5,
-                        child: MediaBadge(place!.$2),
-                      ),
-                    if (duration != null)
-                      Positioned(
-                        right: 5,
-                        bottom: 5,
-                        child: MediaBadge(duration),
-                      ),
-                    if (watched != null)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: FutureBuilder(
-                          future: watched,
-                          builder: (context, snap) {
-                            final w = snap.data;
-                            return w == null || w.$2 <= 0
-                                ? const SizedBox.shrink()
-                                : LinearProgressIndicator(
-                                    value: (w.$1 / w.$2).clamp(0, 1),
-                                    minHeight: 3,
-                                  );
-                          },
+                      if (actions.isNotEmpty) _menu(),
+                    ],
+                  ),
+                )
+              else
+                AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _Thumb(thumbnail),
+                      if (actions.isNotEmpty)
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: Material(
+                            color: Colors.black54,
+                            shape: const CircleBorder(),
+                            child: PopupMenuButton<String>(
+                              iconColor: Colors.white,
+                              onSelected: onAction,
+                              itemBuilder: (_) => actions,
+                            ),
+                          ),
                         ),
-                      ),
-                  ],
+                      if (place != null)
+                        Positioned(
+                          left: 5,
+                          bottom: 5,
+                          child: MediaBadge(place!.$2),
+                        ),
+                      if (duration != null)
+                        Positioned(
+                          right: 5,
+                          bottom: 5,
+                          child: MediaBadge(duration),
+                        ),
+                      if (watched != null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: FutureBuilder(
+                            future: watched,
+                            builder: (context, snap) {
+                              final w = snap.data;
+                              return w == null || w.$2 <= 0
+                                  ? const SizedBox.shrink()
+                                  : LinearProgressIndicator(
+                                      value: (w.$1 / w.$2).clamp(0, 1),
+                                      minHeight: 3,
+                                    );
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(9, 6, 9, 0),
                 child: Text(
@@ -145,11 +177,17 @@ class VideoTile extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(width: 112, height: 63, child: _Thumb(thumbnail)),
-            ),
-            const SizedBox(width: 12),
+            if (pictures) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: 112,
+                  height: 63,
+                  child: _Thumb(thumbnail),
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
