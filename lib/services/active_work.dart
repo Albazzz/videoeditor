@@ -82,9 +82,20 @@ class ActiveWork {
       await onSave?.call(session);
       if (!session.readyToFinish || _stopping.containsKey(session)) return;
       await session.markAudioCompleted();
+      final emptyNoAudio =
+          saver != null &&
+          session.cues.isEmpty &&
+          session.audioAvailability.seconds <= 0;
       await session.closeAudio();
       if (!session.readyToFinish || _stopping.containsKey(session)) return;
-      if (saver != null) await Bookmarks.moveSubtitles([id], '');
+      if (emptyNoAudio) {
+        final onDisk = await SubtitleStore.load(id);
+        if (onDisk == null || onDisk.cues.isEmpty) {
+          await SubtitleStore.delete(id);
+        }
+      } else if (saver != null) {
+        await Bookmarks.moveSubtitles([id], '');
+      }
       if (session.stopped || !_running.containsKey(session)) return;
       _completedSessions[session] = true;
       BackgroundSubtitles.instance.finish(session);
@@ -363,7 +374,23 @@ class ActiveWork {
         } catch (e) {
           AppLog.e('phụ đề', 'Lưu khi dừng: $e');
         } finally {
-          if (work != null) _remember(work);
+          var removePlaceholder = false;
+          if (work != null &&
+              work.saver != null &&
+              session.cues.isEmpty &&
+              session.audioAvailability.seconds <= 0) {
+            try {
+              final audio = await session.audioStore.availability(
+                session.videoId,
+                duration: session.duration,
+                includeHidden: work.hidden,
+              );
+              removePlaceholder = audio.seconds <= 0;
+            } catch (_) {
+              removePlaceholder = true;
+            }
+          }
+          if (work != null && !removePlaceholder) _remember(work);
           end(session);
           session.dispose();
           // Audio writers close in the background; the stop is done.
@@ -378,6 +405,12 @@ class ActiveWork {
               }
             }),
           );
+          if (removePlaceholder && work != null) {
+            final onDisk = await SubtitleStore.load(work.id);
+            if (onDisk == null || onDisk.cues.isEmpty) {
+              await SubtitleStore.delete(work.id);
+            }
+          }
         }
         done.complete();
       } catch (e, st) {

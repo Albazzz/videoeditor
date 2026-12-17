@@ -130,8 +130,14 @@ bool differentMediaSource(String a, String b) {
       return true;
     }
   }
-  final segA = [for (final s in ua.pathSegments) if (s.isNotEmpty) s];
-  final segB = [for (final s in ub.pathSegments) if (s.isNotEmpty) s];
+  final segA = [
+    for (final s in ua.pathSegments)
+      if (s.isNotEmpty) s,
+  ];
+  final segB = [
+    for (final s in ub.pathSegments)
+      if (s.isNotEmpty) s,
+  ];
   if (segA.isEmpty || segB.isEmpty) return false;
   String stem(String name) {
     final dot = name.lastIndexOf('.');
@@ -191,10 +197,12 @@ bool sameFilm({
         otherDuration <= 0 ||
         (duration - otherDuration).abs() <= 5;
   }
-  if (duration <= 0 || otherDuration <= 0) return false;
   final a = titleKey(title), b = titleKey(otherTitle);
   final titled = a.isNotEmpty && b.isNotEmpty;
   if (titled && a != b) return false;
+  if (duration <= 0 || otherDuration <= 0) {
+    return titled && a == b;
+  }
   return (duration - otherDuration).abs() <= (titled ? 2 : 1);
 }
 
@@ -652,7 +660,12 @@ class SubtitleStore {
           )) {
         continue;
       }
-      if (found == null || s.updated.isAfter(found.updated)) found = s;
+      if (found == null ||
+          (s.lines > 0 && found.lines == 0) ||
+          ((s.lines > 0) == (found.lines > 0) &&
+              s.updated.isAfter(found.updated))) {
+        found = s;
+      }
     }
     final best = found == null ? null : await load(found.id);
     if (best == null) return null;

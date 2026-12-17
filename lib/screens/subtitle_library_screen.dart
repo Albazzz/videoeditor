@@ -12,6 +12,7 @@ import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/app_settings.dart';
 import '../services/batch_retranslate.dart';
+import '../services/subtitle_cleanup.dart';
 import '../services/bookmarks.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/saved_library.dart';
@@ -182,7 +183,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   void initState() {
     super.initState();
     _reload();
-    Bookmarks.thumbDir().then((dir) {
+    (widget.source.loadThumbDir ?? Bookmarks.thumbDir)().then((dir) {
       if (mounted && dir != null) setState(() => _thumbs = dir.path);
     });
     SubtitleStore.changes.addListener(_changedSoon);
@@ -1036,6 +1037,244 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
+  Future<void> _runQuickCleanup(
+    List<SubsInfo> scope, {
+    String scopeTitle = 'Kho phụ đề',
+  }) async {
+    final plan = SubtitleCleanupPlan.build(scope, audioBytes: _audio);
+    if (!plan.hasWork) {
+      toast(context, 'Không có phụ đề trùng hay 0 dòng trong $scopeTitle');
+      return;
+    }
+    var deleteEmpty = plan.emptyCount > 0;
+    var deleteDuplicates = plan.duplicateCount > 0;
+    var deleteAudio = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) {
+          final audioIds = plan.orphanAudioIds(
+            includeEmpty: deleteEmpty,
+            includeDuplicates: deleteDuplicates,
+          );
+          final audioBytes = plan.orphanAudioBytes(
+            includeEmpty: deleteEmpty,
+            includeDuplicates: deleteDuplicates,
+          );
+          final totalDelete =
+              (deleteEmpty ? plan.emptyCount : 0) +
+              (deleteDuplicates ? plan.duplicateCount : 0);
+          return AlertDialog(
+            title: Text('Dọn nhanh · $scopeTitle'),
+            content: SizedBox(
+              width: 380,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Mục đang làm phụ đề trong hàng chờ sẽ được giữ nguyên.',
+                      style: Theme.of(ctx).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    if (plan.emptyCount > 0)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: deleteEmpty,
+                        onChanged: (v) =>
+                            setDialog(() => deleteEmpty = v ?? false),
+                        title: Text(
+                          'Xoá phụ đề rỗng 0 dòng (${plan.emptyCount} bản)',
+                        ),
+                      ),
+                    if (plan.duplicateCount > 0)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: deleteDuplicates,
+                        onChanged: (v) =>
+                            setDialog(() => deleteDuplicates = v ?? false),
+                        title: Text(
+                          'Xoá phụ đề trùng (${plan.duplicateCount} bản thừa)',
+                        ),
+                        subtitle: Text(
+                          'Giữ lại ${plan.keptCount} bản tốt nhất (nhiều câu dịch · đủ phim · nhiều dòng · mới nhất)',
+                        ),
+                      ),
+                    if (audioIds.isNotEmpty)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: deleteAudio,
+                        onChanged: (v) =>
+                            setDialog(() => deleteAudio = v ?? false),
+                        title: Text(
+                          'Xoá kèm âm thanh mồ côi (${audioIds.length} mục · ${_size(audioBytes)})',
+                        ),
+                      ),
+                    if (plan.duplicateGroups.isNotEmpty &&
+                        deleteDuplicates) ...[
+                      const Divider(),
+                      Text(
+                        'Bản giữ lại:',
+                        style: Theme.of(ctx).textTheme.labelMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      for (final g in plan.duplicateGroups.take(5))
+                        Text(
+                          '• ${_name(g.kept)}: giữ ${g.kept.lines} dòng '
+                          '(${g.kept.lines - g.kept.untranslated} đã dịch), '
+                          'xoá ${g.extras.length} bản',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                      if (plan.duplicateGroups.length > 5)
+                        Text(
+                          '…và ${plan.duplicateGroups.length - 5} nhóm khác',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Huỷ'),
+              ),
+              FilledButton(
+                onPressed: totalDelete == 0
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                child: Text('Dọn $totalDelete bản'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final res = await executeSubtitleCleanup(
+      plan,
+      deleteEmpty: deleteEmpty,
+      deleteDuplicates: deleteDuplicates,
+      deleteOrphanAudio: deleteAudio,
+      deleteAudio:
+          widget.source.deleteAudio ??
+          RetainedAudioStore.instance.deleteConfirmed,
+    );
+    if (!mounted) return;
+    await _reload(includeVideos: false);
+    if (!mounted) return;
+    toast(
+      context,
+      'Đã dọn ${res.deletedSubs} bản phụ đề'
+      '${res.deletedAudio > 0 ? ' và ${res.deletedAudio} âm thanh (${_size(res.deletedBytes)})' : ''}',
+    );
+  }
+
+  Future<void> _pickDeleteEntrySubs(SavedLibraryEntry e) async {
+    final plan = SubtitleCleanupPlan.build(e.subtitles, audioBytes: _audio);
+    final autoTargets = {
+      for (final s in plan.emptySubs) s.id,
+      for (final s in plan.duplicateExtras) s.id,
+    };
+    final picked = Set<String>.from(autoTargets);
+    final go = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Chọn bộ phụ đề để xoá (${e.subtitles.length})',
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    if (autoTargets.isNotEmpty)
+                      TextButton(
+                        onPressed: () => setSheet(() {
+                          picked
+                            ..clear()
+                            ..addAll(autoTargets);
+                        }),
+                        child: const Text('Chọn bản thừa'),
+                      ),
+                  ],
+                ),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(ctx).height * 0.55,
+                    ),
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: e.subtitles.length,
+                      itemBuilder: (_, i) {
+                        final s = e.subtitles[i];
+                        final running = ActiveWork.find(s.id) != null;
+                        final translated = s.lines - s.untranslated;
+                        return CheckboxListTile(
+                          value: !running && picked.contains(s.id),
+                          enabled: !running,
+                          onChanged: running
+                              ? null
+                              : (v) => setSheet(() {
+                                  if (v == true) {
+                                    picked.add(s.id);
+                                  } else {
+                                    picked.remove(s.id);
+                                  }
+                                }),
+                          title: Text(
+                            _name(s),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${s.lines} dòng · $translated đã dịch · '
+                            '${_date(s.updated)}'
+                            '${running ? ' · Đang làm' : ''}',
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: picked.isEmpty
+                      ? null
+                      : () => Navigator.pop(ctx, true),
+                  icon: const Icon(Icons.delete_outline),
+                  label: Text(
+                    picked.isEmpty
+                        ? 'Chọn ít nhất 1 bộ'
+                        : 'Xoá ${picked.length} bộ đã chọn',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (go != true || picked.isEmpty || !mounted) return;
+    for (final id in picked) {
+      if (ActiveWork.find(id) != null) continue;
+      await SubtitleStore.delete(id);
+    }
+    if (mounted) await _reload(includeVideos: false);
+  }
+
   // ---- several at once ----
 
   List<SubsInfo> get _pickedEntries => widget.includeBookmarks
@@ -1083,6 +1322,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (!await exportJobsFile(context, films)) return;
       case 'retranslate':
         await _retranslateMany(chosen);
+        return;
+      case 'cleanup':
+        await _runQuickCleanup(chosen, scopeTitle: 'Các mục đã chọn');
+        setState(_picked.clear);
         return;
       case 'resume':
         final eligible = chosen
@@ -1389,6 +1632,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ],
     if (e.subtitles.any((s) => _audio.containsKey(s.id)))
       const PopupMenuItem(value: 'audio', child: Text('Xoá âm thanh đã giữ')),
+    if (e.subtitles.length > 1 || e.subtitles.any((s) => s.lines == 0)) ...[
+      const PopupMenuItem(
+        value: 'cleanup_entry',
+        child: Text('Dọn bản trùng / 0 dòng'),
+      ),
+      if (e.subtitles.length > 1)
+        const PopupMenuItem(
+          value: 'pick_delete_subs',
+          child: Text('Chọn nhiều bộ để xoá…'),
+        ),
+    ],
     const PopupMenuItem(value: 'delete', child: Text('Xoá phụ đề')),
   ];
 
@@ -1440,6 +1694,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }
 
   Future<void> _entryAction(SavedLibraryEntry e, String action) async {
+    if (action == 'cleanup_entry') {
+      await _runQuickCleanup(e.subtitles, scopeTitle: e.title);
+      return;
+    }
+    if (action == 'pick_delete_subs') {
+      await _pickDeleteEntrySubs(e);
+      return;
+    }
     if (!action.startsWith('page:')) {
       await _chooseSubtitle(e, action);
       return;
@@ -2087,12 +2349,37 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
+  Widget _cleanupNotice(SubtitleCleanupPlan plan) {
+    final parts = [
+      if (plan.emptyCount > 0) '${plan.emptyCount} bản 0 dòng',
+      if (plan.duplicateCount > 0) '${plan.duplicateCount} bản trùng',
+    ].join(' · ');
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: ListTile(
+        leading: const Icon(Icons.cleaning_services_outlined),
+        title: Text('Có $parts'),
+        subtitle: const Text('Giữ bản tốt nhất, xoá nhanh bản thừa'),
+        trailing: FilledButton.tonal(
+          onPressed: () => _runQuickCleanup(_web ?? const []),
+          child: const Text('Dọn nhanh'),
+        ),
+      ),
+    );
+  }
+
   MediaRows _mergedRows() {
     final shown = _visibleEntries;
     final err = [?_loadError, ?_audioError].join('\n');
+    final cleanup = SubtitleCleanupPlan.build(
+      _web ?? const [],
+      audioBytes: _audio,
+    );
     final rows = MediaRows([
       _filters,
       if (err.isNotEmpty) () => _errorNotice(err),
+      if (cleanup.hasWork && _filter == 'all' && _query.isEmpty)
+        () => _cleanupNotice(cleanup),
       if (_orphanAudio.isNotEmpty && (_filter == 'all' || _filter == 'audio'))
         _orphanAudioNotice,
       () => const PcWorkCard(),
@@ -2383,6 +2670,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                     value: 'retranslate',
                     child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
                   ),
+                if (SubtitleCleanupPlan.build(
+                  chosen,
+                  audioBytes: _audio,
+                ).hasWork)
+                  const PopupMenuItem(
+                    value: 'cleanup',
+                    child: Text('Dọn bản trùng / 0 dòng'),
+                  ),
                 const PopupMenuItem(
                   value: 'pc',
                   child: Text('Gửi sang máy tính (Wi-Fi)'),
@@ -2444,7 +2739,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       actions: [
         if (widget.includeBookmarks
             ? _entries.isNotEmpty
-            : web != null && web.isNotEmpty)
+            : web != null && web.isNotEmpty) ...[
+          if (web != null && web.isNotEmpty)
+            IconButton(
+              tooltip: 'Dọn nhanh phụ đề',
+              icon: const Icon(Icons.cleaning_services_outlined),
+              onPressed: () => _runQuickCleanup(web),
+            ),
           IconButton(
             tooltip: 'Chọn nhiều',
             icon: const Icon(Icons.checklist),
@@ -2454,6 +2755,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               ),
             ),
           ),
+        ],
         IconButton(
           tooltip: 'Nhập phụ đề từ máy tính (file .json)',
           icon: const Icon(Icons.download_for_offline_outlined),
