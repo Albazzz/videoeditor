@@ -7,6 +7,7 @@ import '../services/active_work.dart';
 import '../services/app_settings.dart';
 import 'common.dart';
 import 'context_approval_sheet.dart';
+import 'live_summary_sheet.dart';
 import 'subtitle_revision.dart';
 import '../screens/retained_audio_screen.dart';
 
@@ -131,6 +132,12 @@ Future<void> showSessionDetails(BuildContext context, SubtitleSession session) {
                         ),
                       ],
                       SessionRetryButton(session: session),
+                      TextButton.icon(
+                        icon: const Icon(Icons.summarize_outlined),
+                        label: const Text('Xem tóm tắt'),
+                        onPressed: () =>
+                            showLiveFilmSummarySheet(context, session),
+                      ),
                       TextButton.icon(
                         icon: const Icon(Icons.lock_outline),
                         label: const Text(

@@ -237,6 +237,25 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   List<String> tags = const [];
   DateTime? lastSummaryAt;
   double lastSummaryMinutes = 0;
+  bool get summarizing => _writingContext;
+
+  double get recognizedSpeechMinutes {
+    final cov = coveredSeconds(covered);
+    if (cov > 0) return cov / 60.0;
+    return cues.fold<double>(
+          0,
+          (sum, c) => sum + math.max(0, c.end - c.start),
+        ) /
+        60.0;
+  }
+
+  List<int> get translatedLineIndices => [
+    for (var i = 0; i < cues.length; i++)
+      if (cues[i].source.trim().isNotEmpty &&
+          cues[i].text.trim().isNotEmpty &&
+          cues[i].text != cues[i].source)
+        i,
+  ];
 
   /// Hook wired by app startup / [ActiveWork] to sync AI title & tags into
   /// saved bookmarks without introducing service import cycles.
@@ -259,7 +278,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     tags = mergeFilmTags(tags, meta.suggestedTags);
     lastSummaryAt = DateTime.now();
-    lastSummaryMinutes = coveredSeconds(covered) / 60;
+    lastSummaryMinutes = recognizedSpeechMinutes;
     if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(meta.filmContext);
     }
@@ -302,6 +321,69 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         ? ((_translator as OpenRouterTranslator).summaryModel ??
               (_translator as OpenRouterTranslator).model)
         : '';
+  }
+
+  void updateFilmContextOnly(String value) {
+    final cleaned = value.trim();
+    filmContext = cleaned;
+    lastSummaryAt ??= DateTime.now();
+    if (_translator case final OpenRouterTranslator ai) {
+      ai.setFilmContext(cleaned);
+    }
+    cueRevision++;
+    notifyListeners();
+  }
+
+  /// Summarizes the recognized dialogue collected so far without waiting for
+  /// full film completion, updating [filmContext], [suggestedTitle], and [tags]
+  /// in place.
+  Future<void> summarizeNow({bool fresh = false}) async {
+    if (_writingContext || _disposed || stopped) return;
+    final exec = _resolveSummaryExecution();
+    if (exec == null) {
+      summaryNote = 'Chưa cấu hình nguồn hoặc API key tóm tắt.';
+      if (!_disposed && !stopped) notifyListeners();
+      return;
+    }
+    final lines = [
+      for (final c in cues)
+        if (c.source.trim().isNotEmpty) c.source.trim(),
+    ];
+    if (lines.isEmpty) {
+      if (exec.owns) await exec.summarizer.dispose();
+      summaryNote = 'Chưa có lời thoại nhận dạng để tóm tắt.';
+      if (!_disposed && !stopped) notifyListeners();
+      return;
+    }
+    _writingContext = true;
+    summaryNote = '';
+    if (!_disposed && !stopped) notifyListeners();
+    try {
+      final text = await exec.summarizer.summarize(
+        audioTitle,
+        filmDescription,
+        lines,
+        modelOverride: exec.model,
+        providerOverride: exec.provider,
+        apiKeyOverride: exec.apiKey,
+        endpointOverride: exec.endpoint,
+        promptOverride: exec.prompt,
+        fresh: fresh,
+      );
+      if (_disposed || stopped) return;
+      if (text.trim().isEmpty) throw StateError('Trống');
+      _applySummaryOutput(text);
+      summaryModelUsed = exec.model;
+      _planning = false;
+      cueRevision++;
+    } catch (e) {
+      if (_disposed || stopped) return;
+      summaryNote = 'Chưa tóm tắt được: $e';
+    } finally {
+      if (exec.owns) await exec.summarizer.dispose();
+      _writingContext = false;
+      if (!_disposed && !stopped) notifyListeners();
+    }
   }
 
   void editContext(String value) {

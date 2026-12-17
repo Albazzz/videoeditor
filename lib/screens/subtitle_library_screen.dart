@@ -38,6 +38,7 @@ import 'downloads_screen.dart';
 import 'retained_audio_screen.dart';
 import '../widgets/subtitle_details.dart';
 import '../widgets/context_approval_sheet.dart';
+import '../widgets/live_summary_sheet.dart';
 import '../services/subtitle_revision.dart';
 import '../widgets/subtitle_revision.dart';
 import '../widgets/video_language.dart';
@@ -3907,6 +3908,15 @@ class _WorkCard extends StatelessWidget {
                       color: Colors.orange,
                     ),
                     onPressed: () => session.preferred = !session.preferred,
+                  ),
+                  IconButton(
+                    tooltip: 'Xem tóm tắt',
+                    icon: const Icon(Icons.summarize_outlined),
+                    onPressed: () => showLiveFilmSummarySheet(
+                      context,
+                      session,
+                      title: work.title,
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Xem tiến trình',

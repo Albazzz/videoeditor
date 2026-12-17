@@ -427,27 +427,29 @@ class SubtitleRevisionManager extends ChangeNotifier {
   static String _fileName(String videoId) =>
       '${sha256.convert(utf8.encode(videoId))}.json';
 
-  Future<void> _saveJob(SubtitleRevisionJob job) =>
-      _diskQueue = _diskQueue.then((_) async {
-        try {
-          final dir = await _dir();
-          final file = File(p.join(dir.path, _fileName(job.videoId)));
-          final tmp = File('${file.path}.tmp');
-          await tmp.writeAsString(jsonEncode(job.toJson()));
-          await tmp.rename(file.path);
-        } catch (e) {
-          AppLog.e('dịch lại', 'Chưa lưu nháp dịch lại: $e');
-        }
-      });
+  Future<void> _saveJob(SubtitleRevisionJob job) => Zone.root.run(
+    () => _diskQueue = _diskQueue.then((_) async {
+      try {
+        final dir = await _dir();
+        final file = File(p.join(dir.path, _fileName(job.videoId)));
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(jsonEncode(job.toJson()));
+        await tmp.rename(file.path);
+      } catch (e) {
+        AppLog.e('dịch lại', 'Chưa lưu nháp dịch lại: $e');
+      }
+    }),
+  );
 
-  Future<void> _deleteJobFile(String videoId) =>
-      _diskQueue = _diskQueue.then((_) async {
-        try {
-          final dir = await _dir();
-          final file = File(p.join(dir.path, _fileName(videoId)));
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-      });
+  Future<void> _deleteJobFile(String videoId) => Zone.root.run(
+    () => _diskQueue = _diskQueue.then((_) async {
+      try {
+        final dir = await _dir();
+        final file = File(p.join(dir.path, _fileName(videoId)));
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }),
+  );
 
   static Translator _defaultTranslator({
     required String videoId,
