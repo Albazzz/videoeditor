@@ -799,9 +799,9 @@ void main() {
         client: MockClient((req) async {
           final body = jsonDecode(req.body) as Map<String, Object?>;
           calls.add((req.url, '${body['model']}'));
-          final content = ((body['messages'] as List).first as Map)['content']
-              as String;
-          if (content.contains('Tóm tắt bối cảnh phim')) {
+          final content =
+              ((body['messages'] as List).first as Map)['content'] as String;
+          if (content.contains('Xưng hô lẫn nhau')) {
             return http.Response.bytes(
               utf8.encode(
                 jsonEncode({
@@ -835,10 +835,10 @@ void main() {
 
       final summary = await t.summarize('Phim X', '', ['Hello']);
       expect(summary, 'Tóm tắt bởi Gemini 2.5');
-      expect(
-        calls.first,
-        (Uri.parse(kOpenRouter.endpoint), 'google/gemini-2.5-flash'),
-      );
+      expect(calls.first, (
+        Uri.parse(kOpenRouter.endpoint),
+        'google/gemini-2.5-flash',
+      ));
 
       final overrideSummary = await t.summarize(
         'Phim X',
@@ -852,17 +852,18 @@ void main() {
 
       t.setFilmContext(summary);
       expect(await t.translate('Hello', 'en', start: 0), 'Xin chào');
-      expect(
-        calls.last,
-        (Uri.parse(kVercel.endpoint), 'mistral/mistral-small'),
-      );
+      expect(calls.last, (
+        Uri.parse(kVercel.endpoint),
+        'mistral/mistral-small',
+      ));
     },
   );
 
   test(
     'summarize supports custom endpoint, custom prompt, and outputs above 2400 chars without Gemini fallback',
     () async {
-      final captured = <({Uri url, String model, String sys, int maxTokens, String auth})>[];
+      final captured =
+          <({Uri url, String model, String sys, int maxTokens, String auth})>[];
       final longSummary = 'Nội dung phim dài. ' * 200; // > 3600 chars
       final t = OpenRouterTranslator(
         provider: kVercel,
@@ -900,13 +901,16 @@ void main() {
       );
       addTearDown(t.dispose);
 
-      expect(kDefaultSummaryPrompt, contains('bối cảnh phim'));
-      expect(kDefaultSummaryPrompt, contains('nội dung chính'));
-      expect(kDefaultSummaryPrompt, contains('Không cần tóm tắt danh sách nhân vật'));
+      expect(kDefaultSummaryPrompt, contains('Thể loại, thế giới, giọng điệu'));
+      expect(kDefaultSummaryPrompt, contains('Nội dung chính'));
+      expect(kDefaultSummaryPrompt, contains('Xưng hô lẫn nhau'));
 
       final out = await t.summarize('Phim Y', '', ['Line 1']);
       expect(out.length, greaterThan(2400));
-      expect(captured.single.url.toString(), 'https://api.deepseek.com/v1/chat/completions');
+      expect(
+        captured.single.url.toString(),
+        'https://api.deepseek.com/v1/chat/completions',
+      );
       expect(captured.single.model, 'deepseek-chat');
       expect(captured.single.auth, 'Bearer custom-sum-key');
       expect(captured.single.maxTokens, greaterThan(600));

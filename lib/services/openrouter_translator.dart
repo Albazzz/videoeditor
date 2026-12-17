@@ -66,11 +66,16 @@ const kCustomSummaryEngine = 'custom';
 
 /// Default system prompt used when summarizing a film's setting and plot.
 const kDefaultSummaryPrompt =
-    'Tóm tắt bối cảnh phim và nội dung chính của phim bằng tiếng Việt dựa trên tiêu đề, mô tả và lời thoại '
+    'Tóm tắt phim bằng tiếng Việt dựa trên tiêu đề, mô tả và lời thoại '
     '(lời thoại do nhận dạng giọng nói nên có thể có chỗ nghe nhầm). '
-    'Chỉ nêu bối cảnh phim (thời gian, địa điểm, thế giới, thể loại, giọng điệu) và nội dung/diễn biến chính của phim. '
-    'Không cần tóm tắt danh sách nhân vật, giới tính, quan hệ hay bảng xưng hô. '
-    'Viết rõ ràng, mạch lạc theo độ dài phù hợp với nội dung phim.';
+    'Chỉ viết đúng 3 mục sau, không thêm mục nào khác:\n'
+    '1. Thể loại, thế giới, giọng điệu: thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung '
+    '(nghiêm túc, hài, lãng mạn, cổ trang…).\n'
+    '2. Nội dung chính: diễn biến chính của phim, ngắn gọn.\n'
+    '3. Xưng hô lẫn nhau: với từng cặp nhân vật hay nói chuyện với nhau, ghi họ xưng hô bằng tiếng Việt thế nào '
+    '(ví dụ: "A ↔ B: A gọi B là \'anh\', xưng \'em\'; B gọi A là \'em\', xưng \'anh\'"), dựa trên tuổi, quan hệ và thái độ. '
+    'Dùng tên nhân vật nếu biết, không thì mô tả ngắn (ông chủ, cô gái…).\n'
+    'Không giải thích thêm ngoài 3 mục trên.';
 
 /// Normalizes an OpenAI-compatible base URL or full completions URL into a
 /// `/chat/completions` endpoint URI string.
@@ -327,10 +332,9 @@ class OpenRouterTranslator implements Translator {
     final useKey = apiKeyOverride ?? summaryApiKey;
     final useEndpoint = endpointOverride ?? summaryEndpoint;
     final customPrompt = (promptOverride ?? summaryPrompt)?.trim();
-    final instruction =
-        (customPrompt != null && customPrompt.isNotEmpty)
-            ? customPrompt
-            : kDefaultSummaryPrompt;
+    final instruction = (customPrompt != null && customPrompt.isNotEmpty)
+        ? customPrompt
+        : kDefaultSummaryPrompt;
     Future<String> digest(List<String> input) => askModel(
       instruction,
       {
@@ -791,10 +795,12 @@ class OpenRouterTranslator implements Translator {
     String? endpointOverride,
   }) async {
     final activeProvider = providerOverride ?? provider;
-    final activeModel = (modelOverride != null && modelOverride.trim().isNotEmpty)
+    final activeModel =
+        (modelOverride != null && modelOverride.trim().isNotEmpty)
         ? modelOverride.trim()
         : model;
-    final activeKey = (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
+    final activeKey =
+        (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
         ? apiKeyOverride.trim()
         : apiKey;
     final cleanEndpoint = endpointOverride?.trim() ?? '';

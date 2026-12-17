@@ -187,7 +187,7 @@ void progressTests() {
           requests.add(body);
           final sys =
               ((body['messages'] as List).first as Map)['content'] as String;
-          if (sys.contains('Tóm tắt bối cảnh phim')) {
+          if (sys.contains('Xưng hô lẫn nhau')) {
             final model = '${body['model']}';
             return http.Response.bytes(
               utf8.encode(

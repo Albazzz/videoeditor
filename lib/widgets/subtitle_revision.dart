@@ -129,6 +129,18 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       }
     }
     _manager.addListener(_onManagerChanged);
+    // Subtitles made before summaries existed have no context: summarize
+    // from the recognized lines first, so the new translation keeps the
+    // right genre, story and pronouns.
+    if (existing == null &&
+        (_scope == 'all' || _scope == 'missing') &&
+        widget.filmContext.trim().isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _filmContext.text.trim().isEmpty) {
+          unawaited(_summarizeContext());
+        }
+      });
+    }
   }
 
   @override
@@ -419,9 +431,9 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                     minLines: 3,
                     maxLines: 6,
                     decoration: const InputDecoration(
-                      labelText: 'Bối cảnh & nội dung phim (có thể sửa hoặc tóm tắt lại)',
+                      labelText: 'Tóm tắt phim (có thể sửa hoặc tóm tắt lại)',
                       hintText:
-                          'Tóm tắt bối cảnh phim và nội dung chính của phim…',
+                          '1. Thể loại, thế giới, giọng điệu\n2. Nội dung chính\n3. Xưng hô lẫn nhau',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -466,8 +478,12 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 if (running) ...[
-                  LinearProgressIndicator(value: total > 0 ? job?.fraction : null),
-                  Text('Đang xử lý $done/$total câu… (đóng bảng vẫn tiếp tục chạy)'),
+                  LinearProgressIndicator(
+                    value: total > 0 ? job?.fraction : null,
+                  ),
+                  Text(
+                    'Đang xử lý $done/$total câu… (đóng bảng vẫn tiếp tục chạy)',
+                  ),
                 ],
                 if (error != null)
                   Text(
@@ -515,7 +531,8 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                   children: [
                     if (running)
                       TextButton(
-                        onPressed: () => unawaited(_manager.cancel(widget.videoId)),
+                        onPressed: () =>
+                            unawaited(_manager.cancel(widget.videoId)),
                         child: const Text('Huỷ dịch'),
                       )
                     else if (job != null && job.hasIncomplete)
@@ -529,7 +546,8 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                       ),
                     if (!running && draft != null)
                       TextButton(
-                        onPressed: () => unawaited(_manager.dismiss(widget.videoId)),
+                        onPressed: () =>
+                            unawaited(_manager.dismiss(widget.videoId)),
                         child: const Text('Xoá nháp'),
                       ),
                     OutlinedButton(

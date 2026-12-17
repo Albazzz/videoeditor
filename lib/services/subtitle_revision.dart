@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/cue.dart';
+import 'active_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
 import 'background_subtitles.dart';
@@ -247,6 +248,7 @@ class SubtitleRevisionJob {
     this.error,
     this.draft,
     this.appliedMask,
+    this.autoApply = false,
     DateTime? updated,
   }) : updated = updated ?? DateTime.now();
 
@@ -270,6 +272,10 @@ class SubtitleRevisionJob {
   String? error;
   CueRevision? draft;
   List<bool>? appliedMask;
+
+  /// Started from "Dịch lại" on several films at once: the new lines go
+  /// straight into the saved subtitles when done (still undoable).
+  bool autoApply;
   DateTime updated;
   Translator? _translator;
 
@@ -310,7 +316,9 @@ class SubtitleRevisionJob {
     'fromLine': fromLine,
     'toLine': toLine,
     'before': [for (final c in before) _cueToJson(c)],
-    'translated': [for (final c in translated) c == null ? null : _cueToJson(c)],
+    'translated': [
+      for (final c in translated) c == null ? null : _cueToJson(c),
+    ],
     'contextBefore': [
       for (final (s, t) in contextBefore) [s, t],
     ],
@@ -323,6 +331,7 @@ class SubtitleRevisionJob {
     'error': error,
     'draft': draft?.toJson(),
     'appliedMask': appliedMask,
+    if (autoApply) 'autoApply': true,
     'updated': updated.millisecondsSinceEpoch,
   };
 
@@ -370,6 +379,7 @@ class SubtitleRevisionJob {
         appliedMask: maskList == null
             ? null
             : [for (final v in maskList) v == true],
+        autoApply: j['autoApply'] == true,
         updated: DateTime.fromMillisecondsSinceEpoch(
           (j['updated'] as num?)?.toInt() ?? 0,
         ),
@@ -466,6 +476,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
     int fromLine = 1,
     int toLine = 1,
     int batchSize = 15,
+    bool autoApply = false,
     RevisionTranslatorFactory? createTranslator,
   }) async {
     final existing = _jobs[videoId];
@@ -502,6 +513,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
       translated: List<Cue?>.filled(before.length, null),
       contextBefore: nearby,
       running: true,
+      autoApply: autoApply,
     );
     _jobs[videoId] = job;
     BackgroundSubtitles.instance.begin(job);
@@ -685,6 +697,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
       job.updated = DateTime.now();
       BackgroundSubtitles.instance.finish(job);
       KeepAwake.hold(job, false);
+      if (job.autoApply) await _autoApply(job);
       unawaited(_saveJob(job));
       notifyListeners();
     } catch (e) {
@@ -727,6 +740,30 @@ class SubtitleRevisionManager extends ChangeNotifier {
       await _saveJob(job);
     }
     notifyListeners();
+  }
+
+  /// Puts a finished [SubtitleRevisionJob.autoApply] job into the saved
+  /// subtitles (and the running session, if any). The job keeps its mask
+  /// so "Hoàn tác" in the revision sheet still restores the old lines.
+  Future<void> _autoApply(SubtitleRevisionJob job) async {
+    try {
+      final draft = job.draft;
+      final saved = await SubtitleStore.load(job.videoId);
+      if (draft == null || saved == null) return;
+      final live = ActiveWork.find(job.videoId)?.session;
+      final result = draft.applyFlexible(
+        job.videoId,
+        List.of(live?.cues ?? saved.cues),
+      );
+      final latest = await SubtitleStore.load(job.videoId) ?? saved;
+      await SubtitleStore.save(latest.withCues(result.cues));
+      live?.applyCues(result.cues);
+      job.applied = true;
+      job.appliedMask = result.appliedMask;
+    } catch (e) {
+      job.error = 'Chưa tự áp dụng được bản dịch mới: $e';
+      AppLog.e('dịch lại', 'Chưa tự áp dụng bản dịch mới: $e');
+    }
   }
 
   CueRevisionApplyResult applyToCues(
