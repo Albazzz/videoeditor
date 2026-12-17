@@ -349,8 +349,10 @@ class _BookmarksViewState extends State<BookmarksView> {
             ? await Bookmarks.createFolder(name)
             : await Bookmarks.renameFolder(from, name);
         if (!ok && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
+          showAppSnackBar(
+            context,
             const SnackBar(content: Text('Tên thư mục trống hoặc đã có')),
+            replace: false,
           );
         }
         if (ok && (from == null || _expanded.remove(from))) {

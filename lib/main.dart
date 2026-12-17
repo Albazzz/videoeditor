@@ -311,7 +311,12 @@ class _HomeScreenState extends State<HomeScreen> {
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                BackgroundSubtitlesBar(onOpen: _toSubtitles),
+                ListenableBuilder(
+                  listenable: appSettings,
+                  builder: (context, _) => appSettings.bottomNotifications
+                      ? BackgroundSubtitlesBar(onOpen: _toSubtitles)
+                      : const SizedBox.shrink(),
+                ),
                 NavigationBar(
                   height: 60,
                   selectedIndex: _tab,

@@ -377,6 +377,8 @@ void main() {
     'popup stays in the current tab by default, background links wait for Xem',
     (tester) async {
       await open(tester);
+      appSettings.setBottomNotifications(true);
+      addTearDown(() => appSettings.setBottomNotifications(false));
       final first = platform.views.single;
       first.controller.visit('https://phim.example/xem/1', 'Phim');
       await tester.pumpAndSettle();
@@ -448,6 +450,8 @@ void main() {
     tester,
   ) async {
     await open(tester);
+    appSettings.setBottomNotifications(true);
+    addTearDown(() => appSettings.setBottomNotifications(false));
     final first = platform.views.single;
     first.controller.visit('https://a.example/x', 'A');
     await tester.pumpAndSettle();

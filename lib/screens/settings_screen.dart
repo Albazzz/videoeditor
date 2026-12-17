@@ -292,6 +292,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 setState(() {});
               },
             ),
+          SwitchListTile(
+            title: const Text('Thông báo nổi ở dưới'),
+            subtitle: const Text(
+              'Hiện các thanh thông báo nhanh ở đáy màn hình khi dùng app',
+            ),
+            value: appSettings.bottomNotifications,
+            onChanged: (v) {
+              appSettings.setBottomNotifications(v);
+              if (!v) ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+              setState(() {});
+            },
+          ),
           ListTile(
             title: const Text('Độ nhạy nghe'),
             subtitle: Text(

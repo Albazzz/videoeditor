@@ -6,9 +6,37 @@ import '../services/model_store.dart';
 import '../services/subtitle_store.dart';
 
 void toast(BuildContext context, String message) {
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(message)));
+  if (!appSettings.bottomNotifications) return;
+  showAppSnackBar(context, SnackBar(content: Text(message)));
+}
+
+/// Shows a floating bottom [SnackBar] only when [AppSettings.bottomNotifications]
+/// is enabled.
+void showAppSnackBar(
+  BuildContext context,
+  SnackBar snackBar, {
+  bool replace = true,
+}) {
+  if (!appSettings.bottomNotifications) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  if (replace) messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(snackBar);
+}
+
+/// One-tap toggle for bottom floating notifications & the floating queue strip.
+void toggleBottomNotifications(BuildContext context) {
+  final next = !appSettings.bottomNotifications;
+  appSettings.setBottomNotifications(next);
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (!next) {
+    messenger?.clearSnackBars();
+  } else {
+    showAppSnackBar(
+      context,
+      const SnackBar(content: Text('Đã bật thông báo nổi ở dưới')),
+    );
+  }
 }
 
 String formatTime(double seconds) {

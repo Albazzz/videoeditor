@@ -75,6 +75,7 @@ class AppSettings extends ChangeNotifier {
   bool autoCarryOn = true;
   bool parallelSubtitles = true;
   bool nativeProgress = true;
+  bool bottomNotifications = false;
 
   /// Applies to subtitles started after the change.
   ListenSensitivity listenSensitivity = ListenSensitivity.high;
@@ -342,6 +343,7 @@ class AppSettings extends ChangeNotifier {
     autoCarryOn = prefs.getBool('autoCarryOn') ?? true;
     parallelSubtitles = prefs.getBool('parallelSubtitles') ?? true;
     nativeProgress = prefs.getBool('nativeProgress') ?? true;
+    bottomNotifications = prefs.getBool('bottomNotifications') ?? false;
     listenSensitivity = ListenSensitivity.values.firstWhere(
       (s) => s.name == prefs.getString('listenSensitivity'),
       orElse: () => ListenSensitivity.high,
@@ -421,6 +423,12 @@ class AppSettings extends ChangeNotifier {
   void setNativeProgress(bool value) {
     nativeProgress = value;
     _prefs?.setBool('nativeProgress', value);
+    notifyListeners();
+  }
+
+  void setBottomNotifications(bool value) {
+    bottomNotifications = value;
+    _prefs?.setBool('bottomNotifications', value);
     notifyListeners();
   }
 

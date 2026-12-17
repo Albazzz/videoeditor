@@ -146,19 +146,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (url != null && !isInAppNavigation(Uri.tryParse(url))) return;
     final tab = _tabs.add(url: url, windowId: windowId, select: select);
     if (!select) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Đã mở trong tab mới'),
-            action: SnackBarAction(
-              label: 'Xem',
-              onPressed: () {
-                if (mounted && !_disposing) _tabs.select(tab.id);
-              },
-            ),
+      showAppSnackBar(
+        context,
+        SnackBar(
+          content: const Text('Đã mở trong tab mới'),
+          action: SnackBarAction(
+            label: 'Xem',
+            onPressed: () {
+              if (mounted && !_disposing) _tabs.select(tab.id);
+            },
           ),
-        );
+        ),
+      );
     }
   }
 
@@ -548,12 +547,14 @@ class _BrowserTabViewState extends State<_BrowserTabView>
             'chặn quảng cáo: ${appSettings.adBlock ? 'bật' : 'tắt'}',
       );
       if (!appSettings.adBlock) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      showAppSnackBar(
+        context,
         SnackBar(
           duration: const Duration(seconds: 6),
           content: const Text('Trang tải lâu. Thử tắt chặn quảng cáo?'),
           action: SnackBarAction(label: 'Tắt', onPressed: _toggleAdBlock),
         ),
+        replace: false,
       );
     });
   }
@@ -700,26 +701,25 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         target != null &&
         {'https', 'http'}.contains(target.scheme) &&
         !isAdHost(target.host);
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 3),
-          content: Text(
-            canOpen
-                ? 'Đã chặn cửa sổ mới: ${target.host}'
-                : 'Đã chặn một quảng cáo',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          action: canOpen
-              ? SnackBarAction(
-                  label: 'Vẫn mở',
-                  onPressed: () => _openWindow(URLRequest(url: WebUri(url))),
-                )
-              : null,
+    showAppSnackBar(
+      context,
+      SnackBar(
+        duration: const Duration(seconds: 3),
+        content: Text(
+          canOpen
+              ? 'Đã chặn cửa sổ mới: ${target.host}'
+              : 'Đã chặn một quảng cáo',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-      );
+        action: canOpen
+            ? SnackBarAction(
+                label: 'Vẫn mở',
+                onPressed: () => _openWindow(URLRequest(url: WebUri(url))),
+              )
+            : null,
+      ),
+    );
   }
 
   @override
@@ -1255,18 +1255,17 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   }
 
   void _offerResume(double t) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 8),
-          content: Text('Lần trước bạn xem tới ${formatTime(t)}'),
-          action: SnackBarAction(
-            label: 'Xem tiếp',
-            onPressed: () => _send({'__vsub': 'seek', 't': t}),
-          ),
+    showAppSnackBar(
+      context,
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('Lần trước bạn xem tới ${formatTime(t)}'),
+        action: SnackBarAction(
+          label: 'Xem tiếp',
+          onPressed: () => _send({'__vsub': 'seek', 't': t}),
         ),
-      );
+      ),
+    );
   }
 
   void _rememberPosition(WebVideo video) {
@@ -1843,7 +1842,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         session != _session) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
+    showAppSnackBar(
+      context,
       SnackBar(
         content: Text('Đã làm xong phụ đề · Đưa vào $folder?'),
         action: SnackBarAction(
@@ -1851,6 +1851,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           onPressed: () => Bookmarks.moveSubtitles([session.videoId], folder),
         ),
       ),
+      replace: false,
     );
   }
 
@@ -2653,6 +2654,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
               'currentLinks' => appSettings.setBackgroundLinks(false),
               'backgroundLinks' => appSettings.setBackgroundLinks(true),
               'adblock' => _toggleAdBlock(),
+              'bottomNotifications' => toggleBottomNotifications(context),
               'home' => _go(kHomePage),
               'save' => _toggleBookmark(),
               'bookmarks' => _openBookmarks(),
@@ -2775,6 +2777,21 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 value: 'adblock',
                 checked: appSettings.adBlock,
                 child: const Text('Chặn quảng cáo'),
+              ),
+              PopupMenuItem(
+                value: 'bottomNotifications',
+                child: ListTile(
+                  leading: Icon(
+                    appSettings.bottomNotifications
+                        ? Icons.notifications_active_outlined
+                        : Icons.notifications_off_outlined,
+                  ),
+                  title: Text(
+                    appSettings.bottomNotifications
+                        ? 'Tắt thông báo nổi ở dưới'
+                        : 'Bật thông báo nổi ở dưới',
+                  ),
+                ),
               ),
               const PopupMenuItem(
                 value: 'home',

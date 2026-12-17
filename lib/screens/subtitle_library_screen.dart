@@ -2756,6 +2756,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             ),
           ),
         ],
+        ListenableBuilder(
+          listenable: appSettings,
+          builder: (context, _) => IconButton(
+            tooltip: appSettings.bottomNotifications
+                ? 'Đang bật thông báo nổi ở dưới (chạm để tắt)'
+                : 'Đang tắt thông báo nổi ở dưới (chạm để bật)',
+            icon: Icon(
+              appSettings.bottomNotifications
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_off_outlined,
+            ),
+            onPressed: () => toggleBottomNotifications(context),
+          ),
+        ),
         IconButton(
           tooltip: 'Nhập phụ đề từ máy tính (file .json)',
           icon: const Icon(Icons.download_for_offline_outlined),
