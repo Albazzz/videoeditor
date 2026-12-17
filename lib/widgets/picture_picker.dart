@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 
+import '../services/app_settings.dart';
 import '../services/bookmarks.dart';
 import 'common.dart';
+import 'crop_picture.dart';
 
 typedef CapturePicture = Future<Uint8List?> Function();
 
@@ -52,6 +54,12 @@ class _PicturePickerState extends State<PicturePicker> {
         bytes = await file.readAsBytes();
         // Camera output is a private cache file, never a Photos/MediaStore save.
         if (source == 'camera') await File(file.path).delete();
+        if (!mounted) return;
+        if (appSettings.hasFixedAvatarFrame) {
+          final cropped = await cropPicture(context, bytes);
+          if (cropped == null) return;
+          bytes = cropped;
+        }
       }
       if (!mounted) return;
       setState(() => _image = bytes);

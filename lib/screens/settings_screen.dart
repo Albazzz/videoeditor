@@ -6,6 +6,7 @@ import '../services/app_settings.dart';
 import '../services/background_subtitles.dart';
 import '../services/model_store.dart';
 import '../services/pc_link.dart';
+import '../widgets/avatar_frame_settings.dart';
 import '../widgets/common.dart';
 import '../widgets/pc_link_ui.dart';
 import 'cloud_settings_screen.dart';
@@ -344,6 +345,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const _Header('Trình duyệt'),
+          ListenableBuilder(
+            listenable: appSettings,
+            builder: (context, _) => ListTile(
+              leading: const Icon(Icons.crop_free),
+              title: const Text('Khung ảnh đại diện'),
+              subtitle: Text(appSettings.avatarFrameSummary),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showAvatarFrameDialog(context),
+            ),
+          ),
           ListTile(
             title: const Text('Liên kết mở cửa sổ mới'),
             trailing: DropdownButton<bool>(

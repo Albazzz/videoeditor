@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -57,6 +60,35 @@ enum ListenSensitivity {
   final String label, note;
 }
 
+/// Output frame shape for avatar thumbnails across browser captures and library cards.
+enum AvatarFrameMode {
+  free('Tự do'),
+  ratio16x9('16:9'),
+  ratio4x3('4:3'),
+  ratio1x1('1:1'),
+  ratio2x3('2:3'),
+  custom('Theo ảnh mẫu…');
+
+  const AvatarFrameMode(this.label);
+  final String label;
+}
+
+/// Resolved output dimensions and aspect ratio for fixed avatar framing.
+class AvatarFrameSpec {
+  const AvatarFrameSpec({
+    required this.mode,
+    required this.width,
+    required this.height,
+  });
+
+  final AvatarFrameMode mode;
+  final int width;
+  final int height;
+
+  double get aspectRatio => width / height;
+  String get dimensionLabel => '$width × $height';
+}
+
 /// User preferences that are not secret.
 class AppSettings extends ChangeNotifier {
   SharedPreferences? _prefs;
@@ -76,6 +108,9 @@ class AppSettings extends ChangeNotifier {
   bool parallelSubtitles = true;
   bool nativeProgress = true;
   bool bottomNotifications = false;
+  AvatarFrameMode avatarFrameMode = AvatarFrameMode.free;
+  int avatarFrameWidth = 0;
+  int avatarFrameHeight = 0;
 
   /// Applies to subtitles started after the change.
   ListenSensitivity listenSensitivity = ListenSensitivity.high;
@@ -344,6 +379,12 @@ class AppSettings extends ChangeNotifier {
     parallelSubtitles = prefs.getBool('parallelSubtitles') ?? true;
     nativeProgress = prefs.getBool('nativeProgress') ?? true;
     bottomNotifications = prefs.getBool('bottomNotifications') ?? false;
+    avatarFrameMode = AvatarFrameMode.values.firstWhere(
+      (m) => m.name == prefs.getString('avatarFrameMode'),
+      orElse: () => AvatarFrameMode.free,
+    );
+    avatarFrameWidth = prefs.getInt('avatarFrameWidth') ?? 0;
+    avatarFrameHeight = prefs.getInt('avatarFrameHeight') ?? 0;
     listenSensitivity = ListenSensitivity.values.firstWhere(
       (s) => s.name == prefs.getString('listenSensitivity'),
       orElse: () => ListenSensitivity.high,
@@ -429,6 +470,109 @@ class AppSettings extends ChangeNotifier {
   void setBottomNotifications(bool value) {
     bottomNotifications = value;
     _prefs?.setBool('bottomNotifications', value);
+    notifyListeners();
+  }
+
+  /// Bounds [rawWidth]×[rawHeight] proportionally so its longest side is at most
+  /// [maxSide] pixels (default 1600 px).
+  static (int width, int height) capAvatarDimensions(
+    int rawWidth,
+    int rawHeight, {
+    int maxSide = 1600,
+  }) {
+    final w = rawWidth < 1 ? 1 : rawWidth;
+    final h = rawHeight < 1 ? 1 : rawHeight;
+    final longest = math.max(w, h);
+    if (longest <= maxSide) return (w, h);
+    final scale = maxSide / longest;
+    return (
+      (w * scale).round().clamp(1, maxSide),
+      (h * scale).round().clamp(1, maxSide),
+    );
+  }
+
+  /// Decodes the EXIF-oriented dimensions of [bytes] without saving the image,
+  /// returning dimensions capped to 1600 px on the longest side.
+  static Future<(int width, int height)?> readSampleImageDimensions(
+    Uint8List bytes,
+  ) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      try {
+        return capAvatarDimensions(image.width, image.height);
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  AvatarFrameSpec? get avatarFrameSpec => switch (avatarFrameMode) {
+    AvatarFrameMode.free => null,
+    AvatarFrameMode.ratio16x9 => const AvatarFrameSpec(
+      mode: AvatarFrameMode.ratio16x9,
+      width: 1280,
+      height: 720,
+    ),
+    AvatarFrameMode.ratio4x3 => const AvatarFrameSpec(
+      mode: AvatarFrameMode.ratio4x3,
+      width: 1200,
+      height: 900,
+    ),
+    AvatarFrameMode.ratio1x1 => const AvatarFrameSpec(
+      mode: AvatarFrameMode.ratio1x1,
+      width: 1000,
+      height: 1000,
+    ),
+    AvatarFrameMode.ratio2x3 => const AvatarFrameSpec(
+      mode: AvatarFrameMode.ratio2x3,
+      width: 800,
+      height: 1200,
+    ),
+    AvatarFrameMode.custom =>
+      avatarFrameWidth > 0 && avatarFrameHeight > 0
+          ? AvatarFrameSpec(
+              mode: AvatarFrameMode.custom,
+              width: avatarFrameWidth,
+              height: avatarFrameHeight,
+            )
+          : null,
+  };
+
+  bool get hasFixedAvatarFrame => avatarFrameSpec != null;
+
+  double get cardAspectRatio => avatarFrameSpec?.aspectRatio ?? (16 / 9);
+
+  String get avatarFrameSummary {
+    final spec = avatarFrameSpec;
+    if (spec == null) {
+      return avatarFrameMode == AvatarFrameMode.custom
+          ? 'Theo ảnh mẫu (chưa chọn ảnh)'
+          : 'Tự do';
+    }
+    if (spec.mode == AvatarFrameMode.custom) {
+      return 'Theo ảnh mẫu (${spec.dimensionLabel})';
+    }
+    return '${spec.mode.label} (${spec.dimensionLabel})';
+  }
+
+  void setAvatarFrameMode(AvatarFrameMode mode) {
+    avatarFrameMode = mode;
+    _prefs?.setString('avatarFrameMode', mode.name);
+    notifyListeners();
+  }
+
+  void setCustomAvatarFrame(int width, int height) {
+    final capped = capAvatarDimensions(width, height);
+    avatarFrameWidth = capped.$1;
+    avatarFrameHeight = capped.$2;
+    avatarFrameMode = AvatarFrameMode.custom;
+    _prefs?.setString('avatarFrameMode', AvatarFrameMode.custom.name);
+    _prefs?.setInt('avatarFrameWidth', avatarFrameWidth);
+    _prefs?.setInt('avatarFrameHeight', avatarFrameHeight);
     notifyListeners();
   }
 

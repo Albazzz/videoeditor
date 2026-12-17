@@ -36,6 +36,7 @@ import '../widgets/activity_icon.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/browser_history_sheet.dart';
 import '../widgets/context_approval_sheet.dart';
+import '../widgets/live_summary_sheet.dart';
 import '../widgets/browser_tabs_sheet.dart';
 import '../widgets/common.dart';
 import '../widgets/link_menu.dart';
@@ -394,13 +395,17 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           File(p.join(dir.path, Bookmarks.thumbName(page))).existsSync()) {
         return;
       }
-      final shot = await _web?.takeScreenshot(
+      var shot = await _web?.takeScreenshot(
         screenshotConfiguration: ScreenshotConfiguration(
           compressFormat: CompressFormat.JPEG,
           quality: 60,
           snapshotWidth: 320,
         ),
       );
+      final frame = appSettings.avatarFrameSpec;
+      if (shot != null && frame != null) {
+        shot = await centerCropToAvatarFrame(shot, frame) ?? shot;
+      }
       if (shot != null) await Bookmarks.saveThumb(page, shot);
     } catch (e) {
       AppLog.e('web', 'Không chụp được ảnh trang: $e');
@@ -3004,6 +3009,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                         context,
                         session,
                       ),
+                      'summary' when session != null =>
+                        showLiveFilmSummarySheet(
+                          context,
+                          session,
+                          title: widget.tab.label,
+                        ),
                       'earlier' => _shiftFileCues(-0.5),
                       'whole' => appSettings.setSubWhole(true),
                       'follow' => appSettings.setSubWhole(false),
@@ -3071,11 +3082,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                           checked: session.preferred,
                           child: const Text('Ưu tiên phim này'),
                         ),
-                      if (session != null)
+                      if (session != null) ...[
+                        const PopupMenuItem(
+                          value: 'summary',
+                          child: Text('Xem tóm tắt'),
+                        ),
                         const PopupMenuItem(
                           value: 'details',
                           child: Text('Chi tiết phụ đề'),
                         ),
+                      ],
                       if (video.playable)
                         const PopupMenuItem(
                           value: 'player',

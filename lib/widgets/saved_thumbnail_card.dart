@@ -1,3 +1,4 @@
+import '../services/app_settings.dart';
 import 'media_browser.dart';
 import 'folder_group.dart';
 import 'package:flutter/material.dart';
@@ -34,7 +35,13 @@ class SavedThumbnailCard extends StatelessWidget {
     final image = InkWell(
       onTap: onTap,
       onLongPress: drag == null ? onLongPress : null,
-      child: AspectRatio(aspectRatio: 16 / 9, child: picture),
+      child: ListenableBuilder(
+        listenable: appSettings,
+        builder: (context, _) => AspectRatio(
+          aspectRatio: appSettings.cardAspectRatio,
+          child: picture,
+        ),
+      ),
     );
     if (drag == null) return image;
     final data = FolderMove(drag);

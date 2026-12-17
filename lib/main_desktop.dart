@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'screens/log_screen.dart';
 import 'screens/subtitle_library_screen.dart';
 import 'screens/translation_settings_screen.dart';
+import 'services/app_identity.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
 import 'services/crash_trail.dart';
@@ -20,9 +21,11 @@ import 'services/pc_sync.dart';
 import 'services/subtitle_store.dart';
 import 'services/transfer/pc_media.dart';
 import 'services/translator.dart';
+import 'widgets/avatar_frame_settings.dart';
 import 'widgets/common.dart';
 import 'widgets/context_approval_sheet.dart';
 import 'widgets/desktop_media.dart';
+import 'widgets/live_summary_sheet.dart';
 
 /// Video Sub for the computer: makes subtitles for films the phone sends
 /// over Wi-Fi and sends them back; shares video folders with the phone,
@@ -41,7 +44,7 @@ class DesktopApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Video Sub - Máy tính',
+    title: '$kAppName - Máy tính',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
     darkTheme: ThemeData(
@@ -61,7 +64,7 @@ class PcHomeScreen extends StatefulWidget {
 }
 
 class _PcHomeScreenState extends State<PcHomeScreen> {
-  final _queue = PcQueue(name: Platform.localHostname);
+  final _queue = PcQueue(name: '$kAppName (${Platform.localHostname})');
   final _share = PcMediaShare();
   PcSyncServer? _server;
   String _code = '';
@@ -302,6 +305,13 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
             ),
           ),
           ListTile(
+            leading: const Icon(Icons.crop_free),
+            title: const Text('Khung ảnh đại diện'),
+            subtitle: Text(appSettings.avatarFrameSummary),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showAvatarFrameDialog(context),
+          ),
+          ListTile(
             leading: const Icon(Icons.layers),
             title: const Text('Số phim làm cùng lúc'),
             subtitle: const Text('Mỗi phim đã chạy 2 lượt nghe song song'),
@@ -491,6 +501,16 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (q.session != null)
+                          IconButton(
+                            tooltip: 'Xem tóm tắt',
+                            icon: const Icon(Icons.summarize_outlined),
+                            onPressed: () => showLiveFilmSummarySheet(
+                              context,
+                              q.session!,
+                              title: q.job.title,
+                            ),
+                          ),
                         if (q.session?.awaitingApproval == true)
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
