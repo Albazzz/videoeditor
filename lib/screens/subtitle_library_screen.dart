@@ -41,7 +41,6 @@ import '../widgets/context_approval_sheet.dart';
 import '../widgets/live_summary_sheet.dart';
 import '../services/subtitle_revision.dart';
 import '../widgets/subtitle_revision.dart';
-import '../widgets/video_language.dart';
 
 bool _canOpen(String page) => page.startsWith('http') || isMediaPage(page);
 bool _canSend(SubsInfo s) =>
@@ -543,6 +542,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     required Future<void> Function() onDelete,
     SavedSubs? saved,
     VideoItem? item,
+    bool hasSavedAudio = false,
+    Future<bool> Function(BuildContext dialogContext)? onRelisten,
   }) async {
     await Navigator.push(
       context,
@@ -553,6 +554,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           cues: cues,
           saved: saved,
           item: item,
+          hasSavedAudio: hasSavedAudio,
+          onRelisten: onRelisten,
           onDelete: onDelete,
         ),
       ),
@@ -586,6 +589,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       subtitle: '${_label(info)}\n${s.page}',
       cues: s.cues,
       saved: s,
+      hasSavedAudio: _audio.containsKey(info.id),
+      onRelisten: (dialogCtx) => _relistenSaved(info, dialogContext: dialogCtx),
       onDelete: () => SubtitleStore.delete(s.id),
     );
   }
@@ -1049,18 +1054,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
   }
 
-  Future<void> _relistenSaved(SubsInfo info) async {
+  Future<bool> _relistenSaved(
+    SubsInfo info, {
+    BuildContext? dialogContext,
+  }) async {
+    final uiContext = dialogContext ?? context;
     if (!await confirmMany(
-      context,
+      uiContext,
       'Nhận dạng lại từ âm thanh đã lưu?',
       'Giữ nguyên ${_size(_audio[info.id] ?? 0)} âm thanh đã lưu của "${_name(info)}" '
           'và nghe nhận dạng lại từ đầu, không tải lại âm thanh từ web.',
     )) {
-      return;
+      return false;
     }
     await ActiveWork.stop(ActiveWork.find(info.id)?.session);
     final latest = await SubtitleStore.load(info.id);
-    if (latest == null || !mounted) return;
+    if (latest == null || !mounted) return false;
     await SubtitleStore.save(
       SavedSubs(
         id: latest.id,
@@ -1076,10 +1085,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         imported: false,
         pageTitle: latest.pageTitle,
         filmContext: latest.filmContext,
+        tags: latest.tags,
+        userTitled: latest.userTitled,
       ),
     );
     if (mounted) await _resume(info);
     if (mounted) await _reload(includeVideos: false);
+    return true;
   }
 
   Future<void> _webAction(SubsInfo s, String action) async {
@@ -3425,6 +3437,8 @@ class _SubtitleView extends StatefulWidget {
     required this.onDelete,
     this.saved,
     this.item,
+    this.hasSavedAudio = false,
+    this.onRelisten,
   });
 
   final String title;
@@ -3435,6 +3449,8 @@ class _SubtitleView extends StatefulWidget {
   /// Web entries can be renamed, translated again and edited.
   final SavedSubs? saved;
   final VideoItem? item;
+  final bool hasSavedAudio;
+  final Future<bool> Function(BuildContext dialogContext)? onRelisten;
 
   @override
   State<_SubtitleView> createState() => _SubtitleViewState();
@@ -3567,28 +3583,32 @@ class _SubtitleViewState extends State<_SubtitleView> {
               ActiveWork.find(saved!.id)?.session.editContext(value);
               await _store(latest.withContext(value));
             },
+      onMetadataChanged: saved == null
+          ? null
+          : (meta) async {
+              final latest = await SubtitleStore.load(saved!.id) ?? saved!;
+              final nextTitle =
+                  !latest.userTitled && meta.suggestedTitle.isNotEmpty
+                  ? meta.suggestedTitle
+                  : latest.title;
+              final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+              final updated = latest.withMetadata(
+                filmContext: meta.filmContext,
+                title: nextTitle,
+                tags: nextTags,
+              );
+              await _store(updated);
+              ActiveWork.find(updated.id)?.session.applySummaryMetadata(meta);
+              if (updated.page.startsWith('http')) {
+                await Bookmarks.applyAiMetadata(
+                  updated.page,
+                  suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
+                  suggestedTags: nextTags,
+                );
+              }
+            },
       onApply: _storeCues,
     );
-  }
-
-  Future<void> _changeLanguage() async {
-    final current =
-        saved?.language ?? await VideoLibrary.subtitleLanguage(widget.item!);
-    if (!mounted) return;
-    final code = await chooseVideoLanguage(context, current);
-    if (code == null || !mounted) return;
-    final id = saved?.id ?? 'file:${widget.item!.file.absolute.path}';
-    final running = ActiveWork.find(id);
-    if (running != null) {
-      await running.session.selectLanguage(code);
-      await ActiveWork.persist(id);
-      if (mounted) setState(() => cues = List.of(running.session.cues));
-    }
-    if (saved case final SavedSubs s) {
-      await _store(s.withLanguage(code).withCues(cues));
-    } else {
-      await VideoLibrary.saveCues(widget.item!, cues, language: code);
-    }
   }
 
   Future<void> _lineActions(int index) async {
@@ -3631,7 +3651,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
           index,
           saved?.language ?? await VideoLibrary.subtitleLanguage(widget.item!),
         );
-        if (mounted) toast(context, 'Đã lưu trên máy. Bấm ⋯ để xuất báo cáo.');
+        if (mounted) toast(context, 'Đã lưu báo cáo dịch sai trên máy.');
       } catch (_) {
         if (mounted) toast(context, 'Không lưu được báo cáo');
       }
@@ -3678,21 +3698,92 @@ class _SubtitleViewState extends State<_SubtitleView> {
 
   @override
   Widget build(BuildContext context) {
+    final s = saved;
+    final canRetranslate = s != null && cues.isNotEmpty && !s.imported;
+    final canReviseLines = (s != null || widget.item != null) && cues.isNotEmpty;
+    final canRelisten =
+        s != null &&
+        !s.imported &&
+        widget.hasSavedAudio &&
+        widget.onRelisten != null;
+    final canRestart = s != null && _canOpen(s.page);
+    final hasRedo =
+        canRetranslate || canReviseLines || canRelisten || canRestart;
+
     return Scaffold(
       appBar: AppBar(
         title: GestureDetector(
-          onTap: saved == null ? null : _rename,
+          onTap: s == null ? null : _rename,
           child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
         actions: [
-          if (saved != null || widget.item != null)
+          if (s != null)
             IconButton(
-              tooltip: 'Yêu cầu dịch lại',
-              icon: const Icon(Icons.translate),
-              onPressed: () => _revise(),
+              tooltip: 'Bối cảnh phim',
+              icon: const Icon(Icons.menu_book),
+              onPressed: _editContext,
             ),
-          if (saved case final SavedSubs s
-              when s.canResume && ActiveWork.find(s.id) == null)
+          if (hasRedo)
+            PopupMenuButton<String>(
+              tooltip: 'Làm lại',
+              icon: const Icon(Icons.replay),
+              onSelected: (v) async {
+                switch (v) {
+                  case 'retranslate':
+                    await _revise(all: true);
+                  case 'revise':
+                    await _revise();
+                  case 'relisten':
+                    if (await widget.onRelisten!(context) && context.mounted) {
+                      Navigator.pop(context);
+                    }
+                  case 'restart':
+                    if (await restartSubtitles(
+                          context,
+                          s!,
+                          lines: cues.length,
+                        ) &&
+                        context.mounted) {
+                      Navigator.popUntil(context, (r) => r.isFirst);
+                    }
+                }
+              },
+              itemBuilder: (_) => [
+                if (canRetranslate)
+                  const PopupMenuItem(
+                    value: 'retranslate',
+                    child: ListTile(
+                      leading: Icon(Icons.translate),
+                      title: Text('Dịch lại (giữ câu gốc & âm thanh)'),
+                    ),
+                  ),
+                if (canReviseLines)
+                  const PopupMenuItem(
+                    value: 'revise',
+                    child: ListTile(
+                      leading: Icon(Icons.tune),
+                      title: Text('Yêu cầu dịch lại (chọn đoạn)…'),
+                    ),
+                  ),
+                if (canRelisten)
+                  const PopupMenuItem(
+                    value: 'relisten',
+                    child: ListTile(
+                      leading: Icon(Icons.graphic_eq),
+                      title: Text('Nhận dạng lại từ âm thanh đã lưu'),
+                    ),
+                  ),
+                if (canRestart)
+                  const PopupMenuItem(
+                    value: 'restart',
+                    child: ListTile(
+                      leading: Icon(Icons.restart_alt),
+                      title: Text('Làm lại phụ đề từ đầu'),
+                    ),
+                  ),
+              ],
+            ),
+          if (s != null && s.canResume && ActiveWork.find(s.id) == null)
             IconButton(
               tooltip: 'Làm tiếp',
               icon: const Icon(Icons.play_circle_outline),
@@ -3708,12 +3799,12 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 }
               },
             ),
-          if (_canOpen(saved?.page ?? ''))
+          if (_canOpen(s?.page ?? ''))
             IconButton(
               tooltip: 'Mở trang này để xem',
               icon: const Icon(Icons.open_in_browser),
               onPressed: () {
-                requestOpenPage(saved!.page);
+                requestOpenPage(s!.page);
                 Navigator.popUntil(context, (r) => r.isFirst);
               },
             ),
@@ -3721,30 +3812,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
             tooltip: 'Thêm',
             onSelected: (v) async {
               switch (v) {
-                case 'restart':
-                  if (await restartSubtitles(
-                        context,
-                        saved!,
-                        lines: saved!.cues.length,
-                      ) &&
-                      context.mounted) {
-                    Navigator.popUntil(context, (r) => r.isFirst);
-                  }
-                case 'language':
-                  await _changeLanguage();
                 case 'rename':
                   await _rename();
-                case 'context':
-                  await _editContext();
-                case 'reports':
-                  try {
-                    final message = await TranslationReports.export();
-                    if (context.mounted) toast(context, message);
-                  } catch (_) {
-                    if (context.mounted) {
-                      toast(context, 'Không xuất được báo cáo');
-                    }
-                  }
                 case 'export':
                   await _export(context);
                 case 'delete':
@@ -3752,38 +3821,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
               }
             },
             itemBuilder: (_) => [
-              if (saved != null)
-                const PopupMenuItem(
-                  value: 'context',
-                  child: ListTile(
-                    leading: Icon(Icons.menu_book),
-                    title: Text('Bối cảnh phim'),
-                  ),
-                ),
-              const PopupMenuItem(
-                value: 'reports',
-                child: ListTile(
-                  leading: Icon(Icons.flag_outlined),
-                  title: Text('Xuất báo cáo dịch sai'),
-                ),
-              ),
-              if (_canOpen(saved?.page ?? ''))
-                const PopupMenuItem(
-                  value: 'restart',
-                  child: ListTile(
-                    leading: Icon(Icons.restart_alt),
-                    title: Text('Làm lại từ đầu'),
-                  ),
-                ),
-              if (saved != null || widget.item != null)
-                const PopupMenuItem(
-                  value: 'language',
-                  child: ListTile(
-                    leading: Icon(Icons.language),
-                    title: Text('Ngôn ngữ của video'),
-                  ),
-                ),
-              if (saved != null)
+              if (s != null)
                 const PopupMenuItem(
                   value: 'rename',
                   child: ListTile(
