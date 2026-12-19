@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../widgets/session_retry.dart';
 import '../services/active_work.dart';
@@ -592,7 +593,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       saved: s,
       hasSavedAudio: _audio.containsKey(info.id),
       onRelisten: (dialogCtx) => _relistenSaved(info, dialogContext: dialogCtx),
-      onDelete: () => SubtitleStore.delete(s.id),
+      onDelete: () => _deleteSubtitlesAndAudio([s.id]),
     );
   }
 
@@ -602,8 +603,21 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         RetainedAudioStore.instance.deleteConfirmed;
     for (final id in ids.toSet()) {
       await ActiveWork.stop(ActiveWork.find(id)?.session);
-      await del(id);
+      try {
+        await del(id);
+      } on MissingPluginException {
+        // Headless unit tests without path_provider cannot resolve audio dirs.
+      }
     }
+  }
+
+  Future<void> _deleteSubtitlesAndAudio(Iterable<String> ids) async {
+    final targetIds = ids.toSet().toList();
+    for (final id in targetIds) {
+      await ActiveWork.stop(ActiveWork.find(id)?.session);
+      await SubtitleStore.delete(id);
+    }
+    await _deleteAudio(targetIds);
   }
 
   Set<String> _entryAudioIds(SavedLibraryEntry e) => {
@@ -1164,12 +1178,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (!await confirmMany(
           context,
           'Xoá phụ đề?',
-          'Xoá phụ đề của "${_name(s)}". Trang đã lưu không bị ảnh hưởng.',
+          'Xoá phụ đề và âm thanh đã giữ của "${_name(s)}". Trang đã lưu không bị ảnh hưởng.',
         )) {
           return;
         }
-        await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-        await SubtitleStore.delete(s.id);
+        await _deleteSubtitlesAndAudio([s.id]);
         await _reload();
     }
   }
@@ -1422,6 +1435,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                         style: Theme.of(ctx).textTheme.titleMedium,
                       ),
                     ),
+                    TextButton(
+                      onPressed: () => setSheet(() {
+                        picked
+                          ..clear()
+                          ..addAll([
+                            for (final s in e.subtitles)
+                              if (ActiveWork.find(s.id) == null) s.id,
+                          ]);
+                      }),
+                      child: const Text('Chọn tất cả'),
+                    ),
                     if (autoTargets.isNotEmpty)
                       TextButton(
                         onPressed: () => setSheet(() {
@@ -1432,6 +1456,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                         child: const Text('Chọn bản thừa'),
                       ),
                   ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    'Xoá phụ đề và âm thanh đã giữ của các bộ đã chọn. Trang đã lưu không bị ảnh hưởng.',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
                 ),
                 Flexible(
                   child: ConstrainedBox(
@@ -1491,10 +1522,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       ),
     );
     if (go != true || picked.isEmpty || !mounted) return;
-    for (final id in picked) {
-      if (ActiveWork.find(id) != null) continue;
-      await SubtitleStore.delete(id);
-    }
+    await _deleteSubtitlesAndAudio(
+      picked.where((id) => ActiveWork.find(id) == null),
+    );
     if (mounted) await _reload(includeVideos: false);
   }
 
@@ -1667,15 +1697,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (!await confirmMany(
           context,
           'Xoá ${chosen.length} phụ đề?',
-          'Xoá phụ đề của ${chosen.length} phim đã chọn. Phim đang làm sẽ '
-              'dừng trước. Trang đã lưu không bị ảnh hưởng.',
+          'Xoá phụ đề và âm thanh đã giữ của ${chosen.length} phim đã chọn. '
+              'Phim đang làm sẽ dừng trước. Trang đã lưu không bị ảnh hưởng.',
         )) {
           return;
         }
-        for (final s in chosen) {
-          await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-          await SubtitleStore.delete(s.id);
-        }
+        await _deleteSubtitlesAndAudio([for (final s in chosen) s.id]);
       case 'remove':
         final removable = [
           for (final b in saved)
@@ -2561,13 +2588,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         item: item,
         cues: cues,
         onDelete: () async {
-          await ActiveWork.stop(
-            ActiveWork.find('file:${item.file.absolute.path}')?.session,
-          );
+          final videoId = 'file:${item.file.absolute.path}';
+          await ActiveWork.stop(ActiveWork.find(videoId)?.session);
           if (await item.srtFile.exists()) await item.srtFile.delete();
           if (await item.subtitleDataFile.exists()) {
             await item.subtitleDataFile.delete();
           }
+          await _deleteAudio([videoId]);
         },
       );
     }
@@ -3888,7 +3915,9 @@ class _SubtitleViewState extends State<_SubtitleView> {
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('Xoá phụ đề?'),
-            content: Text('Xoá phụ đề của "$title". Video không bị ảnh hưởng.'),
+            content: Text(
+              'Xoá phụ đề và âm thanh đã giữ của "$title". Trang đã lưu không bị ảnh hưởng.',
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
