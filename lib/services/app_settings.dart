@@ -101,6 +101,9 @@ class AppSettings extends ChangeNotifier {
 
   /// Block adverts and pop-ups in the in-app browser.
   bool adBlock = true;
+
+  /// Block automatic redirects to other sites inside the active tab.
+  bool blockRedirects = true;
   bool backgroundLinks = false;
 
   /// Automatically resume unfinished subtitles when the app launches.
@@ -390,6 +393,7 @@ class AppSettings extends ChangeNotifier {
       orElse: () => ListenSensitivity.high,
     );
     adBlock = prefs.getBool('adBlock') ?? true;
+    blockRedirects = prefs.getBool('blockRedirects') ?? true;
     translate = prefs.getBool('translate') ?? true;
     subScale = prefs.getDouble('subScale') ?? 1;
     subLift = prefs.getDouble('subLift') ?? kDefaultSubLift;
@@ -591,6 +595,12 @@ class AppSettings extends ChangeNotifier {
   void setAdBlock(bool value) {
     adBlock = value;
     _prefs?.setBool('adBlock', value);
+    notifyListeners();
+  }
+
+  void setBlockRedirects(bool value) {
+    blockRedirects = value;
+    _prefs?.setBool('blockRedirects', value);
     notifyListeners();
   }
 

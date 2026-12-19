@@ -95,8 +95,12 @@ void main() {
           const MethodChannel('plugins.flutter.io/path_provider'),
           null,
         );
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
     if (await root.exists()) {
-      await root.delete(recursive: true);
+      try {
+        await root.delete(recursive: true);
+      } catch (_) {}
     }
   });
 

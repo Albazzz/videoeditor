@@ -472,6 +472,55 @@ const String kPageScript = r'''
         clearTrack();
         shown = '';
         hide();
+      } else if (d.__vsub === 'frame') {
+        if (mine && v && (v.videoWidth || 0) > 0 && (v.videoHeight || 0) > 0) {
+          try {
+            var maxW = d.maxW || 960;
+            var vw = v.videoWidth, vh = v.videoHeight;
+            var sc = vw > maxW ? (maxW / vw) : 1;
+            var cw = Math.max(1, Math.round(vw * sc));
+            var ch = Math.max(1, Math.round(vh * sc));
+            var cv = document.createElement('canvas');
+            cv.width = cw;
+            cv.height = ch;
+            var ctx = cv.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(v, 0, 0, cw, ch);
+              var img = cv.toDataURL('image/jpeg', 0.86);
+              var vr = v.getBoundingClientRect();
+              if (vr.width > 0 && vr.height > 0 && img && img.indexOf('data:image/') === 0) {
+                if (window === window.top) {
+                  if (window.flutter_inappwebview) {
+                    window.flutter_inappwebview.callHandler('vsubFrame', {
+                      seq: d.seq,
+                      img: img,
+                      vw: vw,
+                      vh: vh,
+                      x: innerWidth > 0 ? vr.left / innerWidth : 0,
+                      y: innerHeight > 0 ? vr.top / innerHeight : 0,
+                      w: innerWidth > 0 ? vr.width / innerWidth : 1,
+                      h: innerHeight > 0 ? vr.height / innerHeight : 1
+                    });
+                  }
+                } else {
+                  window.parent.postMessage({
+                    __vsubFrameRes: 1,
+                    seq: d.seq,
+                    img: img,
+                    vw: vw,
+                    vh: vh,
+                    l: vr.left,
+                    t: vr.top,
+                    r: vr.right,
+                    b: vr.bottom,
+                    winW: innerWidth,
+                    winH: innerHeight
+                  }, '*');
+                }
+              }
+            }
+          } catch (e) {}
+        }
       }
     } catch (e) {}
     var frames = document.querySelectorAll('iframe');
@@ -503,7 +552,51 @@ const String kPageScript = r'''
     });
   };
   window.addEventListener('message', function (ev) {
-    if (ev.data && ev.data.__vsub) handle(ev.data);
+    if (ev.data && ev.data.__vsub) { handle(ev.data); return; }
+    if (!ev.data || !ev.data.__vsubFrameRes) return;
+    var fd = ev.data;
+    var allFrames = document.querySelectorAll('iframe');
+    for (var fi = 0; fi < allFrames.length; fi++) {
+      try {
+        if (allFrames[fi].contentWindow !== ev.source) continue;
+        var fr = allFrames[fi].getBoundingClientRect();
+        var sx = fd.winW > 0 ? fr.width / fd.winW : 1;
+        var sy = fd.winH > 0 ? fr.height / fd.winH : 1;
+        var l = fr.left + fd.l * sx;
+        var t = fr.top + fd.t * sy;
+        var r = fr.left + fd.r * sx;
+        var b = fr.top + fd.b * sy;
+        if (window === window.top) {
+          if (window.flutter_inappwebview) {
+            window.flutter_inappwebview.callHandler('vsubFrame', {
+              seq: fd.seq,
+              img: fd.img,
+              vw: fd.vw,
+              vh: fd.vh,
+              x: innerWidth > 0 ? l / innerWidth : 0,
+              y: innerHeight > 0 ? t / innerHeight : 0,
+              w: innerWidth > 0 ? (r - l) / innerWidth : 1,
+              h: innerHeight > 0 ? (b - t) / innerHeight : 1
+            });
+          }
+        } else {
+          window.parent.postMessage({
+            __vsubFrameRes: 1,
+            seq: fd.seq,
+            img: fd.img,
+            vw: fd.vw,
+            vh: fd.vh,
+            l: l,
+            t: t,
+            r: r,
+            b: b,
+            winW: innerWidth,
+            winH: innerHeight
+          }, '*');
+        }
+        break;
+      } catch (e) {}
+    }
   });
 
   // On iPhone a video without "playsinline" jumps to the system's full

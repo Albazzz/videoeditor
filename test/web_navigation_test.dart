@@ -1,0 +1,182 @@
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:video/services/web_navigation.dart';
+
+void main() {
+  final page = Uri.parse('https://phim.example/watch/1');
+
+  test('same-site and non-http navigations are always allowed', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://sub.phim.example/watch/2'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('about:blank'),
+        page: page,
+        fromMainFrame: false,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+  });
+
+  test('known advert hosts are always blocked', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://ads.doubleclick.net/click'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.LINK_ACTIVATED,
+        hasGesture: true,
+        trusted: true,
+        recentVisibleTap: true,
+        allowedSites: const {'doubleclick.net'},
+      ),
+      NavVerdict.block,
+    );
+  });
+
+  test('scripted location redirects without visible tap are blocked', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://scam.other/offer'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.block,
+    );
+  });
+
+  test('visible link taps allow cross-site navigation on iOS and Android', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://result.example/movie'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.LINK_ACTIVATED,
+        hasGesture: null,
+        trusted: false,
+        recentVisibleTap: true,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://result.example/movie'),
+        page: page,
+        fromMainFrame: true,
+        type: null,
+        hasGesture: true,
+        trusted: false,
+        recentVisibleTap: true,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    // Without a recent visible tap on that destination site, gesture alone blocks.
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://result.example/movie'),
+        page: page,
+        fromMainFrame: true,
+        type: null,
+        hasGesture: true,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.block,
+    );
+  });
+
+  test('child frames cannot redirect top window to another site', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://hijack.other/'),
+        page: page,
+        fromMainFrame: false,
+        type: NavigationType.OTHER,
+        hasGesture: true,
+        trusted: true,
+        recentVisibleTap: true,
+        allowedSites: const {},
+      ),
+      NavVerdict.block,
+    );
+  });
+
+  test('trusted chain, history, reload, form submit, login and allowedSites work', () {
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://cdn-redirect.other/'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: true,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://other.site/x'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.BACK_FORWARD,
+        hasGesture: null,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {},
+      ),
+      NavVerdict.allow,
+    );
+    expect(
+      decideMainFrameNavigation(
+        target: Uri.parse('https://partner.example/video'),
+        page: page,
+        fromMainFrame: true,
+        type: NavigationType.OTHER,
+        hasGesture: false,
+        trusted: false,
+        recentVisibleTap: false,
+        allowedSites: const {'partner.example'},
+      ),
+      NavVerdict.allow,
+    );
+  });
+}

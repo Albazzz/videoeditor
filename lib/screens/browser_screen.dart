@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -289,9 +290,9 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   InAppWebViewController? _web;
   double _loading = 0;
   bool _canBack = false;
-  bool _canForward = false;
   bool _panelHidden = false;
   bool _appliedAdBlock = appSettings.adBlock;
+  bool _appliedBlockRedirects = appSettings.blockRedirects;
   bool _loadFailed = false;
   bool _processTerminated = false;
   int _bgSeq = 0;
@@ -300,6 +301,67 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   DateTime _seekGuardUntil = DateTime(0);
   double? _seekGuardOrigin;
   int _historyRequest = 0;
+
+  static const _screenChannel = MethodChannel('vsub/screen');
+  final GlobalKey _webViewKey = GlobalKey();
+  final _allowedRedirectSites = <String>{};
+  DateTime _trustUntil = DateTime(0);
+  DateTime _tapAt = DateTime(0);
+  String _tapSite = '';
+  int _frameSeq = 0;
+  final _frameWaiters = <int, Completer<_CapturedVideoFrame?>>{};
+
+  void _trustNext() {
+    _trustUntil = DateTime.now().add(const Duration(seconds: 5));
+  }
+
+  bool _recentVisibleTapFor(Uri? target) {
+    if (target == null || target.host.isEmpty) return false;
+    return DateTime.now().difference(_tapAt) <= const Duration(seconds: 2) &&
+        _tapSite == siteOf(target.host);
+  }
+
+  void _onVisibleTap(Object? raw) {
+    if (raw is! Map) return;
+    final href = '${raw['href'] ?? ''}';
+    final uri = Uri.tryParse(href);
+    if (uri == null || uri.host.isEmpty) return;
+    _tapSite = siteOf(uri.host);
+    _tapAt = DateTime.now();
+  }
+
+  void _onFrameCaptured(Object? raw) {
+    if (raw is! Map) return;
+    final seq = (raw['seq'] as num?)?.toInt();
+    if (seq == null) return;
+    final waiter = _frameWaiters.remove(seq);
+    if (waiter == null || waiter.isCompleted) return;
+    final dataUrl = '${raw['img'] ?? ''}';
+    final comma = dataUrl.indexOf(',');
+    if (comma < 0) {
+      waiter.complete(null);
+      return;
+    }
+    try {
+      final bytes = base64Decode(dataUrl.substring(comma + 1));
+      final vw = (raw['vw'] as num?)?.toDouble() ?? 0;
+      final vh = (raw['vh'] as num?)?.toDouble() ?? 0;
+      final x = ((raw['x'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+      final y = ((raw['y'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+      final w = ((raw['w'] as num?)?.toDouble() ?? 1).clamp(0.0, 1.0);
+      final h = ((raw['h'] as num?)?.toDouble() ?? 1).clamp(0.0, 1.0);
+      waiter.complete(
+        _CapturedVideoFrame(
+          bytes: bytes,
+          vw: vw,
+          vh: vh,
+          normRect: Rect.fromLTWH(x, y, w, h),
+        ),
+      );
+    } catch (_) {
+      waiter.complete(null);
+    }
+  }
 
   /// Reloads an existing tab only when it is blank, killed, or failed to load,
   /// leaving healthy playing tabs untouched.
@@ -315,6 +377,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _loadFailed = false;
     _processTerminated = false;
     if (mounted) _address.text = targetUrl;
+    _trustNext();
     await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
   }
   DateTime _lastBackgroundPause = DateTime(0);
@@ -395,12 +458,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           File(p.join(dir.path, Bookmarks.thumbName(page))).existsSync()) {
         return;
       }
-      var shot = await _web?.takeScreenshot(
-        screenshotConfiguration: ScreenshotConfiguration(
-          compressFormat: CompressFormat.JPEG,
-          quality: 60,
-          snapshotWidth: 320,
-        ),
+      var shot = await _captureWebScreen(
+        snapshotWidth: 320,
+        quality: 60,
+        waitForMenuClose: false,
       );
       final frame = appSettings.avatarFrameSpec;
       if (shot != null && frame != null) {
@@ -412,13 +473,175 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
   }
 
-  Future<Uint8List?> _capturePage() async => _web?.takeScreenshot(
-    screenshotConfiguration: ScreenshotConfiguration(
-      compressFormat: CompressFormat.JPEG,
-      quality: 80,
-      snapshotWidth: 1080,
-    ),
-  );
+  Future<_CapturedVideoFrame?> _captureVideoFrame({int maxWidth = 960}) async {
+    if (_web == null) return null;
+    final seq = ++_frameSeq;
+    final waiter = Completer<_CapturedVideoFrame?>();
+    _frameWaiters[seq] = waiter;
+    final msg = <String, Object?>{
+      '__vsub': 'frame',
+      'seq': seq,
+      'maxW': maxWidth,
+      if (_video != null) 'target': _video!.src,
+      if (_video != null && _video!.elementId.isNotEmpty)
+        'element': _video!.elementId,
+    };
+    try {
+      await _web?.evaluateJavascript(
+        source:
+            'window.__vsubSend && window.__vsubSend(${jsonEncode(msg)});',
+      );
+    } catch (_) {}
+    final result = await waiter.future.timeout(
+      const Duration(milliseconds: 280),
+      onTimeout: () {
+        _frameWaiters.remove(seq);
+        return null;
+      },
+    );
+    return result;
+  }
+
+  Future<Uint8List?> _captureNativeWebRect({
+    required int snapshotWidth,
+    required int quality,
+  }) async {
+    if (!mounted ||
+        !widget.active ||
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      return null;
+    }
+    final box = _webViewKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.isEmpty) return null;
+    final topLeft = box.localToGlobal(Offset.zero);
+    try {
+      return await _screenChannel.invokeMethod<Uint8List>('captureRect', {
+        'x': topLeft.dx,
+        'y': topLeft.dy,
+        'w': box.size.width,
+        'h': box.size.height,
+        'maxWidth': snapshotWidth.toDouble(),
+        'quality': quality / 100.0,
+      });
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _compositeVideoFrame(
+    Uint8List shotBytes,
+    _CapturedVideoFrame frame,
+  ) async {
+    try {
+      final baseCodec = await ui.instantiateImageCodec(shotBytes);
+      final baseInfo = await baseCodec.getNextFrame();
+      final baseImg = baseInfo.image;
+
+      final frameCodec = await ui.instantiateImageCodec(frame.bytes);
+      final frameInfo = await frameCodec.getNextFrame();
+      final frameImg = frameInfo.image;
+
+      final w = baseImg.width.toDouble();
+      final h = baseImg.height.toDouble();
+      final box = Rect.fromLTWH(
+        frame.normRect.left * w,
+        frame.normRect.top * h,
+        frame.normRect.width * w,
+        frame.normRect.height * h,
+      );
+      if (box.width < 4 || box.height < 4) {
+        baseImg.dispose();
+        frameImg.dispose();
+        return shotBytes;
+      }
+
+      final srcSize = Size(
+        frame.vw > 0 ? frame.vw : frameImg.width.toDouble(),
+        frame.vh > 0 ? frame.vh : frameImg.height.toDouble(),
+      );
+      final fitted = applyBoxFit(BoxFit.contain, srcSize, box.size);
+      final dst = Alignment.center.inscribe(fitted.destination, box);
+      final src = Rect.fromLTWH(
+        0,
+        0,
+        frameImg.width.toDouble(),
+        frameImg.height.toDouble(),
+      );
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+      canvas.drawImage(baseImg, Offset.zero, Paint());
+      canvas.drawImageRect(
+        frameImg,
+        src,
+        dst,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      final composed = await recorder.endRecording().toImage(
+        baseImg.width,
+        baseImg.height,
+      );
+      final data = await composed.toByteData(format: ui.ImageByteFormat.png);
+      baseImg.dispose();
+      frameImg.dispose();
+      composed.dispose();
+      return data?.buffer.asUint8List() ?? shotBytes;
+    } catch (_) {
+      return shotBytes;
+    }
+  }
+
+  Future<Uint8List?> _captureWebScreen({
+    required int snapshotWidth,
+    required int quality,
+    bool waitForMenuClose = true,
+  }) async {
+    if (waitForMenuClose) {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      if (!mounted) return null;
+    }
+    final frameFuture = _captureVideoFrame(maxWidth: snapshotWidth);
+    Uint8List? shot;
+    try {
+      shot = await _web?.takeScreenshot(
+        screenshotConfiguration: ScreenshotConfiguration(
+          compressFormat: CompressFormat.JPEG,
+          quality: quality,
+          snapshotWidth: snapshotWidth.toDouble(),
+          afterScreenUpdates: false,
+        ),
+      );
+    } catch (_) {}
+
+    final videoFrame = await frameFuture;
+    if (videoFrame != null) {
+      if (shot != null) return _compositeVideoFrame(shot, videoFrame);
+      final nativeShot = await _captureNativeWebRect(
+        snapshotWidth: snapshotWidth,
+        quality: quality,
+      );
+      return nativeShot != null
+          ? _compositeVideoFrame(nativeShot, videoFrame)
+          : videoFrame.bytes;
+    }
+
+    // When canvas capture is blocked (e.g. cross-origin MP4 without CORS), a
+    // playing video often renders black in takeSnapshot on iOS: try native view
+    // hierarchy capture of the WebView rect when this tab is on screen.
+    if (shot == null || (_video != null && waitForMenuClose)) {
+      final nativeShot = await _captureNativeWebRect(
+        snapshotWidth: snapshotWidth,
+        quality: quality,
+      );
+      if (nativeShot != null) return nativeShot;
+    }
+    return shot;
+  }
+
+  Future<Uint8List?> _capturePage() =>
+      _captureWebScreen(snapshotWidth: 1080, quality: 80);
 
   Future<Uint8List?> _captureRegion() async {
     final bytes = await _capturePage();
@@ -587,6 +810,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         forMainFrameOnly: false,
       ),
+    if (appSettings.blockRedirects)
+      UserScript(
+        source: kRedirectBlockScript,
+        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        forMainFrameOnly: false,
+      ),
   ];
 
   Future<void> _toggleAdBlock() async {
@@ -594,18 +823,23 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _appliedAdBlock = on;
     appSettings.setAdBlock(on);
     setState(() {});
-    final web = _web;
-    if (web != null) {
-      await web.removeAllUserScripts();
-      await web.addUserScripts(userScripts: _userScripts());
-      // The full settings: a fresh object would reset the others to their
-      // defaults (inline playback off, for one).
-      _settings.contentBlockers = on ? adBlockRules() : [];
-      await web.setSettings(settings: _settings);
-      await web.reload();
-    }
+    await _syncAdBlock(reload: true);
     if (mounted) {
       toast(context, on ? 'Đã bật chặn quảng cáo' : 'Đã tắt chặn quảng cáo');
+    }
+  }
+
+  Future<void> _toggleBlockRedirects() async {
+    final on = !appSettings.blockRedirects;
+    _appliedBlockRedirects = on;
+    appSettings.setBlockRedirects(on);
+    setState(() {});
+    await _syncAdBlock(reload: true);
+    if (mounted) {
+      toast(
+        context,
+        on ? 'Đã bật chặn tự chuyển trang' : 'Đã tắt chặn tự chuyển trang',
+      );
     }
   }
 
@@ -692,12 +926,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       widget.onNewTab(url: url, windowId: windowId, select: false);
       return windowId != null;
     }
+    _trustNext();
     _web?.loadUrl(urlRequest: request);
     return false;
   }
 
-  void _onBlocked(String url) {
+  void _onBlocked(String url, {bool sameTab = false}) {
     if (!mounted || !widget.active) return;
+    if (sameTab && url.isNotEmpty) {
+      AppLog.i('web', 'Chặn chuyển trang ${AppLog.url(url)}');
+    }
     final now = DateTime.now();
     if (now.difference(_lastBlockNotice) < const Duration(seconds: 2)) return;
     _lastBlockNotice = now;
@@ -712,7 +950,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         duration: const Duration(seconds: 3),
         content: Text(
           canOpen
-              ? 'Đã chặn cửa sổ mới: ${target.host}'
+              ? '${sameTab ? 'Đã chặn chuyển trang' : 'Đã chặn cửa sổ mới'}: ${target.host}'
               : 'Đã chặn một quảng cáo',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -720,7 +958,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         action: canOpen
             ? SnackBarAction(
                 label: 'Vẫn mở',
-                onPressed: () => _openWindow(URLRequest(url: WebUri(url))),
+                onPressed: () {
+                  if (!mounted) return;
+                  if (sameTab) {
+                    _allowedRedirectSites.add(siteOf(target.host));
+                    _trustNext();
+                    _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
+                  } else {
+                    _openWindow(URLRequest(url: WebUri(url)));
+                  }
+                },
               )
             : null,
       ),
@@ -850,10 +1097,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (!mounted || request != _historyRequest || history == null) return;
     final index = history.currentIndex ?? 0;
-    final count = history.list?.length ?? 0;
     setState(() {
       _canBack = index > 0;
-      _canForward = index < count - 1;
     });
     widget.onPage(canGoBack: _canBack);
   }
@@ -881,10 +1126,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   /// Style changes show at once on the page.
   void _onSettings() {
+    var sync = false;
     if (_appliedAdBlock != appSettings.adBlock) {
       _appliedAdBlock = appSettings.adBlock;
-      unawaited(_syncAdBlock());
+      sync = true;
     }
+    if (_appliedBlockRedirects != appSettings.blockRedirects) {
+      _appliedBlockRedirects = appSettings.blockRedirects;
+      sync = true;
+    }
+    if (sync) unawaited(_syncAdBlock());
     _session?.mode = _mode;
     _session?.parallel = appSettings.parallelSubtitles;
     if (_session != null || _fileCues != null) {
@@ -893,15 +1144,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     if (mounted) setState(() {});
   }
 
-  Future<void> _syncAdBlock() async {
+  Future<void> _syncAdBlock({bool reload = false}) async {
     final web = _web;
     if (web == null) return;
     try {
       await web.removeAllUserScripts();
       if (!mounted) return;
       await web.addUserScripts(userScripts: _userScripts());
+      // The full settings: a fresh object would reset the others to their
+      // defaults (inline playback off, for one).
       _settings.contentBlockers = appSettings.adBlock ? adBlockRules() : [];
       await web.setSettings(settings: _settings);
+      if (reload) await web.reload();
     } catch (e) {
       if (mounted) {
         AppLog.e('web', 'Không cập nhật được chặn quảng cáo cho tab: $e');
@@ -911,6 +1165,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   @override
   void dispose() {
+    for (final c in _frameWaiters.values) {
+      if (!c.isCompleted) c.complete(null);
+    }
+    _frameWaiters.clear();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_pageTr?.dispose());
     appSettings.removeListener(_onSettings);
@@ -936,6 +1194,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (!isInAppNavigation(Uri.tryParse(text))) return;
     FocusScope.of(context).unfocus();
+    _trustNext();
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(text)));
   }
 
@@ -2044,7 +2303,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   }
 
   // Keep the platform view instance stable while tab labels and controls rebuild.
-  late final Widget _webView = _buildWebView();
+  late final Widget _webView = KeyedSubtree(
+    key: _webViewKey,
+    child: _buildWebView(),
+  );
 
   Widget _buildWebView() => InAppWebView(
     // Google as the home page, so searching works at once.
@@ -2057,12 +2319,46 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     shouldOverrideUrlLoading: (controller, action) async {
       final target = action.request.url;
       if (!isInAppNavigation(target)) return NavigationActionPolicy.CANCEL;
+      final page = Uri.tryParse(_pageUrl);
+      final fromMain = action.sourceFrame?.isMainFrame ?? true;
+      final trusted = DateTime.now().isBefore(_trustUntil);
+      final userActivated =
+          action.navigationType == NavigationType.LINK_ACTIVATED ||
+          action.navigationType == NavigationType.FORM_SUBMITTED ||
+          action.navigationType == NavigationType.FORM_RESUBMITTED ||
+          action.hasGesture == true;
+      if (action.isForMainFrame && appSettings.blockRedirects) {
+        final verdict = decideMainFrameNavigation(
+          target: target,
+          page: page,
+          fromMainFrame: fromMain,
+          type: action.navigationType,
+          hasGesture: action.hasGesture,
+          trusted: trusted,
+          recentVisibleTap: _recentVisibleTapFor(target),
+          allowedSites: _allowedRedirectSites,
+        );
+        if (verdict == NavVerdict.block) {
+          _onBlocked('${target ?? ''}', sameTab: true);
+          return NavigationActionPolicy.CANCEL;
+        }
+      }
+      if (action.isForMainFrame &&
+          (userActivated ||
+              (target != null &&
+                  page != null &&
+                  target.host.isNotEmpty &&
+                  page.host.isNotEmpty &&
+                  siteOf(target.host) != siteOf(page.host)))) {
+        _trustNext();
+      }
       // Loading a tapped HTTP link ourselves keeps iOS universal links in
       // the WebView. Programmatic loads have a different navigation type.
       if (defaultTargetPlatform == TargetPlatform.iOS &&
           action.isForMainFrame &&
           action.navigationType == NavigationType.LINK_ACTIVATED &&
           (target?.scheme == 'https' || target?.scheme == 'http')) {
+        _trustNext();
         unawaited(
           Future<void>(() async {
             if (mounted) await controller.loadUrl(urlRequest: action.request);
@@ -2101,6 +2397,19 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       c.addJavaScriptHandler(
         handlerName: 'vsubPopup',
         callback: (args) => _onBlocked(args.isEmpty ? '' : '${args.first}'),
+      );
+      c.addJavaScriptHandler(
+        handlerName: 'vsubRedirect',
+        callback: (args) =>
+            _onBlocked(args.isEmpty ? '' : '${args.first}', sameTab: true),
+      );
+      c.addJavaScriptHandler(
+        handlerName: 'vsubTap',
+        callback: (args) => _onVisibleTap(args.isEmpty ? null : args.first),
+      );
+      c.addJavaScriptHandler(
+        handlerName: 'vsubFrame',
+        callback: (args) => _onFrameCaptured(args.isEmpty ? null : args.first),
       );
     },
     onLoadStart: (_, url) {
@@ -2534,29 +2843,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     await _web?.reload();
   }
 
-  Widget _navigationButton({required bool forward}) {
-    final enabled = forward ? _canForward : _canBack;
+  Widget _homeButton() {
     return Tooltip(
-      message: forward
-          ? 'Đi tới (giữ để xem lịch sử)'
-          : 'Quay lại (giữ để xem lịch sử)',
+      message: 'Trang chủ (giữ để xem lịch sử)',
       triggerMode: TooltipTriggerMode.manual,
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
         onLongPress: _showHistory,
-        onTap: !enabled
-            ? null
-            : () {
-                forward ? _web?.goForward() : _web?.goBack();
-              },
-        child: SizedBox(
+        onTap: () => _go(kHomePage),
+        child: const SizedBox(
           width: 40,
           height: 48,
-          child: Icon(
-            forward ? Icons.arrow_forward_ios : Icons.arrow_back_ios_new,
-            size: 18,
-            color: enabled ? null : Theme.of(context).disabledColor,
-          ),
+          child: Icon(Icons.home_outlined, size: 22),
         ),
       ),
     );
@@ -2567,8 +2865,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
       child: Row(
         children: [
-          _navigationButton(forward: false),
-          _navigationButton(forward: true),
+          _homeButton(),
           Expanded(
             child: TextField(
               controller: _address,
@@ -2652,13 +2949,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
             icon: Icon(
               Icons.more_vert,
               size: 20,
-              // A reminder when ad blocking is off.
-              color: appSettings.adBlock ? null : Colors.orange,
+              // A reminder when ad blocking or redirect blocking is off.
+              color: (appSettings.adBlock && appSettings.blockRedirects)
+                  ? null
+                  : Colors.orange,
             ),
             onSelected: (v) => switch (v) {
               'currentLinks' => appSettings.setBackgroundLinks(false),
               'backgroundLinks' => appSettings.setBackgroundLinks(true),
               'adblock' => _toggleAdBlock(),
+              'blockRedirects' => _toggleBlockRedirects(),
               'bottomNotifications' => toggleBottomNotifications(context),
               'home' => _go(kHomePage),
               'save' => _toggleBookmark(),
@@ -2782,6 +3082,11 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 value: 'adblock',
                 checked: appSettings.adBlock,
                 child: const Text('Chặn quảng cáo'),
+              ),
+              CheckedPopupMenuItem(
+                value: 'blockRedirects',
+                checked: appSettings.blockRedirects,
+                child: const Text('Chặn tự chuyển trang'),
               ),
               PopupMenuItem(
                 value: 'bottomNotifications',
@@ -3154,4 +3459,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       ),
     );
   }
+}
+
+class _CapturedVideoFrame {
+  const _CapturedVideoFrame({
+    required this.bytes,
+    required this.vw,
+    required this.vh,
+    required this.normRect,
+  });
+
+  final Uint8List bytes;
+  final double vw;
+  final double vh;
+  final Rect normRect;
 }

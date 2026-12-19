@@ -26,6 +26,9 @@ import BackgroundTasks
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VsubPrivateAudio") {
       installPrivateAudioChannel(registrar.messenger())
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VsubScreen") {
+      installScreenChannel(registrar.messenger())
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VsubStorage") {
       let channel = FlutterMethodChannel(name: "vsub/storage", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
@@ -253,6 +256,65 @@ private let netSession: URLSession = {
 
 /// Kept for the life of the app.
 private var netChannel: FlutterMethodChannel?
+
+private func installScreenChannel(_ messenger: FlutterBinaryMessenger) {
+  let channel = FlutterMethodChannel(name: "vsub/screen", binaryMessenger: messenger)
+  channel.setMethodCallHandler { call, result in
+    guard call.method == "captureRect",
+      let args = call.arguments as? [String: Any],
+      let x = args["x"] as? Double,
+      let y = args["y"] as? Double,
+      let w = args["w"] as? Double,
+      let h = args["h"] as? Double
+    else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    DispatchQueue.main.async {
+      guard
+        let window = UIApplication.shared.connectedScenes
+          .compactMap({ $0 as? UIWindowScene })
+          .flatMap({ $0.windows })
+          .first(where: { $0.isKeyWindow }) ??
+          UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap({ $0.windows })
+            .first
+      else {
+        result(nil)
+        return
+      }
+      let requested = CGRect(x: x, y: y, width: w, height: h)
+      let crop = requested.intersection(window.bounds)
+      guard !crop.isNull, crop.width >= 2, crop.height >= 2 else {
+        result(nil)
+        return
+      }
+      let maxWidth = max(120.0, args["maxWidth"] as? Double ?? 1080.0)
+      let quality = min(1.0, max(0.2, args["quality"] as? Double ?? 0.8))
+      let nativeScale = Double(window.screen.scale)
+      let targetScale = min(nativeScale, maxWidth / Double(crop.width))
+      let fmt = UIGraphicsImageRendererFormat()
+      fmt.scale = CGFloat(max(1.0, targetScale))
+      fmt.opaque = true
+      let renderer = UIGraphicsImageRenderer(size: crop.size, format: fmt)
+      let image = renderer.image { _ in
+        let shifted = CGRect(
+          x: -crop.origin.x,
+          y: -crop.origin.y,
+          width: window.bounds.width,
+          height: window.bounds.height
+        )
+        window.drawHierarchy(in: shifted, afterScreenUpdates: false)
+      }
+      if let data = image.jpegData(compressionQuality: CGFloat(quality)) {
+        result(FlutterStandardTypedData(bytes: data))
+      } else {
+        result(nil)
+      }
+    }
+  }
+}
 
 private func installNetChannel(_ messenger: FlutterBinaryMessenger) {
   let channel = FlutterMethodChannel(name: "vsub/net", binaryMessenger: messenger)

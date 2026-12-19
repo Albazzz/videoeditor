@@ -348,7 +348,7 @@ void main() {
     }
     await controller.goBack();
     await tester.pumpAndSettle();
-    await tester.longPress(find.byIcon(Icons.arrow_back_ios_new));
+    await tester.longPress(find.byIcon(Icons.home_outlined));
     await tester.pumpAndSettle();
     expect(find.text('Hiện tại'), findsOneWidget);
     expect(find.text('Trang A'), findsOneWidget);
@@ -862,4 +862,43 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  testWidgets(
+    'home button replaces back/forward buttons and blockRedirects toggles separately',
+    (tester) async {
+      await open(tester);
+      final prevAdBlock = appSettings.adBlock;
+      final prevRedirects = appSettings.blockRedirects;
+      appSettings.setAdBlock(true);
+      appSettings.setBlockRedirects(true);
+      addTearDown(() {
+        appSettings.setAdBlock(prevAdBlock);
+        appSettings.setBlockRedirects(prevRedirects);
+      });
+
+      expect(find.byIcon(Icons.arrow_back_ios_new), findsNothing);
+      expect(find.byIcon(Icons.arrow_forward_ios), findsNothing);
+      expect(find.byIcon(Icons.home_outlined), findsOneWidget);
+
+      final controller = platform.views.single.controller;
+      controller.visit('https://phim.example/1', 'Phim');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.home_outlined));
+      await tester.pumpAndSettle();
+      expect(controller.entries.last.url.toString(), kHomePage);
+
+      await tester.tap(find.byTooltip('Thêm').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Chặn quảng cáo'), findsOneWidget);
+      expect(find.text('Chặn tự chuyển trang'), findsOneWidget);
+
+      await tester.tap(find.text('Chặn tự chuyển trang'));
+      await tester.pumpAndSettle();
+      expect(appSettings.blockRedirects, false);
+      expect(appSettings.adBlock, true);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
