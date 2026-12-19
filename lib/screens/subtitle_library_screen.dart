@@ -171,8 +171,24 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   final _picked = <String>{};
   bool get _picking => _picked.isNotEmpty;
   Timer? _soon;
+  Timer? _searchDebounce;
+  final _searchFocus = FocusNode();
+  bool _showSuggestions = false;
   String _filter = 'all';
   final _selectedTags = <String>{};
+  List<({String key, String label, int count})> _cachedTagStats = const [];
+  Map<String, String> _tagLabelByKey = const {};
+  Map<String, ({String text, String compact, Set<String> tagKeys})>
+  _entryIndex = const {};
+  List<({String title, String lower, String compact})> _titleSuggestionsPool =
+      const [];
+  ({int all, int subtitles, int unclassified, int audio}) _statusCounts = (
+    all: 0,
+    subtitles: 0,
+    unclassified: 0,
+    audio: 0,
+  );
+  List<SavedLibraryEntry> _cachedVisibleEntries = const [];
 
   @override
   void didUpdateWidget(covariant SubtitleLibraryScreen oldWidget) {
@@ -207,9 +223,163 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     Bookmarks.changes.removeListener(_changedSoon);
     ActiveWork.all.removeListener(_changedSoon);
     _soon?.cancel();
+    _searchDebounce?.cancel();
+    _searchFocus.dispose();
     _scroll.dispose();
     _search.dispose();
     super.dispose();
+  }
+
+  void _rebuildLibraryCaches() {
+    final counts = <String, int>{};
+    final labels = <String, String>{};
+    void addTagsFrom(Iterable<String> tags, Set<String>? outKeys) {
+      final seenInEntry = <String>{};
+      for (final raw in tags) {
+        final clean = raw.trim();
+        if (clean.isEmpty) continue;
+        final key = clean.toLowerCase();
+        labels.putIfAbsent(key, () => clean);
+        outKeys?.add(key);
+        if (seenInEntry.add(key)) {
+          counts[key] = (counts[key] ?? 0) + 1;
+        }
+      }
+    }
+
+    if (widget.includeBookmarks) {
+      final index =
+          <String, ({String text, String compact, Set<String> tagKeys})>{};
+      final titleSeen = <String>{};
+      final titlePool = <({String title, String lower, String compact})>[];
+      var subCount = 0;
+      var unclassifiedCount = 0;
+      var audioCount = 0;
+      for (final e in _entries) {
+        if (e.subtitles.isNotEmpty) subCount++;
+        if (e.folder.isEmpty) unclassifiedCount++;
+        if (_entryAudioIds(e).isNotEmpty) audioCount++;
+        final tagKeys = <String>{};
+        addTagsFrom(e.tags, tagKeys);
+        final rawText = [
+          e.title,
+          e.page,
+          e.folder,
+          ...e.subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
+          ...e.tags,
+        ].join(' ').toLowerCase();
+        index[e.id] = (
+          text: rawText,
+          compact: rawText.replaceAll(RegExp(r'[-_\s]+'), ''),
+          tagKeys: tagKeys,
+        );
+        final cleanTitle = e.title.trim();
+        if (cleanTitle.isNotEmpty &&
+            titleSeen.add(cleanTitle.toLowerCase())) {
+          final lowerTitle = cleanTitle.toLowerCase();
+          titlePool.add((
+            title: cleanTitle,
+            lower: lowerTitle,
+            compact: lowerTitle.replaceAll(RegExp(r'[-_\s]+'), ''),
+          ));
+        }
+      }
+      _entryIndex = index;
+      _titleSuggestionsPool = titlePool;
+      _statusCounts = (
+        all: _entries.length + _videos.length,
+        subtitles: subCount,
+        unclassified: unclassifiedCount + _videos.length,
+        audio:
+            audioCount +
+            _videos
+                .where(
+                  (v) => _audio.containsKey('file:${v.$1.file.absolute.path}'),
+                )
+                .length +
+            _orphanAudio.length,
+      );
+    } else {
+      final web = _web ?? const <SubsInfo>[];
+      for (final s in web) {
+        addTagsFrom(s.tags, null);
+      }
+      _entryIndex = const {};
+      _titleSuggestionsPool = const [];
+      _statusCounts = (
+        all: web.length + _videos.length,
+        subtitles: web.length,
+        unclassified:
+            web.where((s) => (_folderOf[s.id] ?? '').isEmpty).length +
+            _videos.length,
+        audio:
+            web.where((s) => _audio.containsKey(s.id)).length +
+            _videos
+                .where(
+                  (v) => _audio.containsKey('file:${v.$1.file.absolute.path}'),
+                )
+                .length +
+            _orphanAudio.length,
+      );
+    }
+
+    final keys = counts.keys.toList()
+      ..sort((a, b) {
+        final c = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+        if (c != 0) return c;
+        return labels[a]!.compareTo(labels[b]!);
+      });
+    _tagLabelByKey = labels;
+    _cachedTagStats = [
+      for (final k in keys) (key: k, label: labels[k]!, count: counts[k]!),
+    ];
+    _recomputeVisibleEntries();
+  }
+
+  void _recomputeVisibleEntries() {
+    if (!widget.includeBookmarks) {
+      _cachedVisibleEntries = const [];
+      return;
+    }
+    final words = _query
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty)
+        .toList();
+    final compactWords = [for (final w in words) w.replaceAll('-', '')];
+    final out = <SavedLibraryEntry>[];
+    for (final e in _entries) {
+      final statusOk = switch (_filter) {
+        'subtitles' => e.subtitles.isNotEmpty,
+        'unclassified' => e.folder.isEmpty,
+        'audio' => _entryAudioIds(e).isNotEmpty,
+        _ => true,
+      };
+      if (!statusOk) continue;
+      final indexed = _entryIndex[e.id];
+      if (_selectedTags.isNotEmpty) {
+        final keys = indexed?.tagKeys ?? const <String>{};
+        if (!_selectedTags.every(keys.contains)) continue;
+      }
+      if (words.isNotEmpty) {
+        if (indexed != null) {
+          var matched = true;
+          for (var i = 0; i < words.length; i++) {
+            if (!indexed.text.contains(words[i]) &&
+                !indexed.compact.contains(compactWords[i])) {
+              matched = false;
+              break;
+            }
+          }
+          if (!matched) continue;
+        } else if (!e.matches(_query)) {
+          continue;
+        }
+      }
+      out.add(e);
+    }
+    _cachedVisibleEntries = out;
   }
 
   void _applyFolderLocal(
@@ -242,6 +412,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         ];
         _entries = mergeSavedLibrary(_bookmarks, _web ?? const [], _folderOf);
       }
+      _rebuildLibraryCaches();
     });
   }
 
@@ -403,6 +574,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _picked.removeWhere((id) => !web.any((s) => s.id == id));
       }
       _recomputeOrphanAudio();
+      _rebuildLibraryCaches();
     });
     StartupMetrics.instance.markSavedLibraryReady(
       itemCount: widget.includeBookmarks ? _entries.length : web.length,
@@ -469,6 +641,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _audio = {for (final a in _audioInfo.values) a.videoId: a.bytes};
         _recomputeOrphanAudio();
       }
+      _rebuildLibraryCaches();
     });
 
     if (!includeVideos) return;
@@ -492,6 +665,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           for (var i = 0; i < items.length; i++) (items[i], counts[i]),
         ];
         _recomputeOrphanAudio();
+        _rebuildLibraryCaches();
       });
     } catch (_) {
       /* Video library failure must not blank out web items. */
@@ -2642,95 +2816,109 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
-  Widget _filters() {
-    final web = _web ?? const <SubsInfo>[];
-    final unclassified = widget.includeBookmarks
-        ? _entries.where((e) => e.folder.isEmpty).length + _videos.length
-        : web.where((s) => (_folderOf[s.id] ?? '').isEmpty).length +
-              _videos.length;
-    final retained = widget.includeBookmarks
-        ? _entries.where((e) => _entryAudioIds(e).isNotEmpty).length +
-              _videos
-                  .where(
-                    (v) =>
-                        _audio.containsKey('file:${v.$1.file.absolute.path}'),
-                  )
-                  .length +
-              _orphanAudio.length
-        : web.where((s) => _audio.containsKey(s.id)).length +
-              _videos
-                  .where(
-                    (v) =>
-                        _audio.containsKey('file:${v.$1.file.absolute.path}'),
-                  )
-                  .length +
-              _orphanAudio.length;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          for (final choice in [
-            ('all', 'Tất cả'),
-            if (widget.includeBookmarks) ('subtitles', 'Có phụ đề'),
-            ('unclassified', 'Chưa phân loại ($unclassified)'),
-            ('audio', 'Chưa xoá âm thanh ($retained)'),
-          ])
-            ChoiceChip(
-              label: Text(choice.$2),
-              selected: _filter == choice.$1,
-              onSelected: _picking
-                  ? null
-                  : (_) => setState(() => _filter = choice.$1),
+  String _statusLabel(String filter) => switch (filter) {
+    'subtitles' => 'Có phụ đề (${_statusCounts.subtitles})',
+    'unclassified' => 'Chưa phân loại (${_statusCounts.unclassified})',
+    'audio' => 'Chưa xoá âm thanh (${_statusCounts.audio})',
+    _ => 'Tất cả (${_statusCounts.all})',
+  };
+
+  Widget _statusDropdown() {
+    final choices = <(String key, String label)>[
+      ('all', _statusLabel('all')),
+      if (widget.includeBookmarks) ('subtitles', _statusLabel('subtitles')),
+      ('unclassified', _statusLabel('unclassified')),
+      ('audio', _statusLabel('audio')),
+    ];
+    final colors = Theme.of(context).colorScheme;
+    return PopupMenuButton<String>(
+      tooltip: 'Lọc trạng thái',
+      enabled: !_picking,
+      initialValue: _filter,
+      onSelected: (value) => setState(() {
+        _filter = value;
+        _recomputeVisibleEntries();
+      }),
+      itemBuilder: (_) => [
+        for (final c in choices)
+          CheckedPopupMenuItem<String>(
+            value: c.$1,
+            checked: _filter == c.$1,
+            child: Text(c.$2),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: _filter == 'all'
+                ? colors.outlineVariant
+                : colors.primary,
+          ),
+          color: _filter == 'all'
+              ? null
+              : colors.primaryContainer.withValues(alpha: 0.45),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                _statusLabel(_filter),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
             ),
-        ],
+            const SizedBox(width: 2),
+            const Icon(Icons.arrow_drop_down, size: 18),
+          ],
+        ),
       ),
     );
   }
 
-  Map<String, (String label, int count)> _allTagStats() {
-    final counts = <String, int>{};
-    final labels = <String, String>{};
-    void addFrom(Iterable<String> tags) {
-      final seenInEntry = <String>{};
-      for (final raw in tags) {
-        final clean = raw.trim();
-        if (clean.isEmpty) continue;
-        final key = clean.toLowerCase();
-        labels.putIfAbsent(key, () => clean);
-        if (seenInEntry.add(key)) {
-          counts[key] = (counts[key] ?? 0) + 1;
+  Widget _tagFilterButton() {
+    final count = _selectedTags.length;
+    final button = OutlinedButton.icon(
+      onPressed: _picking ? null : _openTagFilterSheet,
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        minimumSize: const Size(0, 36),
+        backgroundColor: count > 0
+            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.45)
+            : null,
+      ),
+      icon: Badge.count(
+        count: count,
+        isLabelVisible: count > 0,
+        child: const Icon(Icons.filter_list, size: 19),
+      ),
+      label: const Text('Lọc'),
+    );
+    return button;
+  }
+
+  Future<void> _openTagFilterSheet() => showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (ctx) => _TagFilterSheet(
+      stats: _cachedTagStats,
+      selectedTags: _selectedTags,
+      onToggle: (key) => setState(() {
+        if (!_selectedTags.remove(key)) {
+          _selectedTags.add(key);
         }
-      }
-    }
-
-    if (widget.includeBookmarks) {
-      for (final e in _entries) {
-        addFrom(e.tags);
-      }
-    } else {
-      for (final s in _web ?? const <SubsInfo>[]) {
-        addFrom(s.tags);
-      }
-    }
-    final keys = counts.keys.toList()
-      ..sort((a, b) {
-        final sa = _selectedTags.contains(a) ? 0 : 1;
-        final sb = _selectedTags.contains(b) ? 0 : 1;
-        if (sa != sb) return sa.compareTo(sb);
-        final c = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
-        if (c != 0) return c;
-        return labels[a]!.compareTo(labels[b]!);
-      });
-    return {for (final k in keys) k: (labels[k]!, counts[k]!)};
-  }
-
-  bool _matchesTags(Iterable<String> tags) {
-    if (_selectedTags.isEmpty) return true;
-    final lower = {for (final t in tags) t.trim().toLowerCase()};
-    return _selectedTags.every(lower.contains);
-  }
+        _recomputeVisibleEntries();
+      }),
+      onClear: () => setState(() {
+        _selectedTags.clear();
+        _recomputeVisibleEntries();
+      }),
+    ),
+  );
 
   Widget _tagChips(List<String> tags) {
     if (tags.isEmpty) return const SizedBox.shrink();
@@ -2752,6 +2940,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                       if (!_selectedTags.remove(key)) {
                         _selectedTags.add(key);
                       }
+                      _recomputeVisibleEntries();
                     }),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -2784,35 +2973,33 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
-  Widget _tagFilterBar() {
-    final stats = _allTagStats();
-    if (stats.isEmpty) return const SizedBox.shrink();
+  Widget _selectedTagsBar() {
+    if (_selectedTags.isEmpty) return const SizedBox.shrink();
+    final selectedKeys = _selectedTags.toList();
     return SizedBox(
       height: 44,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
         children: [
-          if (_selectedTags.isNotEmpty) ...[
-            ActionChip(
-              avatar: const Icon(Icons.clear, size: 16),
-              label: const Text('Xoá lọc'),
-              onPressed: () => setState(_selectedTags.clear),
-            ),
-            const SizedBox(width: 6),
-          ],
-          for (final entry in stats.entries) ...[
+          ActionChip(
+            avatar: const Icon(Icons.clear, size: 16),
+            label: const Text('Xoá lọc'),
+            onPressed: () => setState(() {
+              _selectedTags.clear();
+              _recomputeVisibleEntries();
+            }),
+          ),
+          const SizedBox(width: 6),
+          for (final key in selectedKeys) ...[
             FilterChip(
-              label: Text('${entry.value.$1} (${entry.value.$2})'),
-              selected: _selectedTags.contains(entry.key),
+              label: Text(_tagLabelByKey[key] ?? key),
+              selected: true,
               onSelected: _picking
                   ? null
-                  : (selected) => setState(() {
-                      if (selected) {
-                        _selectedTags.add(entry.key);
-                      } else {
-                        _selectedTags.remove(entry.key);
-                      }
+                  : (_) => setState(() {
+                      _selectedTags.remove(key);
+                      _recomputeVisibleEntries();
                     }),
             ),
             const SizedBox(width: 6),
@@ -2828,7 +3015,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }) async {
     final subs = entry?.subtitles ?? [?sub];
     final initial = entry?.tags ?? sub?.tags ?? const <String>[];
-    final existingPool = _allTagStats().values.map((v) => v.$1).toList();
+    final existingPool = [for (final t in _cachedTagStats) t.label];
     final savedTags = await showDialog<List<String>>(
       context: context,
       builder: (_) => _TagEditDialog(
@@ -2931,49 +3118,215 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (mounted) await _reload(includeVideos: false);
   }
 
-  List<SavedLibraryEntry> get _visibleEntries => _entries
-      .where(
-        (e) =>
-            e.matches(_query) &&
-            _matchesTags(e.tags) &&
-            switch (_filter) {
-              'subtitles' => e.subtitles.isNotEmpty,
-              'unclassified' => e.folder.isEmpty,
-              'audio' => _entryAudioIds(e).isNotEmpty,
-              _ => true,
-            },
-      )
-      .toList();
+  List<SavedLibraryEntry> get _visibleEntries =>
+      widget.includeBookmarks ? _cachedVisibleEntries : const [];
 
-  Widget _searchHeader() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-    child: Row(
-      children: [
-        Expanded(
-          child: ClearableField(
-            controller: _search,
-            hint: 'Tìm tên, mã, tag, link hoặc thư mục',
-            prefixIcon: const Icon(Icons.search),
-            onChanged: (v) => setState(() => _query = v),
-          ),
-        ),
-        IconButton(
-          tooltip: 'Thư mục mới',
-          icon: const Icon(Icons.create_new_folder_outlined),
-          onPressed: () async {
-            final name = await askText(context, 'Thư mục mới');
-            if (name == null || !mounted) return;
-            if (await Bookmarks.createFolder(name)) {
-              _expanded.add(name.trim());
-              await _reload();
-            } else if (mounted) {
-              toast(context, 'Tên thư mục trống hoặc đã có');
-            }
-          },
-        ),
-      ],
-    ),
-  );
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _showSuggestions = false;
+        _query = '';
+        _recomputeVisibleEntries();
+      });
+      return;
+    }
+    setState(() => _showSuggestions = true);
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      setState(() {
+        _query = value;
+        _recomputeVisibleEntries();
+      });
+    });
+  }
+
+  Widget _searchSuggestions() {
+    if (!_showSuggestions) return const SizedBox.shrink();
+    final raw = _search.text.trim().toLowerCase();
+    if (raw.isEmpty) return const SizedBox.shrink();
+    final compactRaw = raw.replaceAll('-', '');
+
+    final tagMatches = <({String key, String label, int count})>[];
+    for (final t in _cachedTagStats) {
+      if (_selectedTags.contains(t.key)) continue;
+      final lower = t.label.toLowerCase();
+      if (lower.contains(raw) ||
+          lower.replaceAll(RegExp(r'[-_\s]+'), '').contains(compactRaw)) {
+        tagMatches.add(t);
+        if (tagMatches.length >= 4) break;
+      }
+    }
+
+    final titleMatches = <String>[];
+    for (final item in _titleSuggestionsPool) {
+      if (item.lower == raw) continue;
+      if (item.lower.contains(raw) || item.compact.contains(compactRaw)) {
+        titleMatches.add(item.title);
+        if (titleMatches.length >= 4) break;
+      }
+    }
+
+    if (tagMatches.isEmpty && titleMatches.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (tagMatches.isNotEmpty) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final t in tagMatches)
+                  ActionChip(
+                    avatar: const Icon(Icons.label_outline, size: 15),
+                    label: Text('${t.label} (${t.count})'),
+                    onPressed: () {
+                      _searchDebounce?.cancel();
+                      _search.clear();
+                      setState(() {
+                        _selectedTags.add(t.key);
+                        _query = '';
+                        _showSuggestions = false;
+                        _recomputeVisibleEntries();
+                      });
+                    },
+                  ),
+              ],
+            ),
+            if (titleMatches.isNotEmpty) const SizedBox(height: 4),
+          ],
+          for (final title in titleMatches)
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                _searchDebounce?.cancel();
+                _search.value = TextEditingValue(
+                  text: title,
+                  selection: TextSelection.collapsed(offset: title.length),
+                );
+                setState(() {
+                  _query = title;
+                  _showSuggestions = false;
+                  _recomputeVisibleEntries();
+                });
+                _searchFocus.unfocus();
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 7,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.search,
+                      size: 16,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchHeader() {
+    final searchField = ClearableField(
+      controller: _search,
+      focusNode: _searchFocus,
+      hint: 'Tìm tên, mã, tag, link hoặc thư mục',
+      prefixIcon: const Icon(Icons.search),
+      onChanged: _onSearchChanged,
+      onSubmitted: (v) {
+        _searchDebounce?.cancel();
+        setState(() {
+          _query = v;
+          _showSuggestions = false;
+          _recomputeVisibleEntries();
+        });
+      },
+    );
+    final newFolderBtn = IconButton(
+      tooltip: 'Thư mục mới',
+      icon: const Icon(Icons.create_new_folder_outlined),
+      onPressed: () async {
+        final name = await askText(context, 'Thư mục mới');
+        if (name == null || !mounted) return;
+        if (await Bookmarks.createFolder(name)) {
+          _expanded.add(name.trim());
+          await _reload();
+        } else if (mounted) {
+          toast(context, 'Tên thư mục trống hoặc đã có');
+        }
+      },
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final wide = box.maxWidth >= 680;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (wide)
+                Row(
+                  children: [
+                    Expanded(child: searchField),
+                    const SizedBox(width: 8),
+                    _statusDropdown(),
+                    const SizedBox(width: 8),
+                    _tagFilterButton(),
+                    newFolderBtn,
+                  ],
+                )
+              else ...[
+                Row(
+                  children: [
+                    Expanded(child: searchField),
+                    newFolderBtn,
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Flexible(child: _statusDropdown()),
+                    const SizedBox(width: 8),
+                    _tagFilterButton(),
+                  ],
+                ),
+              ],
+              _searchSuggestions(),
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   Widget _errorNotice(String text) => Card(
     margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
@@ -3039,9 +3392,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       audioBytes: _audio,
     );
     final rows = MediaRows([
-      _filters,
       if (err.isNotEmpty) () => _errorNotice(err),
-      if (cleanup.hasWork && _filter == 'all' && _query.isEmpty)
+      if (cleanup.hasWork &&
+          _filter == 'all' &&
+          _query.isEmpty &&
+          _selectedTags.isEmpty)
         () => _cleanupNotice(cleanup),
       if (_orphanAudio.isNotEmpty && (_filter == 'all' || _filter == 'audio'))
         _orphanAudioNotice,
@@ -3053,12 +3408,23 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     Widget entryRow(SavedLibraryEntry e) => e.subtitles.isEmpty
         ? _savedRow(e)
         : _webRow(e.subtitles.first, entry: e);
-    final folders = {..._folders, ...shown.map((e) => e.folder)}..remove('');
+    final byFolder = <String, List<SavedLibraryEntry>>{};
+    final top = <SavedLibraryEntry>[];
+    for (final e in shown) {
+      if (e.folder.isEmpty) {
+        top.add(e);
+      } else {
+        byFolder.putIfAbsent(e.folder, () => []).add(e);
+      }
+    }
+    final qLower = _query.trim().toLowerCase();
+    final folders = {..._folders, ...byFolder.keys}..remove('');
     for (final folder in folders.toList()..sort()) {
-      final inside = shown.where((e) => e.folder == folder).toList();
+      final inside = byFolder[folder] ?? const <SavedLibraryEntry>[];
       if (inside.isEmpty &&
           (_filter != 'all' ||
-              !folder.toLowerCase().contains(_query.trim().toLowerCase()))) {
+              _selectedTags.isNotEmpty ||
+              !folder.toLowerCase().contains(qLower))) {
         continue;
       }
       final stats = _statsForEntries(inside);
@@ -3072,7 +3438,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         ),
       );
       if (_expanded.contains(folder) ||
-          _query.trim().isNotEmpty ||
+          qLower.isNotEmpty ||
           _selectedTags.isNotEmpty) {
         if (inside.isEmpty) {
           rows.add(
@@ -3093,10 +3459,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       }
     }
-    final top = shown.where((e) => e.folder.isEmpty).toList();
     if (top.isNotEmpty) {
       final stats = _statsForEntries(top);
-      final topOpen = !_collapsed.contains('') || _query.trim().isNotEmpty;
+      final topOpen = !_collapsed.contains('') || qLower.isNotEmpty;
       rows.add(
         () => FolderGroupHeader(
           title: 'Chưa có thư mục',
@@ -3129,7 +3494,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final videos = _videos
         .where(
           (v) =>
-              v.$1.name.toLowerCase().contains(_query.trim().toLowerCase()) &&
+              v.$1.name.toLowerCase().contains(qLower) &&
               (_filter != 'audio' ||
                   _audio.containsKey('file:${v.$1.file.absolute.path}')),
         )
@@ -3147,7 +3512,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       rows.add(
         () => ListTile(
           title: Text(
-            _query.trim().isNotEmpty
+            qLower.isNotEmpty || _selectedTags.isNotEmpty || _filter != 'all'
                 ? 'Không tìm thấy mục phù hợp'
                 : 'Chưa có trang hoặc phụ đề trong mục này',
           ),
@@ -3157,16 +3522,32 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     return rows;
   }
 
+  Widget _subtitleFilterRow() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    child: Row(
+      children: [
+        Flexible(child: _statusDropdown()),
+        const SizedBox(width: 8),
+        _tagFilterButton(),
+      ],
+    ),
+  );
+
   /// Rows of the list, built only as they scroll into view.
   MediaRows _rows(List<SubsInfo> web) {
     if (widget.includeBookmarks) return _mergedRows();
     web = web
         .where(
-          (s) => switch (_filter) {
-            'unclassified' => (_folderOf[s.id] ?? '').isEmpty,
-            'audio' => _audio.containsKey(s.id),
-            _ => true,
-          },
+          (s) =>
+              (_selectedTags.isEmpty ||
+                  _selectedTags.every(
+                    s.tags.map((t) => t.trim().toLowerCase()).contains,
+                  )) &&
+              switch (_filter) {
+                'unclassified' => (_folderOf[s.id] ?? '').isEmpty,
+                'audio' => _audio.containsKey(s.id),
+                _ => true,
+              },
         )
         .toList();
     final videos = _videos
@@ -3177,7 +3558,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         )
         .toList();
     final rows = MediaRows([
-      _filters,
+      _subtitleFilterRow,
       () => const PcWorkCard(),
       () => const _ActiveCard(),
       () => const _RevisionJobsCards(),
@@ -3588,7 +3969,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 onRefresh: _reload,
                 child: ListView(
                   children: [
-                    _filters(),
+                    _subtitleFilterRow(),
                     const Padding(
                       padding: EdgeInsets.all(32),
                       child: Text(
@@ -3623,8 +4004,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                       children: [
                         if (widget.includeBookmarks) ...[
                           _searchHeader(),
-                          _tagFilterBar(),
-                        ],
+                          _selectedTagsBar(),
+                        ] else
+                          _selectedTagsBar(),
                         Expanded(
                           child: MediaBrowser(
                             rows: rows,
@@ -4786,6 +5168,161 @@ class _VideoLinkDialogState extends State<_VideoLinkDialog> {
           child: const Text('Lưu'),
         ),
       ],
+    );
+  }
+}
+
+class _TagFilterSheet extends StatefulWidget {
+  const _TagFilterSheet({
+    required this.stats,
+    required this.selectedTags,
+    required this.onToggle,
+    required this.onClear,
+  });
+
+  final List<({String key, String label, int count})> stats;
+  final Set<String> selectedTags;
+  final ValueChanged<String> onToggle;
+  final VoidCallback onClear;
+
+  @override
+  State<_TagFilterSheet> createState() => _TagFilterSheetState();
+}
+
+class _TagFilterSheetState extends State<_TagFilterSheet> {
+  final _filterCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _filterCtrl.text.trim().toLowerCase();
+    final tags = q.isEmpty
+        ? widget.stats
+        : [
+            for (final t in widget.stats)
+              if (t.label.toLowerCase().contains(q)) t,
+          ];
+    final size = MediaQuery.sizeOf(context);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final available = (size.height * 0.78 - bottomInset).clamp(220.0, 620.0);
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SizedBox(
+          height: widget.stats.length > 5 ? available : null,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + bottomInset),
+            child: Column(
+              mainAxisSize: widget.stats.length > 5
+                  ? MainAxisSize.max
+                  : MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Lọc theo tag (${widget.stats.length})',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.selectedTags.isEmpty
+                          ? null
+                          : () {
+                              widget.onClear();
+                              setState(() {});
+                            },
+                      child: const Text('Xoá lọc'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClearableField(
+                  controller: _filterCtrl,
+                  hint: 'Tìm tag…',
+                  prefixIcon: const Icon(Icons.search),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 8),
+                if (widget.stats.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      'Chưa có tag nào trong thư viện.',
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                else if (tags.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      'Không tìm thấy tag phù hợp.',
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                else if (widget.stats.length > 5)
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: tags.length,
+                      itemBuilder: (_, i) {
+                        final tag = tags[i];
+                        final selected = widget.selectedTags.contains(tag.key);
+                        return CheckboxListTile(
+                          value: selected,
+                          onChanged: (_) {
+                            widget.onToggle(tag.key);
+                            setState(() {});
+                          },
+                          title: Text(
+                            tag.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text('${tag.count} phim'),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          dense: true,
+                        );
+                      },
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: tags.length,
+                      itemBuilder: (_, i) {
+                        final tag = tags[i];
+                        final selected = widget.selectedTags.contains(tag.key);
+                        return CheckboxListTile(
+                          value: selected,
+                          onChanged: (_) {
+                            widget.onToggle(tag.key);
+                            setState(() {});
+                          },
+                          title: Text(
+                            tag.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text('${tag.count} phim'),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          dense: true,
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

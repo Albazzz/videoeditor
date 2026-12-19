@@ -363,6 +363,7 @@ class ClearableField extends StatelessWidget {
   const ClearableField({
     super.key,
     required this.controller,
+    this.focusNode,
     this.label,
     this.hint,
     this.autofocus = false,
@@ -374,6 +375,7 @@ class ClearableField extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final FocusNode? focusNode;
   final String? label;
   final String? hint;
   final bool autofocus;
@@ -388,6 +390,7 @@ class ClearableField extends StatelessWidget {
     valueListenable: controller,
     builder: (context, value, _) => TextField(
       controller: controller,
+      focusNode: focusNode,
       autofocus: autofocus,
       minLines: minLines,
       maxLines: maxLines,

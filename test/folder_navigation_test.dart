@@ -200,6 +200,11 @@ void main() {
     await settleFiles(tester);
   }
 
+  Finder cardText(String label) => find.descendant(
+    of: find.byType(SavedThumbnailCard),
+    matching: find.text(label),
+  );
+
   testWidgets('one shared tab joins a bookmark with all its subtitle sets', (
     tester,
   ) async {
@@ -214,7 +219,7 @@ void main() {
     expect(find.text('Phụ đề'), findsNothing);
     await tester.enterText(find.byType(TextField).first, 'Tập trong');
     await settleFiles(tester);
-    expect(find.text('Tập trong thư mục'), findsOneWidget);
+    expect(cardText('Tập trong thư mục'), findsOneWidget);
     expect(find.text('Có phụ đề · 2 bộ'), findsOneWidget);
     await openMergedMenu(tester);
     expect(find.text('Bỏ lưu trang'), findsNothing);
@@ -305,11 +310,11 @@ void main() {
       );
       await tester.enterText(find.byType(TextField).first, 'Tập');
       await settleFiles(tester);
-      await reveal(tester, find.text('Tập trong thư mục'));
-      await tester.longPress(find.text('Tập trong thư mục'));
+      await reveal(tester, cardText('Tập trong thư mục'));
+      await tester.longPress(cardText('Tập trong thư mục'));
       await settleFiles(tester);
-      await reveal(tester, find.text('Tập thứ hai'));
-      await tester.tap(find.text('Tập thứ hai'));
+      await reveal(tester, cardText('Tập thứ hai'));
+      await tester.tap(cardText('Tập thứ hai'));
       await settleFiles(tester);
       expect(find.text('Đã chọn 2'), findsOneWidget);
       final menu = find.descendant(
@@ -376,7 +381,7 @@ void main() {
       await tester.enterText(find.byType(TextField).first, 'Bộ phụ đề');
       await settleFiles(tester);
       expect(find.text('Có phụ đề · 2 bộ'), findsOneWidget);
-      expect(find.text('Bộ phụ đề 2'), findsOneWidget);
+      expect(cardText('Bộ phụ đề 2'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
@@ -399,8 +404,8 @@ void main() {
     expect(entry, findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'Tập');
     await settleFiles(tester);
-    await reveal(tester, find.text('Tập trong thư mục'));
-    await tester.tap(find.text('Tập trong thư mục'));
+    await reveal(tester, cardText('Tập trong thư mục'));
+    await tester.tap(cardText('Tập trong thư mục'));
     await settleFiles(tester);
     expect(openPageRequest.value, 'https://example.org/1');
     expect(find.byType(SavedPagesScreen), findsNothing);
@@ -408,8 +413,8 @@ void main() {
     await Bookmarks.add('https://example.org/2', 'Tập mới', folder: 'Phim');
     await tester.tap(find.text('Trang lưu'));
     await settleFiles(tester);
-    expect(find.text('Tập trong thư mục'), findsOneWidget);
-    expect(find.text('Tập mới'), findsOneWidget);
+    expect(cardText('Tập trong thư mục'), findsOneWidget);
+    expect(cardText('Tập mới'), findsOneWidget);
     expect(
       tester.widget<TextField>(find.byType(TextField).first).controller!.text,
       'Tập',

@@ -9,6 +9,7 @@ import 'package:video/models/cue.dart';
 import 'package:video/screens/subtitle_library_screen.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/saved_thumbnail_card.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -108,12 +109,19 @@ void main() {
     );
     await waitFor(tester, find.text('ABC-121 - Phim Một'));
 
-    // FilterChip bar should render tag counts, including Hành động (2).
-    expect(find.widgetWithText(FilterChip, 'Hành động (2)'), findsOneWidget);
-    expect(find.widgetWithText(FilterChip, 'Cổ trang (1)'), findsOneWidget);
+    // Open "Lọc" sheet -> all tags sorted with counts ("2 phim", "1 phim").
+    expect(find.text('Lọc'), findsOneWidget);
+    await tester.tap(find.text('Lọc'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 phim'), findsOneWidget);
+    expect(find.text('1 phim'), findsWidgets);
 
-    await tester.tap(find.widgetWithText(FilterChip, 'Cổ trang (1)'));
+    await tester.tap(find.text('Cổ trang'));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.text('Tìm tag…'))).pop();
     await settle(tester);
+
+    expect(find.widgetWithText(FilterChip, 'Cổ trang'), findsOneWidget);
     expect(find.text('ABC-121 - Phim Một'), findsNothing);
     expect(find.text('XYZ-999 - Phim Hai'), findsOneWidget);
 
@@ -121,11 +129,23 @@ void main() {
     await settle(tester);
     expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
 
-    // Search compact code "abc121" should match "ABC-121".
+    // Search compact code "abc121" -> debounced filter + suggestions match "ABC-121".
     await tester.enterText(find.byType(TextField).first, 'abc121');
     await settle(tester);
-    expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
-    expect(find.text('XYZ-999 - Phim Hai'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(SavedThumbnailCard),
+        matching: find.text('ABC-121 - Phim Một'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(SavedThumbnailCard),
+        matching: find.text('XYZ-999 - Phim Hai'),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('manual tag edit and edit video link update Bookmark + SavedSubs + thumb key', (
