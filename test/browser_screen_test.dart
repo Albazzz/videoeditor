@@ -972,7 +972,7 @@ void main() {
         ),
         NavigationActionPolicy.CANCEL,
       );
-      // Before onLoadStop completes, an intermediate hop on the allowed step passes.
+      // Before commit, an in-flight 30x hop passes.
       expect(
         await view.params.shouldOverrideUrlLoading!(
           view.controller.facade,
@@ -983,6 +983,23 @@ void main() {
           ),
         ),
         NavigationActionPolicy.ALLOW,
+      );
+      // As soon as the new page commits (before onLoadStop finishes), scripts
+      // on that page cannot hijack the tab anymore.
+      view.params.onPageCommitVisible!(
+        view.controller.facade,
+        WebUri('https://example.org/watch'),
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://mid-load-ad.other/')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
       );
       await tester.pumpAndSettle(); // finishes loadUrl -> triggers onLoadStop
       expect(

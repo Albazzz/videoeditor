@@ -2463,6 +2463,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       _onLoadStart('${url ?? ''}');
       widget.onPage(url: url?.toString(), title: '');
     },
+    onPageCommitVisible: (_, _) => _clearPendingTrust(),
     onLoadStop: (_, url) {
       _clearPendingTrust();
       if (widget.active) {
