@@ -215,9 +215,9 @@ void main() {
     await tester.enterText(find.byType(TextField).first, 'Tập trong');
     await settleFiles(tester);
     expect(find.text('Tập trong thư mục'), findsOneWidget);
-    expect(find.text('Có phụ đề · 2 bộ · Đã lưu trang'), findsOneWidget);
+    expect(find.text('Có phụ đề · 2 bộ'), findsOneWidget);
     await openMergedMenu(tester);
-    expect(find.text('Bỏ lưu trang'), findsOneWidget);
+    expect(find.text('Bỏ lưu trang'), findsNothing);
     expect(find.text('Xem / sửa phụ đề'), findsOneWidget);
     await tester.tap(find.text('Xem / sửa phụ đề'));
     await settleFiles(tester);
@@ -247,7 +247,7 @@ void main() {
       await tester.enterText(find.byType(TextField).first, 'Tập trong');
       await settleFiles(tester);
       await openMergedMenu(tester);
-      await tester.tap(find.text('Chuyển vào thư mục…'));
+      await tester.tap(find.text('Thư mục'));
       await settleFiles(tester);
       await tester.tap(find.widgetWithText(RadioListTile<String>, 'Khác'));
       await tester.tap(find.widgetWithText(FilledButton, 'Chuyển'));
@@ -349,13 +349,12 @@ void main() {
     'removing a bookmark keeps its subtitles in the displayed folder',
     (tester) async {
       await seedSubtitles(tester, sets: 2);
+      await tester.runAsync(() async {
+        await Bookmarks.moveSubtitles(const ['merged-1', 'merged-2'], 'Phim');
+        await Bookmarks.remove('https://example.org/1');
+      });
       await openHome(tester);
       await tester.tap(find.text('Trang lưu'));
-      await settleFiles(tester);
-      await tester.enterText(find.byType(TextField).first, 'Tập trong');
-      await settleFiles(tester);
-      await openMergedMenu(tester);
-      await tester.tap(find.text('Bỏ lưu trang'));
       await settleFiles(tester);
       expect(await Bookmarks.contains('https://example.org/1'), isFalse);
       expect(
@@ -733,7 +732,7 @@ void main() {
   });
 
   testWidgets(
-    'card menu offers retranslate without redownloading when recognized lines exist',
+    'viewer redo menu offers retranslate without redownloading when recognized lines exist',
     (tester) async {
       await seedSubtitles(tester, sets: 1);
       await openHome(tester);
@@ -742,6 +741,11 @@ void main() {
       await tester.enterText(find.byType(TextField).first, 'Tập trong');
       await settleFiles(tester);
       await openMergedMenu(tester);
+      expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsNothing);
+      await tester.tap(find.text('Xem / sửa phụ đề'));
+      await settleFiles(tester);
+      await tester.tap(find.byTooltip('Làm lại'));
+      await settleFiles(tester);
       expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsOneWidget);
       await tester.tap(find.text('Dịch lại (giữ câu gốc & âm thanh)'));
       await settleFiles(tester);

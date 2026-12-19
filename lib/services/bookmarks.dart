@@ -461,6 +461,35 @@ class Bookmarks {
     if (touched) await _write(all);
   });
 
+  static Future<String?> _migrateThumbFile(
+    String oldUrl,
+    String newUrl,
+  ) async {
+    final oldKey = key(oldUrl);
+    final newKey = key(newUrl);
+    if (oldKey.isEmpty || newKey.isEmpty || oldKey == newKey) return null;
+    final dir = await thumbDir();
+    if (dir == null) return null;
+    final oldFile = File(p.join(dir.path, thumbName(oldUrl)));
+    final newName = thumbName(newUrl);
+    final newFile = File(p.join(dir.path, newName));
+    if (!await oldFile.exists()) return null;
+    final bytes = await oldFile.readAsBytes();
+    await newFile.writeAsBytes(bytes, flush: true);
+    await oldFile.delete();
+    await FileImage(oldFile).evict();
+    await FileImage(newFile).evict();
+    pictureChanges.value++;
+    return newName;
+  }
+
+  /// Copies any stored thumbnail from [oldUrl] to [newUrl] and removes the old
+  /// file when the keys differ (safe even when no bookmark exists).
+  static Future<void> migrateThumb(String oldUrl, String newUrl) =>
+      _change((_) async {
+        await _migrateThumbFile(oldUrl, newUrl);
+      });
+
   /// Updates the saved bookmark URL from [oldUrl] to [newUrl], migrating its
   /// stored thumbnail picture key to match the new URL.
   static Future<void> replaceUrl(String oldUrl, String newUrl) =>
@@ -471,24 +500,8 @@ class Bookmarks {
         final all = await load();
         final idx = all.indexWhere((b) => key(b.url) == oldKey);
         if (idx < 0) return;
-        var nextThumb = all[idx].thumb;
-        if (oldKey != newKey) {
-          final dir = await thumbDir();
-          if (dir != null) {
-            final oldFile = File(p.join(dir.path, thumbName(oldUrl)));
-            final newName = thumbName(newUrl);
-            final newFile = File(p.join(dir.path, newName));
-            if (await oldFile.exists()) {
-              final bytes = await oldFile.readAsBytes();
-              await newFile.writeAsBytes(bytes, flush: true);
-              await oldFile.delete();
-              await FileImage(oldFile).evict();
-              await FileImage(newFile).evict();
-              nextThumb = newName;
-              pictureChanges.value++;
-            }
-          }
-        }
+        final migrated = await _migrateThumbFile(oldUrl, newUrl);
+        final nextThumb = migrated ?? all[idx].thumb;
         all[idx] = all[idx].copyWith(url: newUrl, thumb: nextThumb);
         await _write(all);
       });

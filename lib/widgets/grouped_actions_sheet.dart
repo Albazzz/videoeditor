@@ -1,0 +1,397 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+/// Header displayed at the top of [showGroupedActions].
+class GroupedSheetHeader {
+  const GroupedSheetHeader({this.leading, required this.title, this.subtitle});
+
+  final Widget? leading;
+  final String title;
+  final String? subtitle;
+}
+
+/// Prominent primary button shown directly below [GroupedSheetHeader].
+class GroupedPrimaryAction {
+  const GroupedPrimaryAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final FutureOr<void> Function() onTap;
+  final bool active;
+}
+
+/// Single row inside a [GroupedActionSection].
+class GroupedActionItem {
+  const GroupedActionItem({
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.value,
+    this.subtitle,
+    this.destructive = false,
+    this.enabled = true,
+  });
+
+  final String label;
+  final IconData? icon;
+  final String? value;
+  final String? subtitle;
+  final FutureOr<void> Function() onTap;
+  final bool destructive;
+  final bool enabled;
+}
+
+/// Named group of [GroupedActionItem]s; empty groups are hidden automatically.
+class GroupedActionSection {
+  const GroupedActionSection({required this.title, required this.items});
+
+  final String title;
+  final List<GroupedActionItem> items;
+}
+
+bool _useDesktopDialog(BuildContext context) {
+  final platform = Theme.of(context).platform;
+  return platform == TargetPlatform.windows ||
+      platform == TargetPlatform.macOS ||
+      platform == TargetPlatform.linux ||
+      MediaQuery.sizeOf(context).width >= 600;
+}
+
+/// Opens a scrollable, grouped action chooser: bottom sheet on narrow touch
+/// screens (e.g. iPhone 428pt) and a centered max-480 dialog on Windows/desktop.
+Future<void> showGroupedActions(
+  BuildContext context, {
+  GroupedSheetHeader? header,
+  List<GroupedPrimaryAction> primary = const [],
+  required List<GroupedActionSection> groups,
+}) async {
+  final nonEmptyGroups = [
+    for (final g in groups)
+      if (g.items.isNotEmpty) g,
+  ];
+  final topActions = primary.take(3).toList();
+  if (topActions.isEmpty && nonEmptyGroups.isEmpty) return;
+
+  final FutureOr<void> Function()? chosen;
+  if (_useDesktopDialog(context)) {
+    chosen = await showDialog<FutureOr<void> Function()>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.all(20),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 480,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+          ),
+          child: _GroupedActionsBody(
+            header: header,
+            primary: topActions,
+            groups: nonEmptyGroups,
+            isDialog: true,
+          ),
+        ),
+      ),
+    );
+  } else {
+    chosen = await showModalBottomSheet<FutureOr<void> Function()>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+          ),
+          child: _GroupedActionsBody(
+            header: header,
+            primary: topActions,
+            groups: nonEmptyGroups,
+            isDialog: false,
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (chosen != null) {
+    await chosen();
+  }
+}
+
+class _GroupedActionsBody extends StatelessWidget {
+  const _GroupedActionsBody({
+    required this.header,
+    required this.primary,
+    required this.groups,
+    required this.isDialog,
+  });
+
+  final GroupedSheetHeader? header;
+  final List<GroupedPrimaryAction> primary;
+  final List<GroupedActionSection> groups;
+  final bool isDialog;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, isDialog ? 12 : 4, 16, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (header != null) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (header!.leading != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 60,
+                      height: 44,
+                      child: header!.leading!,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        header!.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      if (header!.subtitle != null &&
+                          header!.subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          header!.subtitle!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (isDialog)
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ] else if (isDialog) ...[
+            Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                tooltip: 'Đóng',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ),
+          ],
+          if (primary.isNotEmpty) ...[
+            Row(
+              children: [
+                for (var i = 0; i < primary.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: _PrimaryActionButton(action: primary[i]),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 14),
+          ],
+          for (var g = 0; g < groups.length; g++) ...[
+            if (g > 0) const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 4),
+              child: Text(
+                groups[g].title,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: colors.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Material(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < groups[g].items.length; i++) ...[
+                    if (i > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: colors.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    _GroupedActionTile(item: groups[g].items[i]),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PrimaryActionButton extends StatelessWidget {
+  const _PrimaryActionButton({required this.action});
+
+  final GroupedPrimaryAction action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final bg = action.active
+        ? colors.primaryContainer
+        : colors.secondaryContainer.withValues(alpha: 0.65);
+    final fg = action.active
+        ? colors.onPrimaryContainer
+        : colors.onSecondaryContainer;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.pop(context, action.onTap),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(action.icon, size: 22, color: fg),
+              const SizedBox(height: 4),
+              Text(
+                action.label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupedActionTile extends StatelessWidget {
+  const _GroupedActionTile({required this.item});
+
+  final GroupedActionItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final textColor = !item.enabled
+        ? colors.onSurface.withValues(alpha: 0.38)
+        : item.destructive
+        ? colors.error
+        : colors.onSurface;
+    final iconColor = !item.enabled
+        ? colors.onSurface.withValues(alpha: 0.38)
+        : item.destructive
+        ? colors.error
+        : colors.onSurfaceVariant;
+
+    return InkWell(
+      onTap: item.enabled ? () => Navigator.pop(context, item.onTap) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            if (item.icon != null) ...[
+              Icon(item.icon, size: 20, color: iconColor),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: textColor,
+                      fontWeight: item.destructive
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  if (item.subtitle != null && item.subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      item.subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (item.value != null && item.value!.isNotEmpty) ...[
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 165),
+                child: Text(
+                  item.value!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
+            if (item.enabled && !item.destructive && item.value != null) ...[
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: colors.onSurfaceVariant,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

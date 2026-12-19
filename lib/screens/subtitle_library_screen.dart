@@ -34,6 +34,7 @@ import '../widgets/picture_picker.dart';
 import '../widgets/saved_thumbnail_card.dart';
 import '../widgets/asset_marks.dart';
 import '../widgets/folder_group.dart';
+import '../widgets/grouped_actions_sheet.dart';
 import 'downloads_screen.dart';
 import 'retained_audio_screen.dart';
 import '../widgets/subtitle_details.dart';
@@ -923,6 +924,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           imported: false,
           pageTitle: latest.pageTitle,
           filmContext: latest.filmContext,
+          tags: latest.tags,
+          userTitled: latest.userTitled,
         ),
       );
       if (mounted) await _resume(info);
@@ -1674,7 +1677,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           await SubtitleStore.delete(s.id);
         }
       case 'remove':
-        final removable = saved.where((b) => !isCloudPage(b.url)).toList();
+        final removable = [
+          for (final b in saved)
+            if (!isCloudPage(b.url) &&
+                (!widget.includeBookmarks ||
+                    _entries
+                        .where((e) => e.bookmark?.url == b.url)
+                        .every((e) => e.subtitles.isEmpty)))
+              b,
+        ];
         if (removable.isEmpty) return;
         if (!await confirmMany(
           context,
@@ -1794,86 +1805,293 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ),
   );
 
-  List<PopupMenuEntry<String>> _pageMenu(SavedLibraryEntry e) => [
-    if (e.page.startsWith('http'))
-      const PopupMenuItem(
-        value: 'page:newtab',
-        child: Text('Mở trong tab mới'),
-      ),
-    const PopupMenuItem(value: 'page:picture', child: Text('Đổi ảnh đại diện')),
-    const PopupMenuItem(value: 'page:rename', child: Text('Đổi tên')),
-    const PopupMenuItem(value: 'page:tags', child: Text('Gắn / sửa tag…')),
-    const PopupMenuItem(
-      value: 'page:edit_link',
-      child: Text('Sửa link video…'),
-    ),
-    const PopupMenuItem(
-      value: 'page:folder',
-      child: Text('Chuyển vào thư mục…'),
-    ),
-    if (e.bookmark == null && e.page.startsWith('http'))
-      const PopupMenuItem(value: 'page:save', child: Text('Lưu trang')),
-    if (e.bookmark != null && !isCloudPage(e.page))
-      const PopupMenuItem(value: 'page:remove', child: Text('Bỏ lưu trang')),
-    if (e.subtitles.isEmpty && (_entryOrphanAudio[e.id]?.isNotEmpty ?? false))
-      const PopupMenuItem(
-        value: 'page:audio',
-        child: Text('Xoá âm thanh đã giữ'),
-      ),
-  ];
+  String _shortLink(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return url;
+    final path = uri.path.isEmpty || uri.path == '/' ? '' : uri.path;
+    return '${uri.host}$path';
+  }
 
-  List<PopupMenuEntry<String>> _subtitleMenu(SavedLibraryEntry e) => [
-    const PopupMenuDivider(),
-    const PopupMenuItem(value: 'quick_redo', child: Text('Làm lại nhanh…')),
-    const PopupMenuItem(value: 'view', child: Text('Xem / sửa phụ đề')),
-    if (e.subtitles.any((s) => s.canResume && ActiveWork.find(s.id) == null))
-      const PopupMenuItem(value: 'resume', child: Text('Làm tiếp phụ đề')),
-    if (e.subtitles.any((s) => s.lines > 0 && !s.imported))
-      const PopupMenuItem(
-        value: 'retranslate',
-        child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
-      ),
-    if (e.subtitles.any((s) => _audio.containsKey(s.id) && !s.imported))
-      const PopupMenuItem(
-        value: 'relisten',
-        child: Text('Nhận dạng lại từ âm thanh đã lưu'),
-      ),
-    if (e.subtitles.any((s) => ActiveWork.find(s.id) != null)) ...[
-      const PopupMenuItem(value: 'prefer', child: Text('Ưu tiên phụ đề')),
-      const PopupMenuItem(value: 'stop', child: Text('Dừng làm phụ đề')),
-    ],
-    if (_canOpen(e.page)) ...[
-      const PopupMenuItem(value: 'open', child: Text('Mở trang')),
-      const PopupMenuItem(
-        value: 'restart',
-        child: Text('Làm lại phụ đề từ đầu'),
-      ),
-    ],
-    if (e.subtitles.any(_canSend)) ...[
-      const PopupMenuItem(
-        value: 'pc',
-        child: Text('Gửi sang máy tính (Wi-Fi)'),
-      ),
-      const PopupMenuItem(
-        value: 'pcfile',
-        child: Text('Xuất file cho máy tính'),
-      ),
-    ],
-    if (e.subtitles.any((s) => _audio.containsKey(s.id)))
-      const PopupMenuItem(value: 'audio', child: Text('Xoá âm thanh đã giữ')),
-    if (e.subtitles.length > 1 || e.subtitles.any((s) => s.lines == 0)) ...[
-      const PopupMenuItem(
-        value: 'cleanup_entry',
-        child: Text('Dọn bản trùng / 0 dòng'),
-      ),
-      if (e.subtitles.length > 1)
-        const PopupMenuItem(
-          value: 'pick_delete_subs',
-          child: Text('Chọn nhiều bộ để xoá…'),
+  Future<void> _renameCard({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+    required String currentTitle,
+  }) async {
+    final name = await askText(context, 'Đổi tên', initial: currentTitle);
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final clean = name.trim();
+    final b = entry?.bookmark;
+    if (b != null) {
+      await Bookmarks.rename(b.url, clean, userTitled: true);
+    }
+    final subs = entry?.subtitles ?? [?sub];
+    for (final s in subs) {
+      final latest = await SubtitleStore.load(s.id);
+      if (latest != null) {
+        await SubtitleStore.save(latest.withTitle(clean, userTitled: true));
+      }
+    }
+    if (mounted) await _reload(includeVideos: false);
+  }
+
+  Future<void> _openCardActions({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+  }) async {
+    final subs = entry?.subtitles ?? [?sub];
+    final primarySub = sub ?? (subs.isNotEmpty ? subs.first : null);
+    final title = entry?.title ?? (primarySub != null ? _name(primarySub) : '');
+    final page = entry?.page ?? primarySub?.page ?? '';
+    final folder =
+        entry?.folder ??
+        (primarySub != null ? (_folderOf[primarySub.id] ?? '') : '');
+    final tags = entry?.tags ?? primarySub?.tags ?? const <String>[];
+    final runningWorks = [
+      for (final s in subs) ?ActiveWork.find(s.id),
+    ];
+    final running = runningWorks.isNotEmpty;
+    final canResume =
+        !running && subs.any((s) => s.canResume && ActiveWork.find(s.id) == null);
+    final audioIds = entry != null
+        ? _entryAudioIds(entry).toList()
+        : [
+            if (primarySub != null && (_audio[primarySub.id] ?? 0) > 0)
+              primarySub.id,
+          ];
+    final audioBytes = audioIds.fold<int>(
+      0,
+      (sum, id) => sum + (_audio[id] ?? 0),
+    );
+    final b = entry?.bookmark;
+    final picKey =
+        b?.url ??
+        (primarySub != null ? Bookmarks.subtitlePictureKey(primarySub.id) : page);
+    final fallbackPicKey = b != null
+        ? (primarySub != null ? Bookmarks.subtitlePictureKey(primarySub.id) : null)
+        : (page.isNotEmpty ? page : null);
+    var hasCustomPic = false;
+    if (_thumbs != null && picKey.isNotEmpty) {
+      hasCustomPic =
+          File(
+            '$_thumbs${Platform.pathSeparator}${Bookmarks.thumbName(picKey)}',
+          ).existsSync() ||
+          (fallbackPicKey != null &&
+              File(
+                '$_thumbs${Platform.pathSeparator}${Bookmarks.thumbName(fallbackPicKey)}',
+              ).existsSync());
+    }
+
+    final statusParts = <String>[
+      if (primarySub != null)
+        '${primarySub.lines} câu${subs.length > 1 ? ' (${subs.length} bộ)' : ''}'
+      else
+        'Chưa có phụ đề',
+      if (running)
+        'đang làm ${(runningWorks.first.session.progressFraction.clamp(0.0, 1.0) * 100).round()}%',
+      if (audioBytes > 0) 'âm thanh ${_size(audioBytes)}',
+    ];
+
+    final allPreferred =
+        running && runningWorks.every((w) => w.session.preferred);
+    final primaryActions = <GroupedPrimaryAction>[
+      if (subs.isNotEmpty)
+        GroupedPrimaryAction(
+          label: 'Xem / sửa phụ đề',
+          icon: Icons.subtitles_outlined,
+          onTap: () => subs.length == 1
+              ? _view(subs.single)
+              : _chooseSubtitle(entry!, 'view'),
         ),
-    ],
-    const PopupMenuItem(value: 'delete', child: Text('Xoá phụ đề')),
-  ];
+      if (running) ...[
+        GroupedPrimaryAction(
+          label: allPreferred ? 'Bỏ ưu tiên' : 'Ưu tiên',
+          icon: Icons.keyboard_double_arrow_up,
+          active: allPreferred,
+          onTap: () {
+            for (final w in runningWorks) {
+              w.session.preferred = !allPreferred;
+            }
+            if (mounted) setState(() {});
+          },
+        ),
+        GroupedPrimaryAction(
+          label: 'Dừng',
+          icon: Icons.stop_circle_outlined,
+          onTap: () async {
+            for (final w in runningWorks) {
+              await ActiveWork.stop(w.session);
+            }
+            if (mounted) await _reload();
+          },
+        ),
+      ] else if (canResume)
+        GroupedPrimaryAction(
+          label: 'Làm tiếp',
+          icon: Icons.play_arrow,
+          onTap: () {
+            final resumable = subs
+                .where((s) => s.canResume && ActiveWork.find(s.id) == null)
+                .toList();
+            if (resumable.length == 1) {
+              return _resume(resumable.single);
+            }
+            return _chooseSubtitle(entry!, 'resume');
+          },
+        ),
+      if (!widget.desktop && page.startsWith('http'))
+        GroupedPrimaryAction(
+          label: 'Mở tab mới',
+          icon: Icons.open_in_new,
+          onTap: () => requestOpenPages([page]),
+        ),
+    ];
+
+    final sendItems = <GroupedActionItem>[
+      if (subs.any(_canSend)) ...[
+        GroupedActionItem(
+          label: 'Gửi sang máy tính (Wi-Fi)',
+          icon: Icons.devices,
+          onTap: () => subs.length == 1
+              ? _webAction(subs.single, 'pc')
+              : _chooseSubtitle(entry!, 'pc'),
+        ),
+        GroupedActionItem(
+          label: 'Xuất file cho máy tính',
+          icon: Icons.file_upload_outlined,
+          onTap: () => subs.length == 1
+              ? _webAction(subs.single, 'pcfile')
+              : _chooseSubtitle(entry!, 'pcfile'),
+        ),
+      ],
+    ];
+
+    final cleanupItems = <GroupedActionItem>[
+      if (subs.length > 1 || subs.any((s) => s.lines == 0))
+        GroupedActionItem(
+          label: 'Dọn bản trùng / 0 dòng',
+          icon: Icons.cleaning_services_outlined,
+          onTap: () => _runQuickCleanup(subs, scopeTitle: title),
+        ),
+      if (subs.length > 1 && entry != null)
+        GroupedActionItem(
+          label: 'Chọn nhiều bộ để xoá…',
+          icon: Icons.checklist_rtl,
+          onTap: () => _pickDeleteEntrySubs(entry),
+        ),
+      if (audioIds.isNotEmpty)
+        GroupedActionItem(
+          label: 'Xoá âm thanh đã giữ (${_size(audioBytes)})',
+          icon: Icons.audiotrack_outlined,
+          onTap: () => _confirmAndDeleteAudioScope(
+            scopeTitle: '"$title"',
+            audioIds: audioIds,
+            itemCount: 1,
+            bytesOverride: audioBytes,
+          ),
+        ),
+      if (subs.isEmpty && entry != null) ...[
+        if (b == null && page.startsWith('http'))
+          GroupedActionItem(
+            label: 'Lưu trang',
+            icon: Icons.bookmark_add_outlined,
+            onTap: () => _entryAction(entry, 'page:save'),
+          ),
+        if (b != null && !isCloudPage(page))
+          GroupedActionItem(
+            label: 'Bỏ lưu trang',
+            icon: Icons.bookmark_remove_outlined,
+            onTap: () => _entryAction(entry, 'page:remove'),
+          ),
+      ],
+      if (subs.isNotEmpty)
+        GroupedActionItem(
+          label: 'Xoá phụ đề',
+          icon: Icons.delete_outline,
+          destructive: true,
+          onTap: () => subs.length == 1
+              ? _webAction(subs.single, 'delete')
+              : _chooseSubtitle(entry!, 'delete'),
+        ),
+    ];
+
+    await showGroupedActions(
+      context,
+      header: GroupedSheetHeader(
+        leading: b != null
+            ? _bookmarkPicture(
+                b,
+                fallbackKey: primarySub != null
+                    ? Bookmarks.subtitlePictureKey(primarySub.id)
+                    : null,
+              )
+            : (primarySub != null
+                  ? _picture(primarySub)
+                  : const ColoredBox(
+                      color: Color(0x22FFC107),
+                      child: Icon(Icons.star_outline),
+                    )),
+        title: title,
+        subtitle: statusParts.join(' · '),
+      ),
+      primary: primaryActions,
+      groups: [
+        GroupedActionSection(
+          title: 'Thông tin',
+          items: [
+            GroupedActionItem(
+              label: 'Tên',
+              icon: Icons.drive_file_rename_outline,
+              value: title,
+              onTap: () =>
+                  _renameCard(entry: entry, sub: primarySub, currentTitle: title),
+            ),
+            GroupedActionItem(
+              label: 'Tag',
+              icon: Icons.label_outline,
+              value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
+              onTap: () => _editTagsFor(entry: entry, sub: primarySub),
+            ),
+            GroupedActionItem(
+              label: 'Link video',
+              icon: Icons.link,
+              value: page.isEmpty ? 'Chưa có' : _shortLink(page),
+              onTap: () => _editVideoLinkFor(entry: entry, sub: primarySub),
+            ),
+            GroupedActionItem(
+              label: 'Ảnh đại diện',
+              icon: Icons.image_outlined,
+              value: hasCustomPic ? 'Tuỳ chỉnh' : 'Mặc định',
+              onTap: () async {
+                await editStoredPicture(
+                  context,
+                  picKey,
+                  fallbackKey: fallbackPicKey,
+                );
+                if (mounted) setState(() {});
+              },
+            ),
+            GroupedActionItem(
+              label: 'Thư mục',
+              icon: Icons.folder_outlined,
+              value: folder.isEmpty ? 'Chưa phân loại' : folder,
+              onTap: () async {
+                final picked = await pickFolder(context, current: folder);
+                if (picked == null || !mounted) return;
+                final subIds = subs.map((s) => s.id).toList();
+                if (b != null) await Bookmarks.move(b.url, picked);
+                await Bookmarks.moveSubtitles(subIds, picked);
+                if (mounted) {
+                  _applyFolderLocal(subIds, [if (b != null) b.url], picked);
+                }
+              },
+            ),
+          ],
+        ),
+        GroupedActionSection(title: 'Gửi / xuất', items: sendItems),
+        GroupedActionSection(title: 'Dọn dẹp', items: cleanupItems),
+      ],
+    );
+  }
 
   Future<void> _chooseSubtitle(SavedLibraryEntry e, String action) async {
     final choices = e.subtitles
@@ -2031,12 +2249,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       sourceLabel: b.host,
       picking: _picking,
       selected: picked,
+      onSecondaryTap: () => _openCardActions(entry: e),
       actions: _picking
           ? null
-          : PopupMenuButton<String>(
+          : IconButton(
               tooltip: 'Thêm',
-              onSelected: (v) => _entryAction(e, v),
-              itemBuilder: (_) => _pageMenu(e),
+              icon: const Icon(Icons.more_vert),
+              onPressed: () => _openCardActions(entry: e),
             ),
       onTap: tap,
       onLongPress: () => _toggle(e.id),
@@ -2083,14 +2302,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       duration: s.duration > 0 ? formatTime(s.duration) : null,
       badge: _label(s),
       progress: s.progress,
+      onSecondaryTap: () => _openCardActions(entry: entry, sub: s),
       compact: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (entry != null)
             Text(
               '${entry.subtitles.any((sub) => sub.lines > 0) ? 'Có phụ đề' : 'Chưa có dòng phụ đề'}'
-              '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}'
-              '${entry.bookmark != null ? ' · Đã lưu trang' : ''}',
+              '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             )
@@ -2129,95 +2348,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         maintainSize: true,
         maintainAnimation: true,
         maintainState: true,
-        child: ValueListenableBuilder(
-          valueListenable: ActiveWork.all,
-          builder: (context, _, _) {
-            final running = ActiveWork.find(s.id) != null;
-            final resume = s.canResume && !running;
-            return PopupMenuButton<String>(
-              tooltip: 'Thêm',
-              onSelected: (v) =>
-                  entry == null ? _webAction(s, v) : _entryAction(entry, v),
-              itemBuilder: (_) => [
-                if (entry != null) ..._pageMenu(entry),
-                if (entry == null) ...[
-                  if (!s.imported &&
-                      (s.lines > 0 || audio != null || web))
-                    const PopupMenuItem(
-                      value: 'quick_redo',
-                      child: Text('Làm lại nhanh…'),
-                    ),
-                  const PopupMenuItem(
-                    value: 'picture',
-                    child: Text('Đổi ảnh đại diện'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'tags',
-                    child: Text('Gắn / sửa tag…'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'edit_link',
-                    child: Text('Sửa link video…'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'view',
-                    child: Text('Xem / sửa phụ đề'),
-                  ),
-                  if (web)
-                    const PopupMenuItem(value: 'open', child: Text('Mở trang')),
-                  if (_canSend(s)) ...[
-                    const PopupMenuItem(
-                      value: 'pc',
-                      child: Text('Gửi sang máy tính (Wi-Fi)'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'pcfile',
-                      child: Text('Xuất file cho máy tính'),
-                    ),
-                  ],
-                  if (resume)
-                    const PopupMenuItem(
-                      value: 'resume',
-                      child: Text('Làm tiếp'),
-                    ),
-                  if (s.lines > 0 && !s.imported)
-                    const PopupMenuItem(
-                      value: 'retranslate',
-                      child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
-                    ),
-                  if (audio != null && !s.imported)
-                    const PopupMenuItem(
-                      value: 'relisten',
-                      child: Text('Nhận dạng lại từ âm thanh đã lưu'),
-                    ),
-                  if (running)
-                    CheckedPopupMenuItem(
-                      value: 'prefer',
-                      checked:
-                          ActiveWork.find(s.id)?.session.preferred ?? false,
-                      child: const Text('Ưu tiên phim này'),
-                    ),
-                  if (web)
-                    const PopupMenuItem(
-                      value: 'restart',
-                      child: Text('Làm lại từ đầu'),
-                    ),
-                  const PopupMenuItem(
-                    value: 'folder',
-                    child: Text('Chuyển vào thư mục…'),
-                  ),
-                  const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
-                  if (audio != null)
-                    const PopupMenuItem(
-                      value: 'audio',
-                      child: Text('Xoá âm thanh đã giữ'),
-                    ),
-                  const PopupMenuItem(value: 'delete', child: Text('Xoá')),
-                ] else
-                  ..._subtitleMenu(entry),
-              ],
-            );
-          },
+        child: IconButton(
+          tooltip: 'Thêm',
+          icon: const Icon(Icons.more_vert),
+          onPressed: () => _openCardActions(entry: entry, sub: s),
         ),
       ),
       onTap: _picking
@@ -2239,8 +2373,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             if (entry != null)
               Text(
                 '${entry.subtitles.any((sub) => sub.lines > 0) ? 'Có phụ đề' : 'Chưa có dòng phụ đề'}'
-                '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}'
-                '${entry.bookmark != null ? ' · Đã lưu trang' : ''}',
+                '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             Text(
@@ -2737,9 +2870,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }) async {
     final subs = entry?.subtitles ?? [?sub];
     final oldPage = entry?.page ?? sub!.page;
-    final oldSource =
-        subs.firstWhere((s) => s.source.isNotEmpty, orElse: () => subs.first)
-            .source;
+    final oldSource = subs.isEmpty
+        ? ''
+        : subs
+              .firstWhere((s) => s.source.isNotEmpty, orElse: () => subs.first)
+              .source;
     final result = await showDialog<(String page, String source)>(
       context: context,
       builder: (_) => _VideoLinkDialog(
@@ -2761,6 +2896,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     if (entry?.bookmark != null) {
       await Bookmarks.replaceUrl(oldPage, newPage);
+    } else if (oldPage.isNotEmpty &&
+        newPage.isNotEmpty &&
+        Bookmarks.key(oldPage) != Bookmarks.key(newPage)) {
+      await Bookmarks.migrateThumb(oldPage, newPage);
     }
     if (mounted) await _reload(includeVideos: false);
   }
@@ -3119,6 +3258,130 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     return rows;
   }
 
+  Future<void> _openSelectionActions() async {
+    final chosen = _pickedEntries;
+    final saved = _pickedBookmarks;
+    if (chosen.isEmpty && saved.isEmpty) return;
+    final hasAudio =
+        chosen.any((s) => _audio.containsKey(s.id)) ||
+        (widget.includeBookmarks &&
+            _entries.any(
+              (e) => _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
+            ));
+    final openUrls = widget.includeBookmarks
+        ? _entries
+              .where((e) => _picked.contains(e.id) && _canOpen(e.page))
+              .map((e) => e.page)
+              .toList()
+        : {
+            ...saved.map((b) => b.url),
+            for (final s in chosen)
+              if (_canOpen(s.page)) s.page,
+          }.toList();
+    final removableBookmarks = widget.includeBookmarks
+        ? [
+            for (final e in _entries)
+              if (_picked.contains(e.id) &&
+                  e.bookmark != null &&
+                  e.subtitles.isEmpty &&
+                  !isCloudPage(e.bookmark!.url))
+                e.bookmark!,
+          ]
+        : const <Bookmark>[];
+
+    await showGroupedActions(
+      context,
+      header: GroupedSheetHeader(
+        title: 'Đã chọn ${_picked.length} mục',
+        subtitle: chosen.isNotEmpty
+            ? '${chosen.length} bộ phụ đề'
+            : '${saved.length} trang đã lưu',
+      ),
+      groups: [
+        GroupedActionSection(
+          title: 'Làm lại',
+          items: [
+            if (chosen.any((s) => s.lines > 0 && !s.imported))
+              GroupedActionItem(
+                label: 'Dịch lại',
+                icon: Icons.translate,
+                onTap: () => _manyAction('retranslate'),
+              ),
+          ],
+        ),
+        GroupedActionSection(
+          title: 'Thông tin',
+          items: [
+            GroupedActionItem(
+              label: 'Gắn / sửa tag hàng loạt…',
+              icon: Icons.label_outline,
+              onTap: () => _manyAction('tags'),
+            ),
+            GroupedActionItem(
+              label: 'Chuyển vào thư mục…',
+              icon: Icons.folder_outlined,
+              onTap: () => _manyAction('folder'),
+            ),
+          ],
+        ),
+        GroupedActionSection(
+          title: 'Gửi / xuất',
+          items: [
+            if (chosen.any(_canSend)) ...[
+              GroupedActionItem(
+                label: 'Gửi sang máy tính',
+                icon: Icons.devices,
+                onTap: () => _manyAction('pc'),
+              ),
+              GroupedActionItem(
+                label: 'Xuất file cho máy tính',
+                icon: Icons.file_upload_outlined,
+                onTap: () => _manyAction('pcfile'),
+              ),
+            ],
+            if (!widget.desktop && openUrls.isNotEmpty)
+              GroupedActionItem(
+                label: 'Mở các trang',
+                icon: Icons.open_in_new,
+                onTap: () => _manyAction('open'),
+              ),
+          ],
+        ),
+        GroupedActionSection(
+          title: 'Dọn dẹp',
+          items: [
+            if (chosen.isNotEmpty &&
+                SubtitleCleanupPlan.build(chosen, audioBytes: _audio).hasWork)
+              GroupedActionItem(
+                label: 'Dọn bản trùng / 0 dòng',
+                icon: Icons.cleaning_services_outlined,
+                onTap: () => _manyAction('cleanup'),
+              ),
+            if (hasAudio)
+              GroupedActionItem(
+                label: 'Xoá âm thanh đã giữ',
+                icon: Icons.audiotrack_outlined,
+                onTap: () => _manyAction('audio'),
+              ),
+            if (removableBookmarks.isNotEmpty)
+              GroupedActionItem(
+                label: 'Bỏ lưu các trang',
+                icon: Icons.bookmark_remove_outlined,
+                onTap: () => _manyAction('remove'),
+              ),
+            if (chosen.isNotEmpty)
+              GroupedActionItem(
+                label: 'Xoá phụ đề',
+                icon: Icons.delete_outline,
+                destructive: true,
+                onTap: () => _manyAction('delete'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   PreferredSizeWidget _appBar(List<SubsInfo>? web) {
     if (_picking) {
       final chosen = _pickedEntries;
@@ -3166,62 +3429,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               icon: const Icon(Icons.stop),
               onPressed: () => _manyAction('stop'),
             ),
-          PopupMenuButton<String>(
+          IconButton(
             tooltip: 'Thêm',
-            onSelected: _manyAction,
-            itemBuilder: (_) => [
-              if (chosen.isNotEmpty) ...[
-                if (chosen.any((s) => s.lines > 0 && !s.imported))
-                  const PopupMenuItem(
-                    value: 'retranslate',
-                    child: Text('Dịch lại (giữ câu gốc & âm thanh)'),
-                  ),
-                if (SubtitleCleanupPlan.build(
-                  chosen,
-                  audioBytes: _audio,
-                ).hasWork)
-                  const PopupMenuItem(
-                    value: 'cleanup',
-                    child: Text('Dọn bản trùng / 0 dòng'),
-                  ),
-                const PopupMenuItem(
-                  value: 'pc',
-                  child: Text('Gửi sang máy tính (Wi-Fi)'),
-                ),
-                const PopupMenuItem(
-                  value: 'pcfile',
-                  child: Text('Xuất file cho máy tính'),
-                ),
-              ],
-              const PopupMenuItem(value: 'open', child: Text('Mở các trang')),
-              const PopupMenuItem(
-                value: 'tags',
-                child: Text('Gắn / sửa tag hàng loạt…'),
-              ),
-              const PopupMenuItem(
-                value: 'folder',
-                child: Text('Chuyển vào thư mục…'),
-              ),
-              if (chosen.any((s) => _audio.containsKey(s.id)) ||
-                  (widget.includeBookmarks &&
-                      _entries.any(
-                        (e) =>
-                            _picked.contains(e.id) &&
-                            _entryAudioIds(e).isNotEmpty,
-                      )))
-                const PopupMenuItem(
-                  value: 'audio',
-                  child: Text('Xoá âm thanh đã giữ'),
-                ),
-              if (chosen.isNotEmpty)
-                const PopupMenuItem(value: 'delete', child: Text('Xoá phụ đề')),
-              if (widget.includeBookmarks &&
-                  _pickedBookmarks.any((b) => !isCloudPage(b.url)))
-                const PopupMenuItem(
-                  value: 'remove',
-                  child: Text('Bỏ lưu các trang'),
-                ),
-            ],
+            icon: const Icon(Icons.more_vert),
+            onPressed: _openSelectionActions,
           ),
         ],
       );
@@ -3808,43 +4019,52 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 Navigator.popUntil(context, (r) => r.isFirst);
               },
             ),
-          PopupMenuButton<String>(
+          IconButton(
             tooltip: 'Thêm',
-            onSelected: (v) async {
-              switch (v) {
-                case 'rename':
-                  await _rename();
-                case 'export':
-                  await _export(context);
-                case 'delete':
-                  await _delete(context);
-              }
-            },
-            itemBuilder: (_) => [
-              if (s != null)
-                const PopupMenuItem(
-                  value: 'rename',
-                  child: ListTile(
-                    leading: Icon(Icons.drive_file_rename_outline),
-                    title: Text('Đổi tên'),
-                  ),
-                ),
-              PopupMenuItem(
-                value: 'export',
-                enabled: cues.isNotEmpty,
-                child: const ListTile(
-                  leading: Icon(Icons.download_outlined),
-                  title: Text('Lưu file .srt'),
-                ),
+            icon: const Icon(Icons.more_vert),
+            onPressed: () => showGroupedActions(
+              context,
+              header: GroupedSheetHeader(
+                title: title,
+                subtitle: '${cues.length} dòng',
               ),
-              const PopupMenuItem(
-                value: 'delete',
-                child: ListTile(
-                  leading: Icon(Icons.delete_outline),
-                  title: Text('Xoá'),
+              groups: [
+                GroupedActionSection(
+                  title: 'Thông tin',
+                  items: [
+                    if (s != null)
+                      GroupedActionItem(
+                        label: 'Đổi tên',
+                        icon: Icons.drive_file_rename_outline,
+                        value: title,
+                        onTap: _rename,
+                      ),
+                  ],
                 ),
-              ),
-            ],
+                GroupedActionSection(
+                  title: 'Gửi / xuất',
+                  items: [
+                    GroupedActionItem(
+                      label: 'Lưu file .srt',
+                      icon: Icons.download_outlined,
+                      enabled: cues.isNotEmpty,
+                      onTap: () => _export(context),
+                    ),
+                  ],
+                ),
+                GroupedActionSection(
+                  title: 'Dọn dẹp',
+                  items: [
+                    GroupedActionItem(
+                      label: 'Xoá',
+                      icon: Icons.delete_outline,
+                      destructive: true,
+                      onTap: () => _delete(context),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),

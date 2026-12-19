@@ -56,7 +56,9 @@ void main() {
     }
   }
 
-  testWidgets('card menu shows Làm lại nhanh… with 3 redo modes', (tester) async {
+  testWidgets('single card moves redo options into Xem / sửa phụ đề -> Làm lại', (
+    tester,
+  ) async {
     await tester.runAsync(() async {
       await SubtitleStore.save(sampleSub('sub-1', 'Phim 1'));
     });
@@ -90,15 +92,19 @@ void main() {
 
     await tester.tap(find.byTooltip('Thêm').first);
     await tester.pumpAndSettle();
-    expect(find.text('Làm lại nhanh…'), findsOneWidget);
+    expect(find.text('Làm lại nhanh…'), findsNothing);
+    expect(find.text('Xem / sửa phụ đề'), findsOneWidget);
 
-    await tester.tap(find.text('Làm lại nhanh…'));
+    await tester.tap(find.text('Xem / sửa phụ đề'));
+    await waitPump(tester, find.byTooltip('Làm lại'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Làm lại'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Làm lại nhanh (1 phụ đề)'), findsOneWidget);
-    expect(find.text('Dịch lại bằng AI (giữ câu gốc)'), findsOneWidget);
-    expect(find.text('Nghe & dịch lại từ âm thanh đã giữ'), findsOneWidget);
-    expect(find.text('Mở trang làm lại từ đầu'), findsOneWidget);
+    expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsOneWidget);
+    expect(find.text('Yêu cầu dịch lại (chọn đoạn)…'), findsOneWidget);
+    expect(find.text('Nhận dạng lại từ âm thanh đã lưu'), findsOneWidget);
+    expect(find.text('Làm lại phụ đề từ đầu'), findsOneWidget);
   });
 
   testWidgets('selection bar offers Làm lại nhanh button for multi-select', (tester) async {

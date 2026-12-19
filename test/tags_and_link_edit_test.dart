@@ -165,10 +165,10 @@ void main() {
     await tester.tap(find.text('Yêu thích'));
     await waitFor(tester, find.text('ABC-121 - Bản Cũ'));
 
-    // 1. Edit tags manually.
+    // 1. Edit tags manually via grouped Thông tin sheet.
     await tester.tap(find.byTooltip('Thêm').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Gắn / sửa tag…'));
+    await tester.tap(find.text('Tag'));
     await tester.pumpAndSettle();
 
     await tester.enterText(
@@ -200,7 +200,7 @@ void main() {
     // 2. Edit video link -> preserves cues, folder, tags & migrates thumbnail!
     await tester.tap(find.byTooltip('Thêm').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Sửa link video…'));
+    await tester.tap(find.text('Link video'));
     await tester.pumpAndSettle();
 
     final fields = find.descendant(

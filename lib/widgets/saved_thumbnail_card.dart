@@ -14,6 +14,7 @@ class SavedThumbnailCard extends StatelessWidget {
     required this.picking,
     required this.selected,
     this.actions,
+    this.onSecondaryTap,
     this.sourceLabel,
     this.duration,
     this.badge,
@@ -23,7 +24,7 @@ class SavedThumbnailCard extends StatelessWidget {
   });
   final Widget picture, child;
   final Widget? actions;
-  final VoidCallback? onTap, onLongPress;
+  final VoidCallback? onTap, onLongPress, onSecondaryTap;
   final bool picking, selected;
   final String? sourceLabel, duration, badge;
   final double? progress;
@@ -116,128 +117,135 @@ class SavedThumbnailCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final grid = GridCard.of(context);
     final tile = child is ListTile ? child as ListTile : null;
+    final card = Material(
+      color: selected
+          ? colors.secondaryContainer
+          : colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: selected ? colors.primary : colors.outline,
+          width: selected ? 2 : 1.5,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!pictures)
+            _bar(context)
+          else
+            Stack(
+              children: [
+                _image(context),
+                if (duration != null)
+                  Positioned(
+                    bottom: 6,
+                    right: 5,
+                    child: IgnorePointer(child: MediaBadge(duration!)),
+                  ),
+                if (badge != null)
+                  Positioned(
+                    left: 5,
+                    bottom: 6,
+                    right: duration == null ? 5 : 74,
+                    child: IgnorePointer(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: MediaBadge(badge!),
+                      ),
+                    ),
+                  ),
+                if (picking)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: Checkbox(
+                        value: selected,
+                        onChanged: (_) => onTap?.call(),
+                      ),
+                    ),
+                  ),
+                if (!picking && actions != null)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: actions,
+                    ),
+                  ),
+              ],
+            ),
+          if (grid && progress != null)
+            LinearProgressIndicator(value: progress, minHeight: 3),
+          if (!grid)
+            if (sourceLabel case final String label when label.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.public,
+                      size: 15,
+                      color: colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          if (grid && tile != null)
+            Expanded(
+              child: ClipRect(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 9),
+                  minVerticalPadding: 4,
+                  dense: true,
+                  title: tile.title,
+                  titleTextStyle: Theme.of(context).textTheme.titleSmall,
+                  subtitle:
+                      compact ??
+                      tile.subtitle ??
+                      Text(
+                        sourceLabel ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  onTap: onTap,
+                  onLongPress: onLongPress,
+                ),
+              ),
+            )
+          else
+            child,
+        ],
+      ),
+    );
     return Padding(
       padding: grid
           ? EdgeInsets.zero
           : const EdgeInsets.symmetric(vertical: 10),
-      child: Material(
-        color: selected
-            ? colors.secondaryContainer
-            : colors.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: selected ? colors.primary : colors.outline,
-            width: selected ? 2 : 1.5,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!pictures)
-              _bar(context)
-            else
-              Stack(
-                children: [
-                  _image(context),
-                  if (duration != null)
-                    Positioned(
-                      bottom: 6,
-                      right: 5,
-                      child: IgnorePointer(child: MediaBadge(duration!)),
-                    ),
-                  if (badge != null)
-                    Positioned(
-                      left: 5,
-                      bottom: 6,
-                      right: duration == null ? 5 : 74,
-                      child: IgnorePointer(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: MediaBadge(badge!),
-                        ),
-                      ),
-                    ),
-                  if (picking)
-                    Positioned(
-                      top: 8,
-                      left: 8,
-                      child: Material(
-                        color: Colors.black54,
-                        shape: const CircleBorder(),
-                        child: Checkbox(
-                          value: selected,
-                          onChanged: (_) => onTap?.call(),
-                        ),
-                      ),
-                    ),
-                  if (!picking && actions != null)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Material(
-                        color: Colors.black54,
-                        shape: const CircleBorder(),
-                        child: actions,
-                      ),
-                    ),
-                ],
-              ),
-            if (grid && progress != null)
-              LinearProgressIndicator(value: progress, minHeight: 3),
-            if (!grid)
-              if (sourceLabel case final String label when label.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.public,
-                        size: 15,
-                        color: colors.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(color: colors.onSurfaceVariant),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            if (grid && tile != null)
-              Expanded(
-                child: ClipRect(
-                  child: ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 9),
-                    minVerticalPadding: 4,
-                    dense: true,
-                    title: tile.title,
-                    titleTextStyle: Theme.of(context).textTheme.titleSmall,
-                    subtitle:
-                        compact ??
-                        tile.subtitle ??
-                        Text(
-                          sourceLabel ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                    onTap: onTap,
-                    onLongPress: onLongPress,
-                  ),
-                ),
-              )
-            else
-              child,
-          ],
-        ),
-      ),
+      child: onSecondaryTap == null || picking
+          ? card
+          : GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onSecondaryTap: onSecondaryTap,
+              child: card,
+            ),
     );
   }
 }
