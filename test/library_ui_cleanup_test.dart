@@ -372,6 +372,7 @@ void main() {
         await Bookmarks.subtitleFolders(),
         containsPair('no-bm-sub', 'Yêu thích'),
       );
+      await settle(tester, ticks: 4);
 
       // Edit Link video without bookmark -> keeps subs/folder/tags & migrates fallback thumb!
       await tester.tap(find.byTooltip('Thêm').first);

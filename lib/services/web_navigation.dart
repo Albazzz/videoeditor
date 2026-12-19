@@ -67,17 +67,17 @@ NavVerdict decideMainFrameNavigation({
   // 4. Child frames must not hijack the top page to another site.
   if (!fromMainFrame) return NavVerdict.block;
 
-  // 5. Explicit user action on a visible link or form submission.
-  if (type == NavigationType.FORM_SUBMITTED ||
+  // 5. Explicit user action: iOS LINK_ACTIVATED (invisible links were already
+  // stopped by JS before reaching navigation), form submit, or Android gesture
+  // paired with a recent visible link tap.
+  if (type == NavigationType.LINK_ACTIVATED ||
+      type == NavigationType.FORM_SUBMITTED ||
       type == NavigationType.FORM_RESUBMITTED) {
     return NavVerdict.allow;
   }
-  final userLink =
-      (type == NavigationType.LINK_ACTIVATED ||
-          (type == null && hasGesture == true) ||
-          (hasGesture == true && type != NavigationType.OTHER)) &&
-      recentVisibleTap;
-  if (userLink) return NavVerdict.allow;
+  if (type == null && hasGesture == true && recentVisibleTap) {
+    return NavVerdict.allow;
+  }
 
   // 6. Redirect chain shortly after an app-initiated load or allowed step.
   if (trusted) return NavVerdict.allow;

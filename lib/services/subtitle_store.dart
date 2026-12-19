@@ -911,7 +911,17 @@ class SubtitleStore {
             gzip.encode(utf8.encode(jsonEncode(subs.toJson()))),
             flush: true,
           );
-          await tmp.rename(file.path);
+          for (var attempt = 0; ; attempt++) {
+            try {
+              await tmp.rename(file.path);
+              break;
+            } on FileSystemException {
+              if (!Platform.isWindows || attempt >= 5) rethrow;
+              await Future<void>.delayed(
+                Duration(milliseconds: 10 * (attempt + 1)),
+              );
+            }
+          }
         } catch (_) {
           if (await tmp.exists()) await tmp.delete();
           rethrow;

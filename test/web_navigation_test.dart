@@ -67,6 +67,7 @@ void main() {
   });
 
   test('visible link taps allow cross-site navigation on iOS and Android', () {
+    // iOS LINK_ACTIVATED passes without waiting for JS vsubTap.
     expect(
       decideMainFrameNavigation(
         target: Uri.parse('https://result.example/movie'),
@@ -75,7 +76,7 @@ void main() {
         type: NavigationType.LINK_ACTIVATED,
         hasGesture: null,
         trusted: false,
-        recentVisibleTap: true,
+        recentVisibleTap: false,
         allowedSites: const {},
       ),
       NavVerdict.allow,
@@ -93,7 +94,7 @@ void main() {
       ),
       NavVerdict.allow,
     );
-    // Without a recent visible tap on that destination site, gesture alone blocks.
+    // Without a recent visible tap on Android (type == null), gesture alone blocks.
     expect(
       decideMainFrameNavigation(
         target: Uri.parse('https://result.example/movie'),

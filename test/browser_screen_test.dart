@@ -193,8 +193,13 @@ void main() {
     tester,
   ) async {
     final previous = appSettings.adBlock;
+    final previousRedirects = appSettings.blockRedirects;
     appSettings.setAdBlock(false);
-    addTearDown(() => appSettings.setAdBlock(previous));
+    appSettings.setBlockRedirects(false);
+    addTearDown(() {
+      appSettings.setAdBlock(previous);
+      appSettings.setBlockRedirects(previousRedirects);
+    });
     await open(tester);
     final view = platform.views.single;
     expect(view.params.initialSettings?.useShouldOverrideUrlLoading, isTrue);
@@ -335,6 +340,7 @@ void main() {
       expect(second.disposed, true);
       expect(first.disposed, false);
       await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
@@ -443,6 +449,7 @@ void main() {
       expect(platform.views.last.params.initialUrlRequest, isNull);
       expect(first.disposed, false);
       await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
@@ -551,6 +558,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
@@ -626,6 +634,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
@@ -893,12 +902,103 @@ void main() {
       expect(find.text('Chặn quảng cáo'), findsOneWidget);
       expect(find.text('Chặn tự chuyển trang'), findsOneWidget);
 
-      await tester.tap(find.text('Chặn tự chuyển trang'));
+      final blockItem = find.byWidgetPredicate(
+        (w) => w is CheckedPopupMenuItem<String> && w.value == 'blockRedirects',
+      );
+      await tester.ensureVisible(blockItem);
+      await tester.pumpAndSettle();
+      await tester.tap(blockItem);
       await tester.pumpAndSettle();
       expect(appSettings.blockRedirects, false);
       expect(appSettings.adBlock, true);
 
       await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'same-site navigation does not trust cross-site script redirects, and post-load redirects are blocked',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final prev = appSettings.blockRedirects;
+      appSettings.setBlockRedirects(true);
+      addTearDown(() => appSettings.setBlockRedirects(prev));
+      await open(tester);
+      final view = platform.views.single;
+
+      // 1. Movie page loads; tapping a same-site link (/pop) must NOT allow
+      //    a subsequent scripted redirect to an ad/tracker host.
+      view.controller.visit('https://missav.ws/watch/1', 'Film');
+      await tester.pumpAndSettle();
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://missav.ws/pop')),
+            isForMainFrame: true,
+            navigationType: NavigationType.LINK_ACTIVATED,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://go.razenipitavipa.com/p')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+
+      // 2. Real cross-site LINK_ACTIVATED works without vsubTap, allows an
+      //    in-flight 30x redirect before load stops, and blocks later OTHER
+      //    redirects once onLoadStop fires.
+      view.controller.visit('https://www.google.com/search?q=phim', 'Google');
+      await tester.pumpAndSettle();
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://example.org/watch')),
+            isForMainFrame: true,
+            navigationType: NavigationType.LINK_ACTIVATED,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      // Before onLoadStop completes, an intermediate hop on the allowed step passes.
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://mirror.other/watch')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
+      await tester.pumpAndSettle(); // finishes loadUrl -> triggers onLoadStop
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://late-scam.other/')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }

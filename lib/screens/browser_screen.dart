@@ -305,14 +305,28 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   static const _screenChannel = MethodChannel('vsub/screen');
   final GlobalKey _webViewKey = GlobalKey();
   final _allowedRedirectSites = <String>{};
-  DateTime _trustUntil = DateTime(0);
+  String? _trustedUrl;
+  DateTime _trustedUrlUntil = DateTime(0);
+  bool _redirectChainActive = false;
+  DateTime _redirectChainUntil = DateTime(0);
   DateTime _tapAt = DateTime(0);
   String _tapSite = '';
   int _frameSeq = 0;
   final _frameWaiters = <int, Completer<_CapturedVideoFrame?>>{};
 
-  void _trustNext() {
-    _trustUntil = DateTime.now().add(const Duration(seconds: 5));
+  void _armExactLoad(String url, {bool followRedirects = false}) {
+    final until = DateTime.now().add(const Duration(seconds: 5));
+    _trustedUrl = url;
+    _trustedUrlUntil = until;
+    if (followRedirects) {
+      _redirectChainActive = true;
+      _redirectChainUntil = until;
+    }
+  }
+
+  void _clearPendingTrust() {
+    _trustedUrl = null;
+    _redirectChainActive = false;
   }
 
   bool _recentVisibleTapFor(Uri? target) {
@@ -377,7 +391,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _loadFailed = false;
     _processTerminated = false;
     if (mounted) _address.text = targetUrl;
-    _trustNext();
+    _armExactLoad(targetUrl, followRedirects: true);
     await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
   }
   DateTime _lastBackgroundPause = DateTime(0);
@@ -926,7 +940,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       widget.onNewTab(url: url, windowId: windowId, select: false);
       return windowId != null;
     }
-    _trustNext();
+    _armExactLoad(url, followRedirects: true);
     _web?.loadUrl(urlRequest: request);
     return false;
   }
@@ -962,7 +976,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   if (!mounted) return;
                   if (sameTab) {
                     _allowedRedirectSites.add(siteOf(target.host));
-                    _trustNext();
+                    _armExactLoad(url, followRedirects: true);
                     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
                   } else {
                     _openWindow(URLRequest(url: WebUri(url)));
@@ -1194,7 +1208,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (!isInAppNavigation(Uri.tryParse(text))) return;
     FocusScope.of(context).unfocus();
-    _trustNext();
+    _armExactLoad(text, followRedirects: true);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(text)));
   }
 
@@ -2321,12 +2335,17 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       if (!isInAppNavigation(target)) return NavigationActionPolicy.CANCEL;
       final page = Uri.tryParse(_pageUrl);
       final fromMain = action.sourceFrame?.isMainFrame ?? true;
-      final trusted = DateTime.now().isBefore(_trustUntil);
-      final userActivated =
-          action.navigationType == NavigationType.LINK_ACTIVATED ||
-          action.navigationType == NavigationType.FORM_SUBMITTED ||
-          action.navigationType == NavigationType.FORM_RESUBMITTED ||
-          action.hasGesture == true;
+      final now = DateTime.now();
+      final targetUrl = target?.toString() ?? '';
+      final exactMatch =
+          _trustedUrl != null &&
+          targetUrl.isNotEmpty &&
+          targetUrl == _trustedUrl &&
+          now.isBefore(_trustedUrlUntil);
+      final chainActive =
+          _redirectChainActive && now.isBefore(_redirectChainUntil);
+      final trusted =
+          exactMatch || (chainActive && (fromMain || action.isRedirect == true));
       if (action.isForMainFrame && appSettings.blockRedirects) {
         final verdict = decideMainFrameNavigation(
           target: target,
@@ -2339,18 +2358,26 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           allowedSites: _allowedRedirectSites,
         );
         if (verdict == NavVerdict.block) {
-          _onBlocked('${target ?? ''}', sameTab: true);
+          _onBlocked(targetUrl, sameTab: true);
           return NavigationActionPolicy.CANCEL;
         }
       }
-      if (action.isForMainFrame &&
-          (userActivated ||
-              (target != null &&
-                  page != null &&
-                  target.host.isNotEmpty &&
-                  page.host.isNotEmpty &&
-                  siteOf(target.host) != siteOf(page.host)))) {
-        _trustNext();
+      if (exactMatch) _trustedUrl = null;
+      if (action.isForMainFrame && target != null && target.host.isNotEmpty) {
+        final pageHost = page?.host ?? '';
+        final crossSite =
+            pageHost.isNotEmpty && siteOf(target.host) != siteOf(pageHost);
+        final googleRedirect =
+            pageHost.isNotEmpty &&
+            siteOf(pageHost) == 'google.com' &&
+            target.path == '/url' &&
+            action.navigationType != NavigationType.OTHER;
+        // Trust 30x redirects only for an already-allowed cross-site transition
+        // (or Google /url hop), never for arbitrary same-site navigations.
+        if (crossSite || googleRedirect) {
+          _redirectChainActive = true;
+          _redirectChainUntil = now.add(const Duration(seconds: 5));
+        }
       }
       // Loading a tapped HTTP link ourselves keeps iOS universal links in
       // the WebView. Programmatic loads have a different navigation type.
@@ -2358,7 +2385,21 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           action.isForMainFrame &&
           action.navigationType == NavigationType.LINK_ACTIVATED &&
           (target?.scheme == 'https' || target?.scheme == 'http')) {
-        _trustNext();
+        final pageHost = page?.host ?? '';
+        final crossSite =
+            target != null &&
+            target.host.isNotEmpty &&
+            pageHost.isNotEmpty &&
+            siteOf(target.host) != siteOf(pageHost);
+        final googleRedirect =
+            target != null &&
+            pageHost.isNotEmpty &&
+            siteOf(pageHost) == 'google.com' &&
+            target.path == '/url';
+        _armExactLoad(
+          targetUrl,
+          followRedirects: crossSite || googleRedirect,
+        );
         unawaited(
           Future<void>(() async {
             if (mounted) await controller.loadUrl(urlRequest: action.request);
@@ -2423,6 +2464,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       widget.onPage(url: url?.toString(), title: '');
     },
     onLoadStop: (_, url) {
+      _clearPendingTrust();
       if (widget.active) {
         StartupMetrics.instance.markWebReady(
           tabCount: widget.tabCount,
@@ -2466,6 +2508,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         );
         return;
       }
+      _clearPendingTrust();
       _slowLoad?.cancel();
       _loadFailed = true;
       AppLog.e(
