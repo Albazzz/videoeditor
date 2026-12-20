@@ -281,7 +281,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('Thông báo tiến trình nền của hệ thống'),
               subtitle: Text(
                 BackgroundSubtitles.instance.permissionDenied
-                    ? 'Hệ thống chưa cấp quyền hiển thị tiến trình nền. Bật lại để thử.'
+                    ? 'Chưa chạy nền được'
+                          '${BackgroundSubtitles.instance.denialReason.isEmpty ? '' : ' (${BackgroundSubtitles.instance.denialReason})'}. '
+                          'Kiểm tra: Cài đặt iPhone → Làm mới ứng dụng trong nền, và tắt Chế độ nguồn điện thấp.'
                     : 'Hiện tiến trình làm phụ đề khi rời khỏi app',
               ),
               value:

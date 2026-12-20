@@ -44,11 +44,55 @@ import BackgroundTasks
 }
 
 private var subtitleProgressChannel: FlutterMethodChannel?
+private var subtitleWorkActive = false
+private var fallbackBgTask: UIBackgroundTaskIdentifier = .invalid
+private var fallbackObserversInstalled = false
 #if compiler(>=6.2)
 private var subtitleProgressTask: AnyObject?
 #endif
 
+private func installFallbackBackgroundObservers() {
+  guard !fallbackObserversInstalled else { return }
+  fallbackObserversInstalled = true
+  let center = NotificationCenter.default
+  _ = center.addObserver(
+    forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+  ) { _ in
+    guard subtitleWorkActive else { return }
+    #if compiler(>=6.2)
+    if #available(iOS 26.0, *),
+      let task = subtitleProgressTask as? ContinuedSubtitleProgress,
+      task.isRunningTask
+    {
+      return
+    }
+    #endif
+    beginFallbackBackgroundTask()
+  }
+  _ = center.addObserver(
+    forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+  ) { _ in
+    endFallbackBackgroundTask()
+  }
+}
+
+private func beginFallbackBackgroundTask() {
+  guard fallbackBgTask == .invalid else { return }
+  fallbackBgTask = UIApplication.shared.beginBackgroundTask(withName: "VsubSaveProgress") {
+    subtitleProgressChannel?.invokeMethod("expire", arguments: nil)
+    endFallbackBackgroundTask()
+  }
+}
+
+private func endFallbackBackgroundTask() {
+  guard fallbackBgTask != .invalid else { return }
+  let id = fallbackBgTask
+  fallbackBgTask = .invalid
+  UIApplication.shared.endBackgroundTask(id)
+}
+
 private func registerSubtitleProgress() {
+  installFallbackBackgroundObservers()
   #if compiler(>=6.2)
   if #available(iOS 26.0, *) {
     subtitleProgressTask = ContinuedSubtitleProgress()
@@ -61,17 +105,50 @@ private func installSubtitleProgressChannel(_ messenger: FlutterBinaryMessenger)
   subtitleProgressChannel = channel
   channel.setMethodCallHandler { call, result in
     if call.method == "opened" { result(false); return }
+    if call.method == "request" {
+      subtitleWorkActive = true
+      #if compiler(>=6.2)
+      if #available(iOS 26.0, *), let task = subtitleProgressTask as? ContinuedSubtitleProgress {
+        do { try task.requestStart(); result(nil) }
+        catch let err as NSError {
+          result(FlutterError(
+            code: "subtitle_progress",
+            message: err.localizedDescription,
+            details: err.userInfo["details"]
+          ))
+        }
+        return
+      }
+      #endif
+      result(FlutterError(
+        code: "subtitle_progress",
+        message: "iOS cần phiên bản mới hơn cho tác vụ nền liên tục",
+        details: ["reason": "unsupported"]
+      ))
+      return
+    }
     guard call.method == "update", let counts = call.arguments as? [String: Any] else {
       result(FlutterMethodNotImplemented); return
+    }
+    subtitleWorkActive = (counts["active"] as? Bool == true) && ((counts["total"] as? Int ?? 0) > 0)
+    if !subtitleWorkActive {
+      endFallbackBackgroundTask()
     }
     #if compiler(>=6.2)
     if #available(iOS 26.0, *), let task = subtitleProgressTask as? ContinuedSubtitleProgress {
       do { try task.update(counts); result(nil) }
-      catch { result(FlutterError(code: "subtitle_progress", message: "iOS chưa cho phép hiển thị tiến trình nền", details: nil)) }
+      catch let err as NSError {
+        result(FlutterError(
+          code: "subtitle_progress",
+          message: err.localizedDescription,
+          details: err.userInfo["details"]
+        ))
+      }
       return
     }
     #endif
-    // Earlier iOS versions keep the anonymous progress bar inside the app.
+    // Earlier iOS versions keep the anonymous progress bar inside the app
+    // and rely on beginBackgroundTask (~30s) when entering background.
     result(nil)
   }
 }
@@ -79,13 +156,25 @@ private func installSubtitleProgressChannel(_ messenger: FlutterBinaryMessenger)
 #if compiler(>=6.2)
 @available(iOS 26.0, *)
 private final class ContinuedSubtitleProgress {
-  private let identifier = (Bundle.main.bundleIdentifier ?? "com.example.video") + ".subtitles.*"
+  private static func resolvePermittedIdentifier() -> String {
+    if let list = Bundle.main.infoDictionary?["BGTaskSchedulerPermittedIdentifiers"] as? [String],
+      let raw = list.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty
+    {
+      if raw.hasSuffix(".*") || raw.hasSuffix("*") { return raw }
+      return raw + ".*"
+    }
+    return (Bundle.main.bundleIdentifier ?? "com.example.video") + ".subtitles.*"
+  }
+
+  private let identifier = resolvePermittedIdentifier()
   private var submitted: String?
   private var task: BGContinuedProcessingTask?
   private var completed = 0, total = 0, progress = 0
   private var active = false
   private var registered = false
-  private var label: String { "\(completed)/\(total) hoàn thành" }
+  private var label: String { "\(completed)/\(max(total, 1)) hoàn thành" }
+  var isRunningTask: Bool { task != nil }
 
   init() {
     registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] received in
@@ -103,11 +192,32 @@ private final class ContinuedSubtitleProgress {
           self.task = nil
           self.submitted = nil
           self.active = false
-          subtitleProgressChannel?.invokeMethod("cancel", arguments: nil)
+          subtitleProgressChannel?.invokeMethod("expire", arguments: nil)
         }
       }
       self.refresh()
     }
+  }
+
+  private static func makeError(reason: String, code: Int = 0, message: String) -> NSError {
+    NSError(
+      domain: "subtitle_progress",
+      code: code,
+      userInfo: [
+        NSLocalizedDescriptionKey: message,
+        "details": ["reason": reason, "code": code],
+      ]
+    )
+  }
+
+  func requestStart() throws {
+    active = true
+    if total <= 0 { total = 1 }
+    if task != nil || submitted != nil {
+      refresh()
+      return
+    }
+    try submitRequest()
   }
 
   func update(_ counts: [String: Any]) throws {
@@ -125,14 +235,40 @@ private final class ContinuedSubtitleProgress {
       return
     }
     if task != nil { refresh(); return }
-    if submitted != nil || UIApplication.shared.applicationState != .active { return }
-    guard registered else { throw NSError(domain: "subtitle_progress", code: 1) }
-    let job = String(identifier.dropLast()) + UUID().uuidString
+    if submitted != nil { return }
+    try submitRequest()
+  }
+
+  private func submitRequest() throws {
+    let appState = UIApplication.shared.applicationState
+    if appState != .active {
+      throw Self.makeError(
+        reason: "not_active",
+        code: appState.rawValue,
+        message: "not_active state=\(appState.rawValue)"
+      )
+    }
+    guard registered else {
+      throw Self.makeError(
+        reason: "register",
+        message: "register failed"
+      )
+    }
+    let prefix = identifier.hasSuffix("*") ? String(identifier.dropLast()) : identifier + "."
+    let job = prefix + UUID().uuidString
     let request = BGContinuedProcessingTaskRequest(identifier: job, title: "Sub", subtitle: label)
     request.strategy = .fail
     submitted = job
     do { try BGTaskScheduler.shared.submit(request) }
-    catch { submitted = nil; throw error }
+    catch {
+      submitted = nil
+      let ns = error as NSError
+      throw Self.makeError(
+        reason: "submit",
+        code: ns.code,
+        message: "submit failed code=\(ns.code)"
+      )
+    }
   }
 
   private func refresh() {

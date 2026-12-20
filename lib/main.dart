@@ -10,6 +10,9 @@ import 'screens/settings_screen.dart';
 import 'screens/log_screen.dart';
 import 'services/active_work.dart';
 import 'services/background_subtitles.dart';
+import 'services/model_store.dart';
+import 'services/subtitle_resume.dart';
+import 'services/subtitle_store.dart';
 import 'widgets/background_subtitles_bar.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
@@ -48,6 +51,7 @@ Future<void> main() async {
         await ActiveWork.stop(work.session);
       }
     },
+    onExpire: ActiveWork.pauseForBackgroundExpiration,
     onOpen: () => openSubtitleLibrary.value++,
   );
   setupTransfers();
@@ -119,15 +123,33 @@ class _VideoSubAppState extends State<VideoSubApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      ActiveWork.leaveBackground();
       BackgroundSubtitles.instance.refreshNative(fromResume: true);
       unawaited(MediaRelay.instance.checkAfterResume());
+      if (appSettings.autoCarryOn) {
+        final pausedIds = ActiveWork.takePausedForResumeIds();
+        if (pausedIds.isNotEmpty) {
+          unawaited(() async {
+            for (final id in pausedIds) {
+              if (ActiveWork.find(id) != null) continue;
+              final saved = await SubtitleStore.load(id);
+              if (saved == null) continue;
+              await SubtitleResume.instance.resume(
+                saved,
+                ensureRecognition: ModelStore.isReady,
+                fromRestore: true,
+              );
+            }
+          }());
+        }
+      }
     }
-    // Leaving the app locks it again, unless asking is turned off.
-    if (state == AppLifecycleState.paused &&
-        _hasKey == true &&
-        askKeyOnOpen.value &&
-        !_locked) {
-      setState(() => _locked = true);
+    if (state == AppLifecycleState.paused) {
+      ActiveWork.enterBackground();
+      // Leaving the app locks it again, unless asking is turned off.
+      if (_hasKey == true && askKeyOnOpen.value && !_locked) {
+        setState(() => _locked = true);
+      }
     }
   }
 

@@ -49,14 +49,18 @@ class BackgroundSubtitles {
   bool _blocked = false;
   bool _loggedDenied = false;
   bool _nativeAllowed = true;
+  String _denialReason = '';
 
   bool get permissionDenied => _blocked;
   bool get nativeAllowed => _nativeAllowed;
+  String get denialReason => _denialReason;
 
   void setNativeAllowed(bool value) {
     _nativeAllowed = value;
     if (value) {
       _blocked = false;
+      _denialReason = '';
+      _loggedDenied = false;
       _sent = null;
       if (_enabled) _send();
     } else {
@@ -67,6 +71,7 @@ class BackgroundSubtitles {
 
   void initialize({
     required Future<void> Function() onCancel,
+    Future<void> Function()? onExpire,
     required VoidCallback onOpen,
   }) {
     if (!_enabled) return;
@@ -83,6 +88,11 @@ class BackgroundSubtitles {
           _send();
         }
       }
+      if (call.method == 'expire') {
+        _soon?.cancel();
+        _soon = null;
+        await (onExpire?.call() ?? onCancel());
+      }
       if (call.method == 'open') onOpen();
     });
     unawaited(
@@ -93,6 +103,43 @@ class BackgroundSubtitles {
           })
           .catchError((Object _) {}),
     );
+  }
+
+  /// Requests native background execution right when user initiates work in
+  /// foreground (pressing CC, "Làm tiếp", or starting Cloud upload).
+  Future<void> requestNativeTask() async {
+    if (!_enabled || !_nativeAllowed || _blocked) return;
+    try {
+      await _channel.invokeMethod<void>('request');
+    } on MissingPluginException {
+      // Desktop and tests do not implement native background tasks.
+    } on PlatformException catch (e) {
+      _handlePlatformError(e);
+    } catch (e) {
+      AppLog.e('sub nền', 'Chưa gửi yêu cầu tác vụ nền: $e');
+    }
+  }
+
+  void _handlePlatformError(PlatformException e) {
+    final details = e.details;
+    final reason = details is Map ? '${details['reason'] ?? ''}' : '';
+    final code = details is Map ? '${details['code'] ?? ''}' : '';
+    if (reason == 'not_active') {
+      _sent = null;
+      AppLog.i('sub nền', 'Chưa gửi tác vụ nền (app không ở màn hình chính: ${e.message ?? code})');
+      return;
+    }
+    _blocked = true;
+    _denialReason = reason.isNotEmpty
+        ? (code.isNotEmpty && code != '0' ? '$reason code=$code' : reason)
+        : (e.message ?? e.code);
+    if (!_loggedDenied) {
+      _loggedDenied = true;
+      AppLog.i(
+        'sub nền',
+        'Chưa bật tác vụ nền ($_denialReason)',
+      );
+    }
   }
 
   void begin(Object job) {
@@ -187,14 +234,7 @@ class BackgroundSubtitles {
         // Desktop and older builds still show the in-app count.
       } on PlatformException catch (e) {
         if (e.code == 'subtitle_progress') {
-          _blocked = true;
-          if (!_loggedDenied) {
-            _loggedDenied = true;
-            AppLog.i(
-              'sub nền',
-              'Chưa bật quyền tiến trình nền: ${e.message ?? e.code}',
-            );
-          }
+          _handlePlatformError(e);
           return;
         }
         _sent = null;

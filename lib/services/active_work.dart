@@ -350,6 +350,96 @@ class ActiveWork {
     return left;
   }
 
+  static final _previousModes = <SubtitleSession, SubtitleMode>{};
+  static final _pausedForResume = <String>{};
+
+  /// When leaving the app cleanly into the background, switch follow-mode
+  /// sessions to whole-film mode so recognition keeps going past 240 s.
+  static void enterBackground() {
+    for (final work in _running.values) {
+      final session = work.session;
+      if (session.stopped || session.mode == SubtitleMode.whole) continue;
+      _previousModes[session] = session.mode;
+      session.mode = SubtitleMode.whole;
+    }
+  }
+
+  /// Restores modes changed by [enterBackground] when the user returns.
+  static void leaveBackground() {
+    for (final entry in _previousModes.entries.toList()) {
+      if (_running.containsKey(entry.key) && !entry.key.stopped) {
+        entry.key.mode = entry.value;
+      }
+    }
+    _previousModes.clear();
+  }
+
+  static List<String> takePausedForResumeIds() {
+    final ids = _pausedForResume.toList();
+    _pausedForResume.clear();
+    return ids;
+  }
+
+  /// Called when iOS ends/expires the background task: saves progress and
+  /// leaves the job in `unfinishedWork` + `waiting: true` so `autoCarryOn`
+  /// resumes automatically instead of marking it permanently stopped.
+  static Future<void> pauseForBackgroundExpiration() async {
+    final works = List.of(_running.values);
+    if (works.isEmpty) return;
+    AppLog.i(
+      'sub nền',
+      'Hệ thống hết thời gian chạy nền (${works.length} việc), lưu để làm tiếp',
+    );
+    for (final work in works) {
+      final session = work.session;
+      if (!work.hidden && (work.saver?.page ?? '').startsWith('http')) {
+        _noteUnfinished(work);
+      }
+      session.requestStop();
+      try {
+        await (() async {
+          await work.saver?.close();
+          await work.onSave?.call(session);
+        })().timeout(const Duration(seconds: 3), onTimeout: () {});
+      } catch (e) {
+        AppLog.e('phụ đề', 'Lưu khi tạm dừng nền: $e');
+      }
+      _running.remove(session);
+      _previousModes.remove(session);
+      work._saveTimer?.cancel();
+      work.session.removeListener(work._listener);
+      KeepAwake.hold(work, false);
+      BackgroundSubtitles.instance.cancel(session);
+      final page = work.saver?.page ?? '';
+      if (!work.hidden && page.startsWith('http')) {
+        _pausedForResume.add(work.id);
+        stopped.value = List.unmodifiable([
+          StoppedWork(
+            id: work.id,
+            title: work.title,
+            page: page,
+            label: 'Chờ làm tiếp (tạm dừng khi chạy nền)',
+            waiting: true,
+          ),
+          ...stopped.value.where((w) => w.id != work.id),
+        ]);
+      }
+      session.dispose();
+      final closing = session.closeAudio().catchError((Object _) {});
+      _closingAudio[session.videoId] = closing;
+      unawaited(
+        closing.whenComplete(() {
+          if (identical(_closingAudio[session.videoId], closing)) {
+            _closingAudio.remove(session.videoId);
+          }
+        }),
+      );
+    }
+    await _writeKept();
+    all.value = List.unmodifiable(_running.values);
+    current.value = _running.values.lastOrNull;
+  }
+
   /// Screens detach without stopping. Only this explicit action disposes work.
   ///
   /// Stops at once: ffmpeg, recognisers and translation requests are

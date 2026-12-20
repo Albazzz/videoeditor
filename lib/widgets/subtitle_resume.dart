@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/active_work.dart';
+import '../services/background_subtitles.dart';
 import '../services/open_page.dart';
 import '../services/subtitle_resume.dart';
 import '../services/subtitle_store.dart';
@@ -19,6 +22,7 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
   Future<void> Function(SubtitleSession)? onSave,
 }) async {
   try {
+    unawaited(BackgroundSubtitles.instance.requestNativeTask());
     final result = await (service ?? SubtitleResume.instance).resume(
       saved,
       ensureRecognition: () => ensureModels(context),

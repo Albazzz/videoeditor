@@ -17,6 +17,7 @@ import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/ad_block.dart';
 import '../services/active_work.dart';
+import '../services/background_subtitles.dart';
 import '../services/app_log.dart';
 import '../services/app_settings.dart';
 import '../services/bookmarks.dart';
@@ -1721,6 +1722,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final video = _video;
     AppLog.i('web', 'Bấm CC${video == null ? ' (chưa thấy video)' : ''}');
     if (video == null || _startingSubtitles || _session != null) return;
+    unawaited(BackgroundSubtitles.instance.requestNativeTask());
     setState(() => _startingSubtitles = true);
     try {
       final (page, title) = await _pageInfo();
