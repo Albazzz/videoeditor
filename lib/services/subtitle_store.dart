@@ -234,6 +234,7 @@ class SubsInfo implements SubsHeader {
     this.pageTitle = '',
     this.tags = const [],
     this.userTitled = false,
+    this.speed = 1,
   });
 
   factory SubsInfo.of(SavedSubs s) => SubsInfo(
@@ -252,12 +253,14 @@ class SubsInfo implements SubsHeader {
     pageTitle: s.pageTitle,
     tags: s.tags,
     userTitled: s.userTitled,
+    speed: s.speed,
   );
 
   /// The page's own title when the subtitles were made (not renamed).
   final String pageTitle;
   final List<String> tags;
   final bool userTitled;
+  final double speed;
 
   @override
   final String id, title, page;
@@ -303,6 +306,7 @@ class SubsInfo implements SubsHeader {
     'pageTitle': pageTitle,
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
+    if (speed != 1) 'speed': speed,
   };
 
   static SubsInfo fromJson(Map<String, Object?> j) {
@@ -328,8 +332,51 @@ class SubsInfo implements SubsHeader {
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
       userTitled: j['userTitled'] == true,
+      speed: (j['speed'] as num?)?.toDouble() ?? 1,
     );
   }
+}
+
+/// Scales cue timestamps for a fast-forwarded video (`speed > 1`), ensuring each
+/// subtitle stays visible for at least [minDuration] without overlapping the next
+/// cue's shifted start.
+List<Cue> speedUpCues(
+  List<Cue> cues,
+  double speed, {
+  double minDuration = 0.7,
+  double maxDuration = 0,
+}) {
+  if (cues.isEmpty) return const [];
+  final factor = speed > 0 ? speed : 1.0;
+  final sorted = [...cues]..sort((a, b) => a.start.compareTo(b.start));
+  final out = <Cue>[];
+  for (var i = 0; i < sorted.length; i++) {
+    final c = sorted[i];
+    final start = (c.start / factor).clamp(0.0, double.infinity);
+    var end = c.end / factor;
+    if (end < start + minDuration) end = start + minDuration;
+    if (i + 1 < sorted.length) {
+      final nextStart = (sorted[i + 1].start / factor).clamp(
+        start,
+        double.infinity,
+      );
+      if (end > nextStart) end = nextStart;
+    }
+    if (maxDuration > 0 && end > maxDuration && start <= maxDuration) {
+      end = maxDuration;
+    }
+    if (end < start) end = start;
+    out.add(
+      Cue(
+        start: start,
+        end: end,
+        text: c.text,
+        source: c.source,
+        trace: c.trace,
+      ),
+    );
+  }
+  return out;
 }
 
 /// Subtitles generated for one web video, kept so they can be read later
@@ -351,6 +398,7 @@ class SavedSubs implements SubsHeader {
     this.filmContext = '',
     List<String> tags = const [],
     this.userTitled = false,
+    this.speed = 1,
   }) : tags = normalizeFilmTags(tags);
 
   /// The page's own title when the subtitles were made: [title] may be
@@ -358,6 +406,7 @@ class SavedSubs implements SubsHeader {
   final String pageTitle, filmContext;
   final List<String> tags;
   final bool userTitled;
+  final double speed;
 
   @override
   final String id;
@@ -403,6 +452,7 @@ class SavedSubs implements SubsHeader {
     filmContext: value,
     tags: tags,
     userTitled: userTitled,
+    speed: speed,
   );
   SavedSubs withTitle(String newTitle, {bool? userTitled}) => SavedSubs(
     id: id,
@@ -420,6 +470,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled ?? this.userTitled,
+    speed: speed,
   );
 
   SavedSubs withTags(List<String> newTags) => SavedSubs(
@@ -438,6 +489,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: newTags,
     userTitled: userTitled,
+    speed: speed,
   );
 
   SavedSubs withMetadata({
@@ -461,6 +513,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext ?? this.filmContext,
     tags: tags ?? this.tags,
     userTitled: userTitled ?? this.userTitled,
+    speed: speed,
   );
 
   SavedSubs withLink({required String page, String? source}) => SavedSubs(
@@ -479,6 +532,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    speed: speed,
   );
 
   /// Lines still in the original language (translation failed or was
@@ -502,6 +556,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    speed: speed,
   );
 
   bool get canResume => !imported && (!isWholeVideo || untranslated > 0);
@@ -522,6 +577,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    speed: speed,
   );
 
   /// A temporary playback connection; the subtitle/audio identity stays fixed.
@@ -541,6 +597,7 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    speed: speed,
   );
 
   bool get isWholeVideo =>
@@ -574,6 +631,7 @@ class SavedSubs implements SubsHeader {
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
+    if (speed != 1) 'speed': speed,
     'covered': [
       for (final r in covered) [_ms(r.$1), _ms(r.$2)],
     ],
@@ -611,6 +669,7 @@ class SavedSubs implements SubsHeader {
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
       userTitled: j['userTitled'] == true,
+      speed: (j['speed'] as num?)?.toDouble() ?? 1,
       covered: [
         for (final r in (j['covered'] as List? ?? const []))
           (d((r as List)[0]), d(r[1])),

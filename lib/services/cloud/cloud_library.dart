@@ -42,6 +42,7 @@ class CloudVideo {
     this.info = const MediaInfo(),
     this.hasThumb = false,
     this.metaEtag = '',
+    this.speed = 1,
   });
 
   final String id, key, name, metaEtag;
@@ -54,6 +55,7 @@ class CloudVideo {
   final DateTime? created;
   final MediaInfo info;
   final bool hasThumb;
+  final double speed;
 
   String get page => '$kCloudScheme$key';
   String get metaKey => '$kCloudPrefix$id.json';
@@ -69,6 +71,7 @@ class CloudVideo {
     info: info,
     hasThumb: hasThumb,
     metaEtag: metaEtag ?? this.metaEtag,
+    speed: speed,
   );
 
   Map<String, Object?> toJson() => {
@@ -81,6 +84,7 @@ class CloudVideo {
     'info': info.toJson(),
     'thumb': hasThumb,
     'metaEtag': metaEtag,
+    if (speed != 1) 'speed': speed,
   };
 
   static CloudVideo fromJson(Map<String, Object?> j) => CloudVideo(
@@ -91,12 +95,15 @@ class CloudVideo {
     storedBytes: (j['stored'] as num?)?.toInt() ?? 0,
     created: j['created'] == null
         ? null
-        : DateTime.fromMillisecondsSinceEpoch((j['created'] as num).toInt()),
+        : j['created'] is num
+        ? DateTime.fromMillisecondsSinceEpoch((j['created'] as num).toInt())
+        : DateTime.tryParse('${j['created']}'),
     info: MediaInfo.fromJson(
       (j['info'] as Map?)?.cast<String, Object?>() ?? const {},
     ),
     hasThumb: j['thumb'] == true,
     metaEtag: '${j['metaEtag'] ?? ''}',
+    speed: (j['speed'] as num?)?.toDouble() ?? 1,
   );
 
   /// The metadata file kept next to the video.
@@ -105,11 +112,13 @@ class CloudVideo {
     required int size,
     required MediaInfo info,
     required DateTime created,
+    double speed = 1,
   }) => {
     'name': name,
     'size': size,
     ...info.toJson(),
     'created': created.toIso8601String(),
+    if (speed != 1) 'speed': speed,
   };
 }
 
@@ -423,6 +432,7 @@ class CloudLibrary extends ChangeNotifier {
       }
       var name = p.basename(video.key);
       var info = const MediaInfo();
+      var speed = 1.0;
       DateTime? created = video.modified;
       if (meta != null) {
         try {
@@ -431,6 +441,7 @@ class CloudLibrary extends ChangeNotifier {
             final j = jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
             name = '${j['name'] ?? name}';
             info = MediaInfo.fromJson(j);
+            speed = (j['speed'] as num?)?.toDouble() ?? 1;
             created = DateTime.tryParse('${j['created']}') ?? created;
           }
         } catch (_) {}
@@ -446,6 +457,7 @@ class CloudLibrary extends ChangeNotifier {
           info: info,
           hasThumb: thumb,
           metaEtag: meta?.etag ?? '',
+          speed: speed,
         ),
       );
     }
@@ -490,6 +502,7 @@ class CloudLibrary extends ChangeNotifier {
             size: v.size,
             info: v.info,
             created: v.created ?? DateTime.now(),
+            speed: v.speed,
           ),
         ),
       ),

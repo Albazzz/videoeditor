@@ -36,6 +36,45 @@ void main() {
     expect(argument(small, '-g'), '50');
     expect(small, isNot(contains('-sc_threshold')));
     expect(UploadMode.fromName(null), UploadMode.faststart);
+
+    final speed15 = MediaOptimization.encodeArguments(
+      'input.mp4',
+      'out.mp4',
+      input,
+      UploadMode.balanced,
+      'libx264',
+      speed: 1.5,
+    );
+    expect(argument(speed15, '-vf'), startsWith('setpts=PTS/1.5,'));
+    expect(argument(speed15, '-af'), 'atempo=1.5');
+
+    final speed2 = MediaOptimization.encodeArguments(
+      'input.mp4',
+      'out.mp4',
+      input,
+      UploadMode.balanced,
+      'h264_videotoolbox',
+      speed: 2,
+    );
+    expect(argument(speed2, '-vf'), startsWith('setpts=PTS/2,'));
+    expect(argument(speed2, '-af'), 'atempo=2.0');
+
+    expect(
+      MediaOptimization.matchesDuration(
+        const MediaInfo(duration: 12),
+        const MediaInfo(duration: 6.1),
+        speed: 2,
+      ),
+      isTrue,
+    );
+    expect(
+      MediaOptimization.matchesDuration(
+        const MediaInfo(duration: 12),
+        const MediaInfo(duration: 12),
+        speed: 2,
+      ),
+      isFalse,
+    );
   });
 
   test('prefix checks the order of MP4 atoms without reading the payload', () {
@@ -137,6 +176,23 @@ void main() {
       }
       expect(await moovFirst(input), isFalse);
       expect(await input.length(), sourceSize);
+
+      // Speed 2x forces re-encode even if UploadMode.faststart is passed, and
+      // halves the duration with pitch-preserving atempo audio.
+      final fastOut = File(p.join(dir.path, 'fast_2x.mp4'));
+      final fastPrepared = await MediaOptimization.prepare(
+        input,
+        fastOut,
+        UploadMode.faststart,
+        info: info,
+        speed: 2,
+        checkKeyframes: true,
+      );
+      expect(fastPrepared, isNotNull);
+      expect(fastPrepared!.duration, closeTo(info.duration / 2, .5));
+      expect(fastPrepared.faststart, isTrue);
+      // ignore: avoid_print
+      print('speed2x: ${info.duration}s -> ${fastPrepared.duration}s (${await fastOut.length()} bytes)');
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );

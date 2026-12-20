@@ -33,13 +33,32 @@ Future<bool> hasTemporarySpace(Directory dir, int bytes) async {
 }
 
 class MediaOptimization {
+  static String _formatFactor(double speed) =>
+      speed == speed.roundToDouble() ? '${speed.round()}' : '$speed';
+
+  static String atempoFilter(double speed) {
+    final safe = speed <= 0 ? 1.0 : speed;
+    String fmt(double v) => v == v.roundToDouble() ? v.toStringAsFixed(1) : '$v';
+    if (safe <= 2.0) return 'atempo=${fmt(safe)}';
+    final filters = <String>[];
+    var rem = safe;
+    while (rem > 2.0) {
+      filters.add('atempo=2.0');
+      rem /= 2.0;
+    }
+    filters.add('atempo=${fmt(rem)}');
+    return filters.join(',');
+  }
+
   static List<String> encodeArguments(
     String input,
     String output,
     MediaInfo info,
     UploadMode mode,
-    String encoder,
-  ) {
+    String encoder, {
+    double speed = 1.0,
+  }) {
+    final effectiveSpeed = speed > 1.0 ? speed : 1.0;
     final small = mode == UploadMode.small;
     final fps = info.fps > 0 ? info.fps : 30.0;
     final target =
@@ -49,6 +68,12 @@ class MediaOptimization {
     final bitrate = target.clamp(1, small ? 1600000 : 4200000);
     final width = small ? 1280 : 1920;
     final height = small ? 720 : 1080;
+    final scale =
+        'scale=w=min(iw\\,$width):h=min(ih\\,$height):'
+        'force_original_aspect_ratio=decrease:force_divisible_by=2';
+    final vf = effectiveSpeed > 1.0
+        ? 'setpts=PTS/${_formatFactor(effectiveSpeed)},$scale'
+        : scale;
     return [
       '-y',
       '-i',
@@ -58,8 +83,7 @@ class MediaOptimization {
       '-map',
       '0:a:0?',
       '-vf',
-      'scale=w=min(iw\\,$width):h=min(ih\\,$height):'
-          'force_original_aspect_ratio=decrease:force_divisible_by=2',
+      vf,
       '-pix_fmt',
       'yuv420p',
       '-c:v',
@@ -82,6 +106,7 @@ class MediaOptimization {
         '-sc_threshold',
         '0',
       ],
+      if (effectiveSpeed > 1.0) ...['-af', atempoFilter(effectiveSpeed)],
       '-c:a',
       'aac',
       '-b:a',
@@ -92,10 +117,16 @@ class MediaOptimization {
     ];
   }
 
-  static bool matchesDuration(MediaInfo before, MediaInfo after) =>
-      before.duration > 0 &&
-      after.duration > 0 &&
-      (before.duration - after.duration).abs() <= .5;
+  static bool matchesDuration(
+    MediaInfo before,
+    MediaInfo after, {
+    double speed = 1.0,
+  }) {
+    final factor = speed > 0 ? speed : 1.0;
+    return before.duration > 0 &&
+        after.duration > 0 &&
+        (before.duration / factor - after.duration).abs() <= .5;
+  }
 
   /// Returns a verified optimized copy. The caller owns [output].
   static Future<MediaInfo?> prepare(
@@ -103,11 +134,18 @@ class MediaOptimization {
     File output,
     UploadMode mode, {
     required MediaInfo info,
+    double speed = 1.0,
     bool Function()? cancelled,
     bool checkKeyframes = false,
   }) async {
-    if (mode == UploadMode.original) return null;
-    if (!mode.compresses) {
+    final effectiveSpeed = speed > 1.0 ? speed : 1.0;
+    final effectiveMode = effectiveSpeed > 1.0 && !mode.compresses
+        ? UploadMode.balanced
+        : mode;
+    if (effectiveMode == UploadMode.original && effectiveSpeed == 1.0) {
+      return null;
+    }
+    if (!effectiveMode.compresses) {
       if (!{
             '.mp4',
             '.m4v',
@@ -116,7 +154,9 @@ class MediaOptimization {
           await moovFirst(input) != false) {
         return null;
       }
-    } else if (info.bitrate <= 0 && info.videoBitrate <= 0) {
+    } else if (info.bitrate <= 0 &&
+        info.videoBitrate <= 0 &&
+        effectiveSpeed == 1.0) {
       return null;
     }
     final inputSize = await input.length();
@@ -127,7 +167,7 @@ class MediaOptimization {
     }
     var keep = false;
     try {
-      if (mode.compresses) {
+      if (effectiveMode.compresses) {
         final encoders = [
           if (Platform.isIOS) 'h264_videotoolbox',
           if (Platform.isWindows) ...['h264_nvenc', 'h264_qsv', 'h264_amf'],
@@ -137,17 +177,35 @@ class MediaOptimization {
           if (cancelled?.call() == true) return null;
           try {
             final error = await runFfmpeg(
-              encodeArguments(input.path, output.path, info, mode, encoder),
+              encodeArguments(
+                input.path,
+                output.path,
+                info,
+                effectiveMode,
+                encoder,
+                speed: effectiveSpeed,
+              ),
             );
             final after = error == null && await output.exists()
-                ? await _verified(output, info, checkKeyframes, cancelled)
+                ? await _verified(
+                    output,
+                    info,
+                    checkKeyframes,
+                    cancelled,
+                    speed: effectiveSpeed,
+                  )
                 : null;
             if (after != null &&
-                await output.length() < inputSize &&
-                (info.videoBitrate <= 0 ||
-                    after.videoBitrate <= info.videoBitrate) &&
-                (info.bitrate <= 0 || after.bitrate <= info.bitrate)) {
-              AppLog.i('cloud', 'Nén H.264 bằng $encoder');
+                (effectiveSpeed > 1.0 ||
+                    (await output.length() < inputSize &&
+                        (info.videoBitrate <= 0 ||
+                            after.videoBitrate <= info.videoBitrate) &&
+                        (info.bitrate <= 0 ||
+                            after.bitrate <= info.bitrate)))) {
+              AppLog.i(
+                'cloud',
+                'Nén H.264 bằng $encoder${effectiveSpeed > 1.0 ? ' (x${_formatFactor(effectiveSpeed)})' : ''}',
+              );
               keep = true;
               return after;
             }
@@ -159,7 +217,13 @@ class MediaOptimization {
       if (!await MediaProbe.faststart(input.path, output.path)) {
         return null;
       }
-      final after = await _verified(output, info, checkKeyframes, cancelled);
+      final after = await _verified(
+        output,
+        info,
+        checkKeyframes,
+        cancelled,
+        speed: effectiveSpeed,
+      );
       keep = after != null;
       return after;
     } finally {
@@ -171,14 +235,15 @@ class MediaOptimization {
     File output,
     MediaInfo before,
     bool checkKeyframes,
-    bool Function()? cancelled,
-  ) async {
+    bool Function()? cancelled, {
+    double speed = 1.0,
+  }) async {
     if (cancelled?.call() == true || await moovFirst(output) != true) {
       return null;
     }
     final after = await MediaProbe.info(output.path, keyframes: checkKeyframes);
     if (after == null ||
-        !matchesDuration(before, after) ||
+        !matchesDuration(before, after, speed: speed) ||
         after.width <= 0 ||
         after.height <= 0 ||
         cancelled?.call() == true) {

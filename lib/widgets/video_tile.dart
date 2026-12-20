@@ -394,51 +394,127 @@ Widget uploadStatus(UploadJob job, CloudUploads queue) {
   );
 }
 
+typedef UploadChoice = ({UploadMode mode, double speed});
+
+const kUploadSpeeds = <double>[1, 1.5, 2];
+
+String formatUploadSpeed(double speed) =>
+    speed == speed.roundToDouble() ? 'x${speed.round()}' : 'x$speed';
+
+Future<UploadChoice?> chooseUploadOptions(
+  BuildContext context, {
+  bool replacing = false,
+  UploadMode initial = UploadMode.faststart,
+  bool allowSpeedUp = false,
+  double initialSpeed = 1,
+}) => showDialog<UploadChoice>(
+  context: context,
+  builder: (context) {
+    var speed = allowSpeedUp && kUploadSpeeds.contains(initialSpeed)
+        ? initialSpeed
+        : 1.0;
+    var selected = speed > 1 && !initial.compresses
+        ? UploadMode.balanced
+        : initial;
+    return StatefulBuilder(
+      builder: (context, setState) {
+        final mustCompress = speed > 1;
+        return AlertDialog(
+          title: Text(replacing ? 'Tối ưu video' : 'Chế độ tải lên'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final mode in UploadMode.values)
+                  if (!replacing || mode != UploadMode.original)
+                    ListTile(
+                      enabled: !mustCompress || mode.compresses,
+                      selected: selected == mode,
+                      leading: Icon(
+                        selected == mode
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                      ),
+                      title: Text(mode.label),
+                      subtitle: Text(mode.description),
+                      onTap: !mustCompress || mode.compresses
+                          ? () => setState(() => selected = mode)
+                          : null,
+                    ),
+                if (!replacing) ...[
+                  const Divider(),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 4, 12, 6),
+                    child: Text(
+                      'Tua nhanh',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final s in kUploadSpeeds)
+                          ChoiceChip(
+                            label: Text(formatUploadSpeed(s)),
+                            selected: speed == s,
+                            onSelected: s > 1 && !allowSpeedUp
+                                ? null
+                                : (_) => setState(() {
+                                    speed = s;
+                                    if (speed > 1 && !selected.compresses) {
+                                      selected = UploadMode.balanced;
+                                    }
+                                  }),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (!allowSpeedUp)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                      child: Text(
+                        'Làm phụ đề trước (nhận dạng trên âm thanh gốc chính xác hơn)',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(
+                context,
+                (mode: selected, speed: speed),
+              ),
+              child: Text(replacing ? 'Tối ưu' : 'Tải lên'),
+            ),
+          ],
+        );
+      },
+    );
+  },
+);
+
 Future<UploadMode?> chooseUploadMode(
   BuildContext context, {
   bool replacing = false,
   UploadMode initial = UploadMode.faststart,
-}) => showDialog<UploadMode>(
-  context: context,
-  builder: (context) {
-    var selected = initial;
-    return StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        title: Text(replacing ? 'Tối ưu video' : 'Chế độ tải lên'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final mode in UploadMode.values)
-                if (!replacing || mode != UploadMode.original)
-                  ListTile(
-                    selected: selected == mode,
-                    leading: Icon(
-                      selected == mode
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                    ),
-                    title: Text(mode.label),
-                    subtitle: Text(mode.description),
-                    onTap: () => setState(() => selected = mode),
-                  ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, selected),
-            child: Text(replacing ? 'Tối ưu' : 'Tải lên'),
-          ),
-        ],
-      ),
-    );
-  },
-);
+}) async {
+  final choice = await chooseUploadOptions(
+    context,
+    replacing: replacing,
+    initial: initial,
+  );
+  return choice?.mode;
+}
 
 /// A download's state, with pause / carry on / stop.
 Widget downloadStatus(DownloadTask t, Downloads downloads) {
