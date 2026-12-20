@@ -7,6 +7,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../app_log.dart';
+import '../background_subtitles.dart';
+import '../subtitle_store.dart';
+import '../video_library.dart';
 import 'cloud_library.dart';
 import 'media_probe.dart';
 import 'media_optimization.dart';
@@ -20,6 +23,25 @@ enum UploadState { waiting, preparing, uploading, paused, failed, done }
 const kSinglePutLimit = 48 * 1024 * 1024;
 const kPartSize = 16 * 1024 * 1024;
 
+class QueueUploadResult {
+  const QueueUploadResult({
+    this.added = 0,
+    this.alreadyQueued = 0,
+    this.missing = 0,
+  });
+  final int added, alreadyQueued, missing;
+  int get skipped => alreadyQueued + missing;
+}
+
+String formatUploadSpeedLabel(double speed) =>
+    speed == speed.roundToDouble() ? 'x${speed.round()}' : 'x$speed';
+
+String withSpeedSuffix(String name, double speed) {
+  if (speed <= 1) return name;
+  final tag = ' (${formatUploadSpeedLabel(speed)})';
+  return name.endsWith(tag) ? name : '$name$tag';
+}
+
 class UploadJob {
   UploadJob({
     required this.id,
@@ -29,6 +51,8 @@ class UploadJob {
     this.size = 0,
     this.sourceSize = 0,
     this.mode = UploadMode.faststart,
+    double videoSpeed = 1,
+    this.subsId = '',
     this.uploadPath = '',
     this.thumbPath = '',
     this.uploadId,
@@ -38,7 +62,8 @@ class UploadJob {
     this.error = '',
     DateTime? created,
     this.temps = const [],
-  }) : parts = parts ?? [],
+  }) : videoSpeed = videoSpeed > 1 ? videoSpeed : 1,
+       parts = parts ?? [],
        created = created ?? DateTime.now();
 
   /// Also the cloud id, so the video's key is known from the start.
@@ -51,6 +76,8 @@ class UploadJob {
   int size;
   int sourceSize;
   final UploadMode mode;
+  final double videoSpeed;
+  final String subsId;
   String uploadPath, thumbPath;
   String? uploadId;
   int partSize;
@@ -88,6 +115,8 @@ class UploadJob {
     'size': size,
     'sourceSize': sourceSize,
     'mode': mode.name,
+    if (videoSpeed != 1) 'speed': videoSpeed,
+    if (subsId.isNotEmpty) 'subsId': subsId,
     'uploadPath': uploadPath,
     'thumbPath': thumbPath,
     'uploadId': uploadId,
@@ -113,6 +142,8 @@ class UploadJob {
     sourceSize:
         (j['sourceSize'] as num?)?.toInt() ?? (j['size'] as num?)?.toInt() ?? 0,
     mode: UploadMode.fromName(j['mode']),
+    videoSpeed: (j['speed'] as num?)?.toDouble() ?? 1,
+    subsId: '${j['subsId'] ?? ''}',
     uploadPath: '${j['uploadPath'] ?? ''}',
     thumbPath: '${j['thumbPath'] ?? ''}',
     uploadId: j['uploadId'] as String?,
@@ -231,34 +262,92 @@ class CloudUploads extends ChangeNotifier {
       .where((j) => j.path == path && j.state != UploadState.done)
       .lastOrNull;
 
+  /// Finds complete subtitles made for [path] (either alongside the local
+  /// video file or stored in [SubtitleStore]), used to allow fast-speed encode
+  /// and copy subtitles onto the uploaded Cloud entry.
+  static Future<SavedSubs?> findCompleteSubtitles(
+    String path, {
+    String subsId = '',
+  }) async {
+    if (subsId.isNotEmpty) {
+      final byId = await SubtitleStore.load(subsId);
+      if (byId != null && byId.cues.isNotEmpty && byId.isWholeVideo) {
+        return byId;
+      }
+    }
+    final file = File(path);
+    final local = await VideoLibrary.loadSubtitleState(VideoItem(file, false));
+    if (local != null && local.cues.isNotEmpty && local.isWholeVideo) {
+      return local;
+    }
+    final absId = 'file:${file.absolute.path}';
+    final stored =
+        await SubtitleStore.load(absId) ??
+        await SubtitleStore.loadVideo(file.uri.toString(), path);
+    if (stored != null && stored.cues.isNotEmpty && stored.isWholeVideo) {
+      return stored;
+    }
+    return null;
+  }
+
   /// Queues files to upload. [names] are the names shown (default: file
-  /// name).
-  Future<void> add(
+  /// name). Returns counts of queued and skipped paths.
+  Future<QueueUploadResult> add(
     List<String> paths, {
     List<String>? names,
     UploadMode mode = UploadMode.faststart,
+    double videoSpeed = 1,
+    List<String>? subsIds,
   }) async {
     await load();
+    final factor = videoSpeed > 1 ? videoSpeed : 1.0;
+    final effectiveMode = factor > 1 && !mode.compresses
+        ? UploadMode.balanced
+        : mode;
+    var added = 0, alreadyQueued = 0, missing = 0;
     for (var i = 0; i < paths.length; i++) {
       final path = paths[i];
-      if (jobFor(path) != null) continue;
+      if (jobFor(path) != null) {
+        alreadyQueued++;
+        continue;
+      }
       final f = File(path);
-      if (!await f.exists()) continue;
+      if (!await f.exists()) {
+        missing++;
+        continue;
+      }
       final size = await f.length();
+      final baseName = names != null && i < names.length
+          ? names[i]
+          : p.basename(path);
       _jobs.add(
         UploadJob(
           id: newCloudId(),
           path: path,
-          name: names != null && i < names.length ? names[i] : p.basename(path),
+          name: withSpeedSuffix(baseName, factor),
           size: size,
           sourceSize: size,
-          mode: mode,
+          mode: effectiveMode,
+          videoSpeed: factor,
+          subsId: subsIds != null && i < subsIds.length ? subsIds[i] : '',
         ),
       );
+      added++;
     }
-    await _save();
-    notifyListeners();
-    _pump();
+    AppLog.i(
+      'cloud',
+      'Xếp hàng tải lên (${effectiveMode.label}, x${formatUploadSpeedLabel(factor).substring(1)}): thêm $added, trùng $alreadyQueued, thiếu $missing',
+    );
+    if (added > 0) {
+      await _save();
+      notifyListeners();
+      _pump();
+    }
+    return QueueUploadResult(
+      added: added,
+      alreadyQueued: alreadyQueued,
+      missing: missing,
+    );
   }
 
   void pause(String id) {
@@ -329,6 +418,8 @@ class CloudUploads extends ChangeNotifier {
 
   Future<void> _run(UploadJob job) async {
     final cancel = _cancel = R2Cancel();
+    BackgroundSubtitles.instance.begin(job);
+    unawaited(BackgroundSubtitles.instance.requestNativeTask());
     try {
       if (!library.configured) {
         throw const R2Error(
@@ -342,6 +433,7 @@ class CloudUploads extends ChangeNotifier {
             'trong Cài đặt Cloud để tải lên bằng 4G)';
         return;
       }
+      BackgroundSubtitles.instance.update(job, active: true, fraction: 0.05);
       if (job.uploadPath.isEmpty || !await File(job.uploadPath).exists()) {
         if (job.uploadId != null) {
           await library.client().abortUpload(job.key, job.uploadId!);
@@ -366,6 +458,7 @@ class CloudUploads extends ChangeNotifier {
       await library.refreshQuota();
       library.quota.reserve(job.uploadId ?? job.id, total);
       job.state = UploadState.uploading;
+      BackgroundSubtitles.instance.update(job, active: true, fraction: 0.25);
       notifyListeners();
       if (job.size <= singlePutLimit) {
         await _single(job, cancel);
@@ -391,6 +484,7 @@ class CloudUploads extends ChangeNotifier {
             size: job.size,
             info: info,
             created: created,
+            speed: job.videoSpeed,
           ),
         ),
       );
@@ -401,41 +495,56 @@ class CloudUploads extends ChangeNotifier {
       );
       final stored = job.size + thumbBytes + meta.length;
       library.quota.release(job.uploadId ?? job.id, stored: stored);
-      await library.added(
-        CloudVideo(
-          id: job.id,
-          key: job.key,
-          name: job.name,
-          size: job.size,
-          storedBytes: stored,
-          created: created,
-          info: info,
-          hasThumb: thumbBytes > 0,
-        ),
+      final video = CloudVideo(
+        id: job.id,
+        key: job.key,
+        name: job.name,
+        size: job.size,
+        storedBytes: stored,
+        created: created,
+        info: info,
+        hasThumb: thumbBytes > 0,
+        speed: job.videoSpeed,
       );
+      await library.added(video);
+      await _attachSubtitles(job, video);
       job.state = UploadState.done;
       job.sent = job.size;
       job.error = '';
+      BackgroundSubtitles.instance.finish(job);
       AppLog.i('cloud', 'Đã tải lên ${job.name}');
       await _dropTemps(job);
     } on _Stop {
+      BackgroundSubtitles.instance.cancel(job);
       // Paused or cancelled: the hold was let go there.
     } on QuotaExceeded catch (e) {
+      BackgroundSubtitles.instance.cancel(job);
       job.state = UploadState.failed;
       job.error = e.toString();
     } on R2Error catch (e) {
-      if (e.code == 'Cancelled' || cancel.cancelled) return;
+      if (e.code == 'Cancelled' || cancel.cancelled) {
+        BackgroundSubtitles.instance.cancel(job);
+        return;
+      }
       await _abortFailed(job);
+      BackgroundSubtitles.instance.cancel(job);
       job.state = UploadState.failed;
       job.error = e.message;
       AppLog.e('cloud', 'Tải lên ${job.name} lỗi: ${e.message}');
     } catch (e) {
-      if (cancel.cancelled) return;
+      if (cancel.cancelled) {
+        BackgroundSubtitles.instance.cancel(job);
+        return;
+      }
       await _abortFailed(job);
+      BackgroundSubtitles.instance.cancel(job);
       job.state = UploadState.failed;
       job.error = '$e';
       AppLog.e('cloud', 'Tải lên ${job.name} lỗi: $e');
     } finally {
+      if (job.state != UploadState.done) {
+        BackgroundSubtitles.instance.cancel(job);
+      }
       if (!_jobs.contains(job)) {
         await _abortFailed(job);
         await _dropTemps(job);
@@ -443,6 +552,48 @@ class CloudUploads extends ChangeNotifier {
       job.speed = 0;
       await R2Usage.instance.save();
       if (_jobs.contains(job)) await _save();
+    }
+  }
+
+  Future<void> _attachSubtitles(UploadJob job, CloudVideo video) async {
+    try {
+      final src = await findCompleteSubtitles(job.path, subsId: job.subsId);
+      if (src == null) return;
+      final factor = job.videoSpeed > 1 ? job.videoSpeed : 1.0;
+      final outDuration = video.info.duration > 0
+          ? video.info.duration
+          : (src.duration > 0 ? src.duration / factor : 0.0);
+      final outCues = factor > 1
+          ? speedUpCues(src.cues, factor, minDuration: 0.7, maxDuration: outDuration)
+          : src.cues;
+      final outCovered = factor > 1
+          ? [for (final r in src.covered) (r.$1 / factor, r.$2 / factor)]
+          : src.covered;
+      await SubtitleStore.save(
+        SavedSubs(
+          id: SubtitleStore.idFor(video.page),
+          title: video.name,
+          page: video.page,
+          source: video.key,
+          language: src.language,
+          updated: DateTime.now(),
+          cues: outCues,
+          covered: outCovered,
+          duration: outDuration,
+          complete: true,
+          imported: src.imported,
+          filmContext: src.filmContext,
+          tags: src.tags,
+          userTitled: true,
+          speed: factor,
+        ),
+      );
+      AppLog.i(
+        'cloud',
+        'Đã gắn ${outCues.length} dòng phụ đề${factor > 1 ? ' (x${formatUploadSpeedLabel(factor).substring(1)})' : ''} cho ${video.name}',
+      );
+    } catch (e) {
+      AppLog.e('cloud', 'Chưa tạo được phụ đề đi kèm cho ${video.name}: $e');
     }
   }
 
@@ -472,9 +623,9 @@ class CloudUploads extends ChangeNotifier {
       job.info = await MediaProbe.info(job.path);
       final info = job.info;
       if (info != null &&
-          job.mode != UploadMode.original &&
+          (job.mode != UploadMode.original || job.videoSpeed > 1) &&
           !cancel.cancelled) {
-        final ext = job.mode.compresses ? '.mp4' : job.ext;
+        final ext = (job.mode.compresses || job.videoSpeed > 1) ? '.mp4' : job.ext;
         final out = File(p.join(tmp.path, 'upload_${job.id}$ext'));
         try {
           final optimized = await MediaOptimization.prepare(
@@ -482,6 +633,7 @@ class CloudUploads extends ChangeNotifier {
             out,
             job.mode,
             info: info,
+            speed: job.videoSpeed,
             cancelled: () => cancel.cancelled,
             checkKeyframes: Platform.isWindows,
           );
@@ -489,13 +641,22 @@ class CloudUploads extends ChangeNotifier {
             path = out.path;
             job.info = optimized;
             job.temps = [...job.temps, path];
+          } else if (job.videoSpeed > 1 && !cancel.cancelled) {
+            throw R2Error(
+              'Không tạo được bản tua ${formatUploadSpeedLabel(job.videoSpeed)} cho ${job.name}',
+            );
           } else if (!cancel.cancelled &&
               (job.mode.compresses || info.faststart == false)) {
             AppLog.i('cloud', 'Dùng bản gốc vì không tối ưu được ${job.name}');
           }
         } catch (e) {
+          if (job.videoSpeed > 1 && !cancel.cancelled) rethrow;
           AppLog.e('cloud', 'Dùng bản gốc sau lỗi chuẩn bị (${e.runtimeType})');
         }
+      } else if (job.videoSpeed > 1 && !cancel.cancelled) {
+        throw R2Error(
+          'Không đọc được thông tin video để tạo bản tua ${formatUploadSpeedLabel(job.videoSpeed)}',
+        );
       }
       if (Platform.isWindows &&
           path == job.path &&
@@ -535,6 +696,8 @@ class CloudUploads extends ChangeNotifier {
     job.sent = sent;
     final secs = clock.elapsedMilliseconds / 1000;
     if (secs > 0.5) job.speed = (sent - base) / secs;
+    final share = job.size <= 0 ? 0.25 : 0.25 + 0.74 * (sent / job.size).clamp(0.0, 1.0);
+    BackgroundSubtitles.instance.update(job, active: true, fraction: share);
     notifyListeners();
   }
 

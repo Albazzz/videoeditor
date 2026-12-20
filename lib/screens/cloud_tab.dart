@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../services/app_log.dart';
+import '../services/app_settings.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/cloud/cloud_upload.dart';
 import '../services/cloud/r2_client.dart';
@@ -15,6 +17,57 @@ import '../widgets/common.dart';
 import '../widgets/video_tile.dart';
 import 'cloud_settings_screen.dart';
 import 'media_player.dart';
+
+/// Bumped whenever new uploads are queued so [CloudTab] scrolls back to the
+/// "Đang tải lên" section at the top.
+final scrollCloudToUploads = ValueNotifier<int>(0);
+
+Future<void> showUploadFeedback(
+  BuildContext context,
+  String message, {
+  String title = 'Tải lên Cloud',
+}) async {
+  if (!context.mounted) return;
+  if (appSettings.bottomNotifications) {
+    toast(context, message);
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Đóng'),
+        ),
+      ],
+    ),
+  );
+}
+
+String uploadQueueMessage(QueueUploadResult res) {
+  if (res.added > 0 && res.skipped == 0) {
+    return 'Đã xếp hàng ${res.added} video tải lên Cloud';
+  }
+  if (res.added > 0) {
+    final reasons = [
+      if (res.alreadyQueued > 0) '${res.alreadyQueued} đã có trong hàng đợi',
+      if (res.missing > 0) '${res.missing} không còn file',
+    ].join(', ');
+    return 'Đã xếp hàng ${res.added} video, bỏ qua ${res.skipped} ($reasons)';
+  }
+  if (res.alreadyQueued > 0 && res.missing == 0) {
+    return res.alreadyQueued == 1
+        ? 'Video đã có trong hàng đợi tải lên'
+        : '${res.alreadyQueued} video đã có trong hàng đợi tải lên';
+  }
+  if (res.missing > 0 && res.alreadyQueued == 0) {
+    return 'Không tìm thấy ${res.missing} file video để tải lên';
+  }
+  return 'Không có video mới nào được xếp hàng (${res.alreadyQueued} trùng, ${res.missing} thiếu file)';
+}
 
 /// Videos in your Cloudflare R2 bucket: played straight from R2 (only
 /// what is watched is fetched), kept on the phone only when you choose
@@ -30,11 +83,31 @@ class _CloudTabState extends State<CloudTab> {
   final _cloud = CloudLibrary.instance;
   final _uploads = CloudUploads.instance;
   final _downloads = Downloads.instance;
+  final _scroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
+    scrollCloudToUploads.addListener(_scrollToUploads);
     unawaited(_open());
+  }
+
+  @override
+  void dispose() {
+    scrollCloudToUploads.removeListener(_scrollToUploads);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _scrollToUploads() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   Future<void> _open() async {
@@ -107,6 +180,7 @@ class _CloudTabState extends State<CloudTab> {
     'Dung lượng': formatBytes(v.size),
     'Thời lượng': v.info.duration > 0 ? formatTime(v.info.duration) : '',
     'Độ phân giải': v.info.resolution,
+    if (v.speed > 1) 'Tốc độ': formatUploadSpeedLabel(v.speed),
     'Khoảng keyframe dài nhất': v.info.keyframeGap == null
         ? ''
         : '${v.info.keyframeGap!.toStringAsFixed(1)} giây',
@@ -187,6 +261,7 @@ class _CloudTabState extends State<CloudTab> {
           onRefresh: _refresh,
           child: MediaBrowser(
             screen: 'cloud',
+            controller: _scroll,
             bottom: 96,
             itemCount: _cloud.configured ? videos.length : 0,
             itemBuilder: (_, i) => _tile(videos[i]),
@@ -255,29 +330,164 @@ class _CloudTabState extends State<CloudTab> {
   }
 }
 
+typedef VideoFilePicker =
+    Future<List<PlatformFile>> Function({
+      required FileType type,
+      dynamic Function(FilePickerStatus)? onFileLoading,
+    });
+
 /// Picks videos and queues them for R2 (the size is checked first).
 class CloudUploadButton extends StatelessWidget {
-  const CloudUploadButton({super.key});
+  const CloudUploadButton({
+    super.key,
+    this.onQueued,
+    this.pickFiles,
+    this.uploads,
+    this.cloud,
+  });
+
+  final VoidCallback? onQueued;
+  @visibleForTesting
+  final VideoFilePicker? pickFiles;
+  @visibleForTesting
+  final CloudUploads? uploads;
+  @visibleForTesting
+  final CloudLibrary? cloud;
 
   Future<void> _pick(BuildContext context) async {
-    final cloud = CloudLibrary.instance;
-    await cloud.load();
-    if (!context.mounted) return;
-    if (!cloud.configured) {
-      toast(context, 'Chưa nhập key Cloudflare R2: Cài đặt → Cloudflare R2');
-      return;
+    DialogRoute<void>? loadingRoute;
+    void openLoadingDialog() {
+      if (loadingRoute != null || !context.mounted) return;
+      final route = DialogRoute<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
+                SizedBox(width: 16),
+                Expanded(
+                  child: Text('Đang lấy video từ Thư viện ảnh…'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      loadingRoute = route;
+      unawaited(
+        Navigator.of(context, rootNavigator: true).push(route).whenComplete(() {
+          if (identical(loadingRoute, route)) loadingRoute = null;
+        }),
+      );
     }
-    final picked = await FilePicker.pickFiles(type: FileType.video);
-    final paths = [
-      for (final f in picked)
-        if (f.path != null) f.path!,
-    ];
-    if (paths.isEmpty || !context.mounted) return;
-    final mode = await chooseUploadMode(context);
-    if (mode == null) return;
-    await CloudUploads.instance.add(paths, mode: mode);
-    if (context.mounted) {
-      toast(context, 'Đã xếp hàng ${paths.length} video tải lên Cloud');
+
+    void closeLoadingDialog() {
+      final route = loadingRoute;
+      loadingRoute = null;
+      if (route == null || !context.mounted) return;
+      if (route.isActive) {
+        Navigator.of(context, rootNavigator: true).removeRoute(route);
+      }
+    }
+
+    try {
+      final lib = cloud ?? CloudLibrary.instance;
+      await lib.load();
+      if (!context.mounted) return;
+      if (!lib.configured) {
+        await showUploadFeedback(
+          context,
+          'Chưa nhập key Cloudflare R2: Cài đặt → Cloudflare R2',
+        );
+        return;
+      }
+      final picker =
+          pickFiles ??
+          ({required FileType type, dynamic Function(FilePickerStatus)? onFileLoading}) =>
+              FilePicker.pickFiles(type: type, onFileLoading: onFileLoading);
+      final picked = await picker(
+        type: FileType.video,
+        onFileLoading: (status) {
+          if (status == FilePickerStatus.picking) {
+            openLoadingDialog();
+          } else {
+            closeLoadingDialog();
+          }
+        },
+      );
+      closeLoadingDialog();
+      if (!context.mounted) return;
+      AppLog.i('cloud', 'Chọn video tải lên: ${picked.length} mục');
+      if (picked.isEmpty) {
+        await showUploadFeedback(context, 'Chưa chọn video nào');
+        return;
+      }
+      final paths = <String>[];
+      var missingPath = 0;
+      for (final f in picked) {
+        final path = f.path;
+        if (path == null || path.isEmpty) {
+          missingPath++;
+        } else {
+          paths.add(path);
+        }
+      }
+      if (missingPath > 0) {
+        final msg =
+            'Không lấy được $missingPath video (có thể còn trên iCloud, mở Ảnh để tải về máy trước)';
+        AppLog.i('cloud', msg);
+        await showUploadFeedback(context, msg);
+        if (!context.mounted || paths.isEmpty) return;
+      }
+
+      final foundSubs = <SavedSubs?>[
+        for (final p in paths) await CloudUploads.findCompleteSubtitles(p),
+      ];
+      if (!context.mounted) return;
+      final allowSpeedUp =
+          foundSubs.isNotEmpty && foundSubs.every((s) => s != null);
+      final choice = await chooseUploadOptions(
+        context,
+        allowSpeedUp: allowSpeedUp,
+      );
+      if (choice == null || !context.mounted) return;
+      AppLog.i(
+        'cloud',
+        'Chọn chế độ ${choice.mode.label}, tốc độ ${formatUploadSpeedLabel(choice.speed)}',
+      );
+      final queue = uploads ?? CloudUploads.instance;
+      final res = await queue.add(
+        paths,
+        mode: choice.mode,
+        videoSpeed: choice.speed,
+        subsIds: [for (final s in foundSubs) s?.id ?? ''],
+      );
+      if (!context.mounted) return;
+      final msg = uploadQueueMessage(res);
+      if (res.added > 0) {
+        scrollCloudToUploads.value++;
+        onQueued?.call();
+        if (res.skipped > 0) {
+          await showUploadFeedback(context, msg);
+        } else {
+          toast(context, msg);
+        }
+      } else {
+        await showUploadFeedback(context, msg);
+      }
+    } catch (e, st) {
+      closeLoadingDialog();
+      AppLog.e('cloud', 'Lỗi chọn/tải video lên Cloud: $e', st);
+      if (context.mounted) {
+        await showUploadFeedback(context, 'Không tải lên được: $e');
+      }
     }
   }
 

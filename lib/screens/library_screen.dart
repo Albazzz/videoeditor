@@ -1,6 +1,8 @@
 import '../widgets/media_browser.dart';
+import 'dart:async';
 import 'dart:io';
 
+import '../services/app_log.dart';
 import '../services/bookmarks.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -100,12 +102,19 @@ class _LibraryScreenState extends State<LibraryScreen>
       floatingActionButton: _tabs.index == 0
           ? _LocalAddButton(onAdded: () => _local.currentState?.reload())
           : _tabs.index == 1
-          ? const CloudUploadButton()
+          ? CloudUploadButton(onQueued: () => scrollCloudToUploads.value++)
           : null,
       body: TabBarView(
         controller: _tabs,
         children: [
-          _LocalList(key: _local, hidden: false),
+          _LocalList(
+            key: _local,
+            hidden: false,
+            onUploadedToCloud: () {
+              _tabs.animateTo(1);
+              scrollCloudToUploads.value++;
+            },
+          ),
           const CloudTab(),
           WifiTab(onSaved: () => _local.currentState?.reload()),
         ],
@@ -155,8 +164,13 @@ class _LocalAddButtonState extends State<_LocalAddButton> {
 }
 
 class _LocalList extends StatefulWidget {
-  const _LocalList({super.key, required this.hidden});
+  const _LocalList({
+    super.key,
+    required this.hidden,
+    this.onUploadedToCloud,
+  });
   final bool hidden;
+  final VoidCallback? onUploadedToCloud;
 
   @override
   State<_LocalList> createState() => _LocalListState();
@@ -237,39 +251,70 @@ class _LocalListState extends State<_LocalList> {
   }
 
   Future<void> _upload(VideoItem item) async {
-    final cloud = CloudLibrary.instance;
-    await cloud.load();
-    if (!mounted) return;
-    if (!cloud.configured) {
-      toast(context, 'Chưa nhập key Cloudflare R2: Cài đặt → Cloudflare R2');
-      return;
-    }
-    if (item.hidden &&
-        !await confirmMany(
+    try {
+      final cloud = CloudLibrary.instance;
+      await cloud.load();
+      if (!mounted) return;
+      if (!cloud.configured) {
+        await showUploadFeedback(
           context,
-          'Tải video trong kho ẩn lên Cloud?',
-          'Video sẽ nằm trong bucket R2 của bạn và hiện ở tab Cloud, ngoài '
-              'kho ẩn.',
-          action: 'Vẫn tải lên',
-        )) {
-      return;
-    }
-    final size = await item.file.length();
-    if (!mounted) return;
-    final mode = await chooseUploadMode(context);
-    if (mode == null) return;
-    if (!mode.compresses && cloud.quota.measured && !cloud.quota.fits(size)) {
-      if (mounted) {
-        toast(context, QuotaExceeded(size, cloud.quota.free).toString());
+          'Chưa nhập key Cloudflare R2: Cài đặt → Cloudflare R2',
+        );
+        return;
       }
-      return;
+      if (item.hidden &&
+          !await confirmMany(
+            context,
+            'Tải video trong kho ẩn lên Cloud?',
+            'Video sẽ nằm trong bucket R2 của bạn và hiện ở tab Cloud, ngoài '
+                'kho ẩn.',
+            action: 'Vẫn tải lên',
+          )) {
+        return;
+      }
+      final size = await item.file.length();
+      final subs = await CloudUploads.findCompleteSubtitles(item.file.path);
+      if (!mounted) return;
+      final choice = await chooseUploadOptions(
+        context,
+        allowSpeedUp: subs != null,
+      );
+      if (choice == null || !mounted) return;
+      if (!choice.mode.compresses &&
+          choice.speed == 1 &&
+          cloud.quota.measured &&
+          !cloud.quota.fits(size)) {
+        if (mounted) {
+          await showUploadFeedback(
+            context,
+            QuotaExceeded(size, cloud.quota.free).toString(),
+          );
+        }
+        return;
+      }
+      AppLog.i(
+        'cloud',
+        'Xếp hàng từ máy: ${choice.mode.label}, ${formatUploadSpeedLabel(choice.speed)}',
+      );
+      final res = await CloudUploads.instance.add(
+        [item.file.path],
+        names: [item.name],
+        mode: choice.mode,
+        videoSpeed: choice.speed,
+        subsIds: [subs?.id ?? ''],
+      );
+      if (!mounted) return;
+      final msg = uploadQueueMessage(res);
+      if (res.added > 0) {
+        widget.onUploadedToCloud?.call();
+        toast(context, msg);
+      } else {
+        await showUploadFeedback(context, msg);
+      }
+    } catch (e, st) {
+      AppLog.e('cloud', 'Tải lên từ máy lỗi: $e', st);
+      if (mounted) await showUploadFeedback(context, 'Không tải lên được: $e');
     }
-    await CloudUploads.instance.add(
-      [item.file.path],
-      names: [item.name],
-      mode: mode,
-    );
-    if (mounted) toast(context, 'Đã xếp hàng tải lên Cloud');
   }
 
   Future<void> _sendToPc(VideoItem item) async {
