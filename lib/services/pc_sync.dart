@@ -307,6 +307,17 @@ abstract class PcPhoneQueueHandler {
   Future<List<String>> syncPhoneQueue(List<PcPhoneQueueItem> items);
 }
 
+/// Optional handler implemented by the computer queue to accept a fresh
+/// video stream URL/headers for an existing job (even while running or failed).
+abstract class PcRelinkHandler {
+  Future<bool> relink(
+    String id, {
+    required String source,
+    Map<String, String> headers = const {},
+    double duration = 0,
+  });
+}
+
 /// What the computer does with each request; the server only carries them.
 abstract class PcSyncHandler {
   String get name;
@@ -483,6 +494,20 @@ class PcSyncServer {
             PcPhoneQueueItem.fromJson(item as Map<String, Object?>),
         ];
         return {'claimed': await h.syncPhoneQueue(items)};
+      case '/relink':
+        final Object h = _handler;
+        if (h is! PcRelinkHandler) return {'ok': false};
+        final headers = <String, String>{
+          for (final e in ((m['headers'] as Map?) ?? const {}).entries)
+            '${e.key}': '${e.value}',
+        };
+        final ok = await h.relink(
+          '${m['id'] ?? ''}',
+          source: '${m['source'] ?? ''}',
+          headers: headers,
+          duration: (m['duration'] as num?)?.toDouble() ?? 0,
+        );
+        return {'ok': ok};
     }
     return {'error': 'Không hiểu yêu cầu $path'};
   }
@@ -569,6 +594,21 @@ class PcSyncClient {
       'items': [for (final i in items) i.toJson()],
     });
     return [for (final id in (res['claimed'] as List? ?? const [])) '$id'];
+  }
+
+  Future<bool> relink(
+    String id, {
+    required String source,
+    Map<String, String> headers = const {},
+    double duration = 0,
+  }) async {
+    final res = await _call('/relink', {
+      'id': id,
+      'source': source,
+      'headers': headers,
+      if (duration > 0) 'duration': duration,
+    });
+    return res['ok'] == true;
   }
 
   /// Videos in the computer's shared folders.

@@ -389,6 +389,28 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
     if (drop) await _queue.forget([for (final s in subs) s.id]);
   }
 
+  bool _needsRelink(PcJobStatus s) {
+    final d = s.detail.toLowerCase();
+    return (s.state == PcJobState.failed || s.state == PcJobState.working) &&
+        (d.contains('hết hạn') ||
+            d.contains('mở trang') ||
+            d.contains('khoá theo ip') ||
+            d.contains('403') ||
+            d.contains('401') ||
+            d.contains('404'));
+  }
+
+  Future<void> _openForFreshLink(PcQueued q) async {
+    final fresh = await openFilmWindow(context, q.job.page, q.job.duration);
+    if (fresh == null) return;
+    await _queue.useFreshLink(q, fresh);
+    if (!mounted) return;
+    final host = Uri.tryParse(fresh.src)?.host ?? '';
+    toast(
+      context,
+      'Đã lấy link mới${host.isEmpty ? '' : ' ($host)'} · đang xếp chạy lại',
+    );
+  }
   String _stateText(PcJobStatus s) => switch (s.state) {
     PcJobState.queued => 'Đang chờ đến lượt',
     PcJobState.working =>
@@ -401,11 +423,13 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   };
 
   Future<void> _again(PcQueued q, PcRunMode mode) async {
+    final running =
+        q.state == PcJobState.working || q.state == PcJobState.queued;
     if (mode == PcRunMode.redo &&
         !await confirmMany(
           context,
           'Làm lại từ đầu?',
-          'Bỏ ${_queue.statusOf(q).lines} câu đã có của phim này và nghe lại '
+          '${running ? 'Dừng tiến trình đang chạy/chờ, bỏ ' : 'Bỏ '}${_queue.statusOf(q).lines} câu đã có của phim này và nghe lại '
               'từ đầu.${_queue.hasAudio(q.job.id) ? ' Âm thanh đã tải được dùng lại, không tải lại.' : ' Máy tính sẽ tải lại âm thanh.'}',
           action: 'Làm lại',
         )) {
@@ -823,21 +847,30 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                               ),
                             ),
                           ),
-                        if (s.state == PcJobState.failed &&
-                            q.job.page.startsWith('http'))
+                        if (q.job.page.startsWith('http'))
+                          _needsRelink(s)
+                              ? Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: FilledButton.tonalIcon(
+                                    icon: const Icon(
+                                      Icons.open_in_browser,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Mở trang lấy link'),
+                                    onPressed: () => _openForFreshLink(q),
+                                  ),
+                                )
+                              : IconButton(
+                                  tooltip: 'Mở trang lấy lại link',
+                                  icon: const Icon(Icons.open_in_browser),
+                                  onPressed: () => _openForFreshLink(q),
+                                ),
+                        if (s.state == PcJobState.working ||
+                            s.state == PcJobState.queued)
                           IconButton(
-                            tooltip: 'Mở trang và bấm phát',
-                            icon: const Icon(Icons.open_in_browser),
-                            onPressed: () async {
-                              final fresh = await openFilmWindow(
-                                context,
-                                q.job.page,
-                                q.job.duration,
-                              );
-                              if (fresh != null) {
-                                await _queue.useFreshLink(q, fresh);
-                              }
-                            },
+                            tooltip: 'Dừng (giữ phần đã có)',
+                            icon: const Icon(Icons.stop_circle_outlined),
+                            onPressed: () => _queue.stopJob(q.job.id),
                           ),
                         if (s.state == PcJobState.failed)
                           IconButton(
@@ -845,25 +878,24 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                             icon: const Icon(Icons.play_arrow),
                             onPressed: () => _again(q, PcRunMode.make),
                           ),
-                        if (s.state == PcJobState.done ||
-                            s.state == PcJobState.failed) ...[
+                        IconButton(
+                          tooltip: 'Làm lại từ đầu',
+                          icon: const Icon(Icons.restart_alt),
+                          onPressed: () => _again(q, PcRunMode.redo),
+                        ),
+                        if ((s.state == PcJobState.done ||
+                                s.state == PcJobState.failed) &&
+                            s.lines > 0) ...[
                           IconButton(
-                            tooltip: 'Làm lại từ đầu',
-                            icon: const Icon(Icons.restart_alt),
-                            onPressed: () => _again(q, PcRunMode.redo),
+                            tooltip: 'AI làm lại tiêu đề & tag',
+                            icon: const Icon(Icons.auto_awesome),
+                            onPressed: () => _again(q, PcRunMode.retitle),
                           ),
-                          if (s.lines > 0) ...[
-                            IconButton(
-                              tooltip: 'AI làm lại tiêu đề & tag',
-                              icon: const Icon(Icons.auto_awesome),
-                              onPressed: () => _again(q, PcRunMode.retitle),
-                            ),
-                            IconButton(
-                              tooltip: 'Dịch lại (giữ câu gốc)',
-                              icon: const Icon(Icons.translate),
-                              onPressed: () => _again(q, PcRunMode.retranslate),
-                            ),
-                          ],
+                          IconButton(
+                            tooltip: 'Dịch lại (giữ câu gốc)',
+                            icon: const Icon(Icons.translate),
+                            onPressed: () => _again(q, PcRunMode.retranslate),
+                          ),
                         ],
                         IconButton(
                           tooltip: 'Bỏ phim này',

@@ -192,6 +192,104 @@ void main() {
     expect(q.retryTimer?.isActive, isFalse);
     await Future<void>.delayed(const Duration(milliseconds: 50));
   });
+
+  test('stopJob and redo work even while a film is actively running', () async {
+    final file = File('${dir.path}/q_stop.json');
+    final audioDir = Directory('${dir.path}/audio_stop');
+    final store = RetainedAudioStore(baseDirectory: () async => audioDir);
+    await SubtitleStore.save(
+      SavedSubs(
+        id: 'film-stop',
+        page: 'https://phim.example/stop',
+        title: 'Phim đang chạy',
+        source: 'https://cdn.example/stop.mp4',
+        language: 'ja',
+        cues: const [Cue(start: 1, end: 2, text: 'Câu cũ', source: '古い')],
+        covered: const [(0, 10)],
+        updated: DateTime(2026),
+      ),
+    );
+    var attempts = 0;
+    final initialCounts = <int>[];
+    final queue = PcQueue(atOnce: 1, file: file)
+      ..makeSession = (job) {
+        attempts++;
+        final existing = attempts == 1
+            ? const [Cue(start: 1, end: 2, text: 'Câu cũ', source: '古い')]
+            : const <Cue>[];
+        return SubtitleSession(
+          input: job.source,
+          videoId: job.id,
+          language: 'ja',
+          parallel: false,
+          retainedAudio: store,
+          temporaryDirectory: () async => dir,
+          translator: PassthroughTranslator(),
+          createFeed: () => _HangingFeed(),
+          initialCues: existing,
+        );
+      };
+    addTearDown(queue.dispose);
+
+    const job = PcJob(
+      id: 'film-stop',
+      page: 'https://phim.example/stop',
+      source: 'https://cdn.example/stop.mp4',
+      title: 'Phim đang chạy',
+      duration: 60,
+    );
+    await queue.addJobs([job]);
+    final q = queue.items.single;
+    for (var i = 0; i < 200 && q.session == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(q.state, PcJobState.working);
+    expect(q.session, isNotNull);
+    initialCounts.add(attempts);
+
+    await queue.stopJob('film-stop');
+    expect(q.state, PcJobState.failed);
+    expect(q.detail, contains('Đã dừng'));
+    expect(q.session, isNull);
+    expect((await SubtitleStore.load('film-stop'))?.cues.length, 1);
+
+    // Restart from running state via make -> then redo mid-run.
+    await queue.again('film-stop');
+    for (var i = 0; i < 200 && q.session == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(q.state, PcJobState.working);
+    expect(attempts, 2);
+
+    await queue.again('film-stop', mode: PcRunMode.redo);
+    for (var i = 0; i < 200 && q.session == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(q.state, PcJobState.working);
+    expect(attempts, 3);
+    expect(await SubtitleStore.load('film-stop'), isNull);
+
+    await queue.stopJob('film-stop');
+    await queue.forget(['film-stop']);
+    expect(initialCounts, [1]);
+  });
+}
+
+class _HangingFeed extends AudioFeed {
+  @override
+  Future<void> start({
+    required String input,
+    required String outDir,
+    Map<String, String> headers = const {},
+    double startSec = 0,
+    double? lengthSec,
+    bool hls = false,
+  }) async {}
+
+  @override
+  Future<void> stop() async {
+    done = true;
+  }
 }
 
 class _FailingFeed extends AudioFeed {

@@ -9,6 +9,7 @@ import '../services/active_work.dart';
 import '../services/audio_source.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/pc_link.dart';
+import '../services/pc_link_refresh.dart';
 import '../services/pc_sync.dart';
 import '../services/subtitle_store.dart';
 import 'common.dart';
@@ -900,6 +901,41 @@ class PcWorkCard extends StatelessWidget {
                               ),
                           ],
                         ),
+                      ),
+                      IconButton(
+                        tooltip: 'Mở trang lấy lại link cho máy tính',
+                        icon: const Icon(Icons.open_in_browser),
+                        onPressed: () async {
+                          var page = job.page;
+                          var dur = job.duration;
+                          if (!page.startsWith('http')) {
+                            final saved = await SubtitleStore.load(job.id);
+                            if (saved != null) {
+                              page = saved.page;
+                              if (dur <= 0) dur = saved.duration;
+                            }
+                          }
+                          if (!context.mounted) return;
+                          if (!page.startsWith('http')) {
+                            toast(context, 'Không có địa chỉ trang web để mở');
+                            return;
+                          }
+                          final fresh = await openFilmWindow(context, page, dur);
+                          if (fresh == null || !context.mounted) return;
+                          try {
+                            final ok = await link.sendFreshLink(job.id, fresh);
+                            if (context.mounted) {
+                              toast(
+                                context,
+                                ok
+                                    ? 'Đã gửi link mới sang máy tính'
+                                    : 'Máy tính không còn giữ phim này',
+                              );
+                            }
+                          } catch (e) {
+                            if (context.mounted) toast(context, '$e');
+                          }
+                        },
                       ),
                       IconButton(
                         tooltip: 'Lấy về làm trên điện thoại',

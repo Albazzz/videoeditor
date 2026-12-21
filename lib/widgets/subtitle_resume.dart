@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../services/active_work.dart';
+import '../services/audio_source.dart';
 import '../services/background_subtitles.dart';
 import '../services/open_page.dart';
+import '../services/pc_link_refresh.dart';
 import '../services/subtitle_resume.dart';
 import '../services/subtitle_store.dart';
 import '../services/retained_audio.dart';
@@ -39,8 +42,39 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
       case SubtitleResumeResult.needsSource:
         if (openSource &&
             (saved.page.startsWith('http') || isMediaPage(saved.page))) {
-          requestResume(saved.page);
-          toast(context, 'Link hết hạn hoặc chưa lưu, cần mở trang');
+          final isDesktop =
+              Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+          if (isDesktop && saved.page.startsWith('http')) {
+            final fresh = await openFilmWindow(
+              context,
+              saved.page,
+              saved.duration,
+            );
+            if (!context.mounted) return result;
+            if (fresh != null) {
+              await AudioSource(
+                fresh.src,
+                fresh.headers,
+                duration: fresh.duration > 0 ? fresh.duration : saved.duration,
+                language: saved.language,
+              ).remember(saved.id);
+              final updated = saved.forSource(fresh.src);
+              await SubtitleStore.save(updated);
+              if (!context.mounted) return result;
+              return resumeSavedSubtitles(
+                context,
+                updated,
+                openSource: false,
+                service: service,
+                hidden: hidden,
+                onSave: onSave,
+              );
+            }
+            toast(context, 'Chưa lấy được link mới từ trang');
+          } else {
+            requestResume(saved.page);
+            toast(context, 'Link hết hạn hoặc chưa lưu, cần mở trang');
+          }
         } else if (openSource) {
           toast(
             context,

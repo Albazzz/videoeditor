@@ -9,12 +9,14 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/models/cue.dart';
+import 'package:video/models/subtitle_file.dart';
 import 'package:video/services/active_work.dart';
 import 'package:video/services/app_settings.dart';
 import 'package:video/services/batch_retranslate.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/pc_link.dart';
+import 'package:video/services/pc_link_refresh.dart';
 import 'package:video/services/pc_queue.dart';
 import 'package:video/services/pc_sync.dart';
 import 'package:video/services/retained_audio.dart';
@@ -578,6 +580,196 @@ void main() {
     expect(find.text('Video đang chờ trên điện thoại'), findsOneWidget);
     expect(find.text('Máy tính làm thay (1)'), findsOneWidget);
   });
+
+  test(
+    'PcLink.refresh keeps expired-link failed job in PC queue so user can reopen page on PC',
+    () async {
+      const code = 'K7Q2-M9XD-4PWA';
+      final forgotten = <String>[];
+      final server = await PcSyncServer.start(
+        code,
+        _ExpiredFailedHandler(forgotten),
+        port: 0,
+        address: InternetAddress.loopbackIPv4,
+      );
+      addTearDown(server.close);
+      await PcLink.instance.pair('127.0.0.1:${server.port}', code);
+
+      final film = SubsInfo(
+        id: 'exp-1',
+        title: 'Phim hết hạn giữa chừng',
+        page: 'https://phim.example/exp',
+        source: 'https://cdn.example/exp.m3u8',
+        language: 'ja',
+        updated: DateTime(2026, 12, 21),
+        lines: 0,
+        untranslated: 0,
+        covered: const [],
+      );
+      await PcLink.instance.send([film]);
+      final home = await PcLink.instance.refresh();
+      expect(home, 1);
+      // Partial lines were brought home, yet the job was NOT forgotten on PC.
+      expect(forgotten, isEmpty);
+      expect((await SubtitleStore.load('exp-1'))?.cues.single.text, 'Một nửa');
+    },
+  );
+
+  test(
+    'PcLink.sendFreshLink updates job source and headers on PC via /relink',
+    () async {
+      const code = 'K7Q2-M9XD-4PWA';
+      final queue = PcQueue(atOnce: 0, file: File('${root.path}/relink_q.json'));
+      final server = await PcSyncServer.start(
+        code,
+        queue,
+        port: 0,
+        address: InternetAddress.loopbackIPv4,
+      );
+      addTearDown(server.close);
+      await PcLink.instance.pair('127.0.0.1:${server.port}', code);
+
+      await queue.addJobs([
+        const PcJob(
+          id: 'rel-1',
+          page: 'https://phim.example/rel',
+          source: 'https://cdn.example/old.m3u8',
+          title: 'Phim relink',
+          duration: 600,
+        ),
+      ]);
+      queue.items.single.state = PcJobState.failed;
+
+      final ok = await PcLink.instance.sendFreshLink(
+        'rel-1',
+        const FreshVideo(
+          'https://cdn.example/new.m3u8',
+          {'Cookie': 'fresh=1'},
+          610,
+        ),
+      );
+      expect(ok, isTrue);
+      final updated = queue.items.single;
+      expect(updated.job.source, 'https://cdn.example/new.m3u8');
+      expect(updated.job.headers['Cookie'], 'fresh=1');
+      expect(updated.job.duration, 610);
+      expect(updated.state, PcJobState.queued);
+    },
+  );
+
+  test(
+    'Imported English SRT keeps source lines and retranslates to Vietnamese via BatchRetranslate',
+    () async {
+      final parsed = parseSubtitleFile(
+        '1\n00:00:01,000 --> 00:00:03,000\nGood morning.\n\n'
+        '2\n00:00:04,000 --> 00:00:06,000\nHow are you?\n',
+      );
+      expect(parsed.length, 2);
+      expect(guessLanguage(parsed.map((c) => c.text)), 'en');
+      await SubtitleStore.save(
+        SavedSubs(
+          id: 'srt-en-1',
+          title: 'movie_en',
+          page: '',
+          source: '',
+          language: 'en',
+          updated: DateTime(2026, 12, 21),
+          cues: [
+            for (final c in parsed)
+              Cue(start: c.start, end: c.end, text: c.text, source: c.text),
+          ],
+          covered: const [],
+          duration: parsed.last.end,
+          complete: true,
+          imported: true,
+        ),
+      );
+      String? error;
+      var done = false;
+      BatchRetranslate.enqueue(
+        const ['srt-en-1'],
+        resummarize: true,
+        createSummarizer: (id) => mockSummarizer(
+          id,
+          'THỂ LOẠI: Tâm lý\nNỘI DUNG: Hai người chào nhau.\nXƯNG HÔ: tôi / bạn\n'
+          'TIÊU ĐỀ CHUẨN: Buổi sáng\nTAG: tâm lý',
+        ),
+        createTranslator: ({
+          required videoId,
+          required filmContext,
+          required instruction,
+          required contextBefore,
+        }) => _MapTranslator(const {
+          'Good morning.': 'Chào buổi sáng.',
+          'How are you?': 'Bạn khoẻ không?',
+        }),
+        onFilmDone: (_, err) {
+          error = err;
+          done = true;
+        },
+      );
+      for (var i = 0; i < 200 && !done; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(done, isTrue);
+      expect(error, isNull);
+      final saved = await SubtitleStore.load('srt-en-1');
+      expect(saved?.cues.map((c) => c.text).toList(), [
+        'Chào buổi sáng.',
+        'Bạn khoẻ không?',
+      ]);
+      expect(saved?.cues.map((c) => c.source).toList(), [
+        'Good morning.',
+        'How are you?',
+      ]);
+    },
+  );
+}
+
+class _ExpiredFailedHandler implements PcSyncHandler {
+  _ExpiredFailedHandler(this.forgotten);
+  final List<String> forgotten;
+  final _jobs = <String, PcJob>{};
+
+  @override
+  String get name => 'Test PC';
+
+  @override
+  Future<int> addJobs(List<PcJob> list) async {
+    for (final j in list) {
+      _jobs[j.id] = j;
+    }
+    return list.length;
+  }
+
+  @override
+  Future<List<PcJobStatus>> status(List<String> ids) async => [
+    for (final id in ids)
+      if (_jobs.containsKey(id))
+        PcJobStatus(
+          id: id,
+          title: _jobs[id]!.title,
+          state: PcJobState.failed,
+          lines: 1,
+          detail:
+              'Link hết hạn hoặc trang cần xác thực. Bấm "Mở trang lấy link" trên máy tính.',
+        ),
+  ];
+
+  @override
+  Future<SavedSubs?> result(String id) async => SavedSubs(
+    id: id,
+    title: _jobs[id]?.title ?? '',
+    page: _jobs[id]?.page ?? '',
+    source: _jobs[id]?.source ?? '',
+    language: 'ja',
+    updated: DateTime(2026, 12, 21),
+    cues: const [Cue(start: 0, end: 2, source: 'やあ', text: 'Một nửa')],
+    covered: const [(0, 10)],
+  );
+
+  @override
+  Future<void> forget(List<String> ids) async => forgotten.addAll(ids);
 }
 
 class _RecordingHandler implements PcSyncHandler {
@@ -601,4 +793,30 @@ class _RecordingHandler implements PcSyncHandler {
 
   @override
   Future<List<PcJobStatus>> status(List<String> ids) async => const [];
+}
+
+class _MapTranslator extends PassthroughTranslator {
+  _MapTranslator(this.map);
+  final Map<String, String> map;
+
+  @override
+  Future<void> prepare(String sourceLanguage) async {}
+
+  @override
+  Future<String> translate(String text, String sourceLanguage) async =>
+      map[text] ?? text;
+
+  @override
+  Future<List<String?>> translateBatch(
+    List<String> lines,
+    String sourceLanguage, {
+    void Function(int done)? onProgress,
+  }) async {
+    final out = [for (final l in lines) map[l] ?? l];
+    onProgress?.call(out.length);
+    return out;
+  }
+
+  @override
+  Future<void> dispose() async {}
 }

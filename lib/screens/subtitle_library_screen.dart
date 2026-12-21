@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 
 import '../widgets/session_retry.dart';
 import '../services/active_work.dart';
+import '../services/audio_source.dart';
 import '../services/open_page.dart';
+import '../services/pc_link_refresh.dart';
 import '../widgets/activity_icon.dart';
 import '../models/cue.dart';
 import '../models/subtitle_file.dart';
@@ -42,6 +44,7 @@ import '../widgets/subtitle_details.dart';
 import '../widgets/context_approval_sheet.dart';
 import '../widgets/live_summary_sheet.dart';
 import '../services/subtitle_revision.dart';
+import '../widgets/subtitle_import.dart';
 import '../widgets/subtitle_revision.dart';
 
 bool _canOpen(String page) => page.startsWith('http') || isMediaPage(page);
@@ -1131,7 +1134,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }) async {
     final retranslateTargets = [
       for (final s in targets)
-        if (s.lines > 0 && !s.imported) s,
+        if (s.lines > 0) s,
     ];
     final relistenTargets = [
       for (final s in targets)
@@ -1383,7 +1386,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   Future<void> _retitleWithAi(List<SubsInfo> chosen) async {
     final films = [
       for (final s in chosen)
-        if (s.lines > 0 && !s.imported) s,
+        if (s.lines > 0) s,
     ];
     if (films.isEmpty) {
       toast(context, 'Các mục đã chọn chưa có câu gốc để làm lại tiêu đề & tag');
@@ -1471,7 +1474,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   Future<void> _retranslateMany(List<SubsInfo> chosen) async {
     final films = [
       for (final s in chosen)
-        if (s.lines > 0 && !s.imported) s,
+        if (s.lines > 0) s,
     ];
     if (films.isEmpty) {
       toast(context, 'Các mục đã chọn chưa có câu gốc để dịch lại');
@@ -2146,6 +2149,78 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (mounted) await _reload(includeVideos: false);
   }
 
+  Future<void> _importSrtEntry({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+  }) async {
+    if (sub != null &&
+        sub.lines > 0 &&
+        !await confirmMany(
+          context,
+          'Thay thế phụ đề hiện có?',
+          'Thay ${sub.lines} dòng phụ đề hiện có của "${_name(sub)}" bằng file phụ đề mới?',
+          action: 'Chọn file',
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    final imported = await importSubtitleFile(context);
+    if (imported == null || !mounted) return;
+    final rawName = imported.fileName.replaceFirst(RegExp(r'\.[^.]+$'), '');
+    final existing = sub != null ? await SubtitleStore.load(sub.id) : null;
+    if (!mounted) return;
+    final targetId =
+        sub?.id ??
+        (entry != null && entry.page.isNotEmpty
+            ? SubtitleStore.idForVideo(entry.page, '')
+            : SubtitleStore.idForVideo(
+                'srt:${DateTime.now().millisecondsSinceEpoch}',
+                imported.fileName,
+              ));
+    final title = existing != null && existing.title.isNotEmpty
+        ? existing.title
+        : (entry != null && entry.title.isNotEmpty
+              ? entry.title
+              : (rawName.isNotEmpty ? rawName : imported.fileName));
+    final next = SavedSubs(
+      id: targetId,
+      title: title,
+      page: existing?.page ?? entry?.page ?? '',
+      source: existing?.source ?? '',
+      language: imported.language,
+      updated: DateTime.now(),
+      cues: imported.cues,
+      covered: const [],
+      duration: (existing?.duration ?? 0) > 0
+          ? existing!.duration
+          : (imported.cues.isEmpty ? 0 : imported.cues.last.end),
+      complete: true,
+      imported: true,
+      filmContext: existing?.filmContext ?? '',
+      tags: existing?.tags ?? entry?.tags ?? const [],
+      userTitled: existing?.userTitled ?? false,
+      aiTitled: existing?.aiTitled ?? false,
+    );
+    await SubtitleStore.save(next);
+    if (sub == null && entry != null && entry.folder.isNotEmpty) {
+      await Bookmarks.moveSubtitles([targetId], entry.folder);
+    }
+    if (imported.picture != null) {
+      await Bookmarks.saveThumb(
+        Bookmarks.subtitlePictureKey(targetId),
+        imported.picture!,
+      );
+    }
+    if (!mounted) return;
+    await _reload(includeVideos: false);
+    if (mounted) {
+      toast(
+        context,
+        'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
+      );
+    }
+  }
+
   Future<void> _openCardActions({
     SavedLibraryEntry? entry,
     SubsInfo? sub,
@@ -2363,14 +2438,25 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
               onTap: () => _editTagsFor(entry: entry, sub: primarySub),
             ),
-            if (subs.any((s) => s.lines > 0 && !s.imported))
+            if (subs.any((s) => s.lines > 0)) ...[
               GroupedActionItem(
                 label: 'AI làm lại tiêu đề & tag',
                 icon: Icons.auto_awesome,
                 onTap: () => subs.length == 1
-                    ? _webAction(subs.single, 'retitle')
+                    ? _retitleWithAi(subs)
                     : _chooseSubtitle(entry!, 'retitle'),
               ),
+              GroupedActionItem(
+                label: 'Dịch lại sang tiếng Việt',
+                icon: Icons.translate,
+                onTap: () => _retranslateMany(subs),
+              ),
+            ],
+            GroupedActionItem(
+              label: 'Nhập file .srt / dịch sang Việt',
+              icon: Icons.subtitles_outlined,
+              onTap: () => _importSrtEntry(entry: entry, sub: primarySub),
+            ),
             GroupedActionItem(
               label: 'Link video',
               icon: Icons.link,
@@ -2418,7 +2504,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         .where(
           (s) => switch (action) {
             'resume' => s.canResume && ActiveWork.find(s.id) == null,
-            'retitle' || 'retranslate' => s.lines > 0 && !s.imported,
+            'retitle' || 'retranslate' => s.lines > 0,
             'relisten' => _audio.containsKey(s.id) && !s.imported,
             'stop' || 'prefer' => ActiveWork.find(s.id) != null,
             'audio' => _audio.containsKey(s.id),
@@ -3828,7 +3914,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         GroupedActionSection(
           title: 'Làm lại',
           items: [
-            if (chosen.any((s) => s.lines > 0 && !s.imported)) ...[
+            if (chosen.any((s) => s.lines > 0)) ...[
               GroupedActionItem(
                 label: 'AI làm lại tiêu đề & tag',
                 icon: Icons.auto_awesome,
@@ -4023,6 +4109,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             ),
             onPressed: () => toggleBottomNotifications(context),
           ),
+        ),
+        IconButton(
+          tooltip: 'Nhập file phụ đề (.srt, .vtt, .ass)',
+          icon: const Icon(Icons.subtitles_outlined),
+          onPressed: () => _importSrtEntry(),
         ),
         IconButton(
           tooltip: 'Nhập phụ đề từ máy tính (file .json)',
@@ -4302,7 +4393,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
 
   Future<void> _retitleWithAi() async {
     final s = saved;
-    if (s == null || s.imported) return;
+    if (s == null) return;
     if (!BatchRetranslate.canSummarize) {
       toast(
         context,
@@ -4524,10 +4615,52 @@ class _SubtitleViewState extends State<_SubtitleView> {
     if (context.mounted) Navigator.pop(context);
   }
 
+  Future<void> _importSrtReplace() async {
+    final s = saved;
+    if (s == null) return;
+    final imported = await importSubtitleFile(context);
+    if (imported == null || !mounted) return;
+    final latest = await SubtitleStore.load(s.id) ?? s;
+    final next = SavedSubs(
+      id: latest.id,
+      title: latest.title.isEmpty
+          ? imported.fileName.replaceFirst(RegExp(r'\.[^.]+$'), '')
+          : latest.title,
+      page: latest.page,
+      source: latest.source,
+      language: imported.language,
+      updated: DateTime.now(),
+      cues: imported.cues,
+      covered: const [],
+      duration: latest.duration > 0
+          ? latest.duration
+          : (imported.cues.isEmpty ? 0 : imported.cues.last.end),
+      complete: true,
+      imported: true,
+      filmContext: latest.filmContext,
+      tags: latest.tags,
+      userTitled: latest.userTitled,
+      aiTitled: latest.aiTitled,
+    );
+    await _store(next);
+    if (imported.picture != null) {
+      await Bookmarks.saveThumb(
+        Bookmarks.subtitlePictureKey(latest.id),
+        imported.picture!,
+      );
+    }
+    if (mounted) {
+      toast(
+        context,
+        'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = saved;
-    final canRetranslate = s != null && cues.isNotEmpty && !s.imported;
+    final canRetranslate = s != null && cues.isNotEmpty;
     final canReviseLines = (s != null || widget.item != null) && cues.isNotEmpty;
     final canRelisten =
         s != null &&
@@ -4536,7 +4669,11 @@ class _SubtitleViewState extends State<_SubtitleView> {
         widget.onRelisten != null;
     final canRestart = s != null && _canOpen(s.page);
     final hasRedo =
-        canRetranslate || canReviseLines || canRelisten || canRestart;
+        canRetranslate ||
+        canReviseLines ||
+        canRelisten ||
+        canRestart ||
+        s != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -4563,6 +4700,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
                     await _revise(all: true);
                   case 'revise':
                     await _revise();
+                  case 'import':
+                    await _importSrtReplace();
                   case 'relisten':
                     if (await widget.onRelisten!(context) && context.mounted) {
                       Navigator.pop(context);
@@ -4601,6 +4740,14 @@ class _SubtitleViewState extends State<_SubtitleView> {
                     child: ListTile(
                       leading: Icon(Icons.tune),
                       title: Text('Yêu cầu dịch lại (chọn đoạn)…'),
+                    ),
+                  ),
+                if (s != null)
+                  const PopupMenuItem(
+                    value: 'import',
+                    child: ListTile(
+                      leading: Icon(Icons.subtitles_outlined),
+                      title: Text('Nhập file .srt thay thế…'),
                     ),
                   ),
                 if (canRelisten)
@@ -4831,8 +4978,32 @@ class _WorkCard extends StatelessWidget {
                   label: const Text('Lấy âm thanh còn thiếu từ web'),
                   onPressed: () async {
                     final page = work.saver!.page;
+                    final dur = session.duration;
+                    final lang = session.language;
                     await ActiveWork.stop(session);
-                    requestResume(page);
+                    if (!context.mounted) return;
+                    if (Platform.isWindows ||
+                        Platform.isLinux ||
+                        Platform.isMacOS) {
+                      final fresh = await openFilmWindow(context, page, dur);
+                      if (fresh != null && context.mounted) {
+                        await AudioSource(
+                          fresh.src,
+                          fresh.headers,
+                          duration: fresh.duration > 0 ? fresh.duration : dur,
+                          language: lang,
+                        ).remember(work.id);
+                        final saved = await SubtitleStore.load(work.id);
+                        if (saved != null) {
+                          await SubtitleStore.save(saved.forSource(fresh.src));
+                        }
+                        if (context.mounted) {
+                          await resumeStoredSubtitles(context, work.id);
+                        }
+                      }
+                    } else {
+                      requestResume(page);
+                    }
                   },
                 ),
               SessionRetryButton(session: session),

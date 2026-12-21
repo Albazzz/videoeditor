@@ -12,25 +12,37 @@ import 'app_log.dart';
 import 'bookmarks.dart';
 import 'cloud/cloud_library.dart';
 import 'openrouter_translator.dart';
+import 'pc_link_refresh.dart';
 import 'pc_sync.dart';
 import 'subtitle_store.dart';
 import 'web_video.dart';
 
 /// A film handed to the computer, as the phone keeps track of it.
 class PcSent {
-  const PcSent({required this.id, required this.title, required this.sentAt});
-  final String id, title;
+  const PcSent({
+    required this.id,
+    required this.title,
+    required this.sentAt,
+    this.page = '',
+    this.duration = 0,
+  });
+  final String id, title, page;
+  final double duration;
   final DateTime sentAt;
 
   Map<String, Object?> toJson() => {
     'id': id,
     'title': title,
     'sentAt': sentAt.millisecondsSinceEpoch,
+    if (page.isNotEmpty) 'page': page,
+    if (duration > 0) 'duration': duration,
   };
 
   static PcSent fromJson(Map<String, Object?> j) => PcSent(
     id: '${j['id']}',
     title: '${j['title'] ?? ''}',
+    page: '${j['page'] ?? ''}',
+    duration: (j['duration'] as num?)?.toDouble() ?? 0,
     sentAt: DateTime.fromMillisecondsSinceEpoch(
       (j['sentAt'] as num?)?.toInt() ?? 0,
     ),
@@ -154,7 +166,13 @@ class PcLink {
       await _saveSent({
         ...sent.value,
         for (final j in jobs)
-          j.id: PcSent(id: j.id, title: j.title, sentAt: DateTime.now()),
+          j.id: PcSent(
+            id: j.id,
+            title: j.title,
+            page: j.page,
+            duration: j.duration,
+            sentAt: DateTime.now(),
+          ),
       });
       for (final j in jobs) {
         ActiveWork.forgetStopped(j.id);
@@ -453,6 +471,8 @@ class PcLink {
         nextSent[id] = PcSent(
           id: id,
           title: job?.title ?? id,
+          page: job?.page ?? '',
+          duration: job?.duration ?? 0,
           sentAt: DateTime.now(),
         );
       }
@@ -503,6 +523,17 @@ class PcLink {
           _needsPhone.toList(),
         );
       }
+      bool needsRelink(PcJobStatus s) {
+        final d = s.detail.toLowerCase();
+        return s.state == PcJobState.failed &&
+            (d.contains('hết hạn') ||
+                d.contains('mở trang') ||
+                d.contains('khoá theo ip') ||
+                d.contains('403') ||
+                d.contains('401') ||
+                d.contains('404'));
+      }
+
       final finished = [
         for (final s in list)
           if (s.state == PcJobState.done ||
@@ -518,7 +549,9 @@ class PcLink {
           await importResult(theirs);
           home++;
         }
-        gone.add(s.id);
+        // Keep failed expired-link jobs in the PC queue so the user can open
+        // the page directly on the computer to refresh the link.
+        if (!needsRelink(s)) gone.add(s.id);
       }
       // The computer no longer knows these (restarted, cleared).
       final known = {for (final s in list) s.id};
@@ -582,6 +615,32 @@ class PcLink {
       }
     }
     return clean;
+  }
+
+  /// Sends a freshly obtained media URL and headers for [id] to the computer
+  /// so it can resume/restart immediately without losing progress.
+  Future<bool> sendFreshLink(String id, FreshVideo link) async {
+    await load();
+    if (!paired) {
+      throw const PcSyncError('Chưa ghép đôi với máy tính (Cài đặt)');
+    }
+    final client = _client();
+    try {
+      final ok = await client.relink(
+        id,
+        source: link.src,
+        headers: link.headers,
+        duration: link.duration,
+      );
+      if (ok) {
+        _needsPhone.remove(id);
+        AppLog.i('máy tính', 'Đã gửi link mới cho máy tính ($id)');
+        unawaited(refresh());
+      }
+      return ok;
+    } finally {
+      client.close();
+    }
   }
 
   /// Takes a film back (to make it on the phone instead).
