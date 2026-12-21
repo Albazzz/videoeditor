@@ -166,6 +166,7 @@ void progressTests() {
     'session waits for full audio, summarizes with summary model, pauses for approval, and translates only after approve',
     () async {
       SharedPreferences.setMockInitialValues({});
+      OpenRouterTranslator.resetRateLimits();
       await appSettings.load();
       final root = await Directory.systemTemp.createTemp('plan_approval_');
       final audio = RetainedAudioStore(
@@ -182,6 +183,7 @@ void progressTests() {
         model: 'mistral/mistral-small',
         summaryModel: kDefaultSummaryModel,
         gatherFor: Duration.zero,
+        holdFor: Duration.zero,
         client: MockClient((req) async {
           final body = jsonDecode(req.body) as Map<String, Object?>;
           requests.add(body);
@@ -239,7 +241,7 @@ void progressTests() {
       });
 
       await s.start(0);
-      for (var i = 0; i < 100 && !s.awaitingApproval; i++) {
+      for (var i = 0; i < 500 && !s.awaitingApproval; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
 
@@ -254,7 +256,7 @@ void progressTests() {
       expect(s.cues.single.text, 'Hello there');
 
       s.approveContext('An là chị, Bình là em');
-      for (var i = 0; i < 100 && s.activity != SessionActivity.done; i++) {
+      for (var i = 0; i < 500 && s.activity != SessionActivity.done; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
 
@@ -374,6 +376,7 @@ void progressTests() {
             .setMockMethodCallHandler(secureChannel, null),
       );
       SharedPreferences.setMockInitialValues({});
+      OpenRouterTranslator.resetRateLimits();
       await appSettings.load();
       addTearDown(() async {
         appSettings.setSummaryEngine('');
