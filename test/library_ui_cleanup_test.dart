@@ -519,7 +519,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Yêu cầu dịch lại (chọn đoạn)…'), findsOneWidget);
-      expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsNothing);
+      expect(find.text('Dịch lại (giữ câu gốc & âm thanh)'), findsOneWidget);
       expect(find.text('Nhận dạng lại từ âm thanh đã lưu'), findsNothing);
       expect(find.text('Làm lại phụ đề từ đầu'), findsNothing);
     },
