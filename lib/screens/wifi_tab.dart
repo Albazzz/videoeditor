@@ -66,13 +66,24 @@ class _WifiTabState extends State<WifiTab> {
     _doneSeen = _downloads.tasks
         .where((t) => t.state == DownloadState.done)
         .length;
-    if (_wifi.paired) await _wifi.refresh();
+    if (_wifi.paired) {
+      unawaited(PcLink.instance.syncPhoneQueue());
+      await _wifi.refresh();
+    }
     if (mounted) setState(() {});
   }
 
   Future<void> _pair() async {
-    if (await pairWithPc(context)) await _wifi.refresh();
+    if (await pairWithPc(context)) {
+      unawaited(PcLink.instance.syncPhoneQueue());
+      await _wifi.refresh();
+    }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _refresh() async {
+    unawaited(PcLink.instance.syncPhoneQueue());
+    await _wifi.refresh();
   }
 
   Future<void> _accept(PcOffer o) async {
@@ -121,7 +132,7 @@ class _WifiTabState extends State<WifiTab> {
               t,
         ];
         return RefreshIndicator(
-          onRefresh: _wifi.refresh,
+          onRefresh: _refresh,
           child: MediaBrowser(
             screen: 'wifi',
             bottom: 96,
@@ -129,6 +140,8 @@ class _WifiTabState extends State<WifiTab> {
             itemBuilder: (_, i) => _tile(_wifi.files[i]),
             headers: [
               _status(theme),
+              const PcWorkCard(),
+              const PhoneQueueTransferCard(),
               for (final o in _wifi.offers)
                 Card(
                   margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
@@ -229,7 +242,7 @@ class _WifiTabState extends State<WifiTab> {
           ? IconButton(
               tooltip: 'Tải lại',
               icon: const Icon(Icons.refresh),
-              onPressed: _wifi.refresh,
+              onPressed: _refresh,
             )
           : FilledButton(onPressed: _pair, child: const Text('Ghép đôi')),
       onLongPress: _pair,

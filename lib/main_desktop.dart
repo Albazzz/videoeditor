@@ -72,6 +72,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   String _serverError = '';
   bool? _modelReady;
   double? _modelProgress;
+  final _selectedPhoneIds = <String>{};
 
   @override
   void initState() {
@@ -246,8 +247,11 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   );
 
   Widget _readyCard(ThemeData theme) {
+    final summaryTarget = appSettings.resolveSummaryTarget();
     final translating = appSettings.useCloud
         ? Translator.label
+        : (summaryTarget?.configured ?? false)
+        ? 'Chưa chọn AI dịch · tóm tắt/tiêu đề: ${summaryTarget!.model}'
         : 'Chưa chọn AI: phụ đề sẽ chỉ có câu gốc';
     return Card(
       child: Column(
@@ -407,7 +411,289 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
         )) {
       return;
     }
+    if (mode == PcRunMode.retitle) {
+      if (!(appSettings.resolveSummaryTarget()?.configured ?? false)) {
+        if (mounted) {
+          toast(
+            context,
+            'Chưa chọn nguồn/API key tóm tắt trong Cài đặt dịch',
+          );
+        }
+        return;
+      }
+      var replaceTags = true;
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialog) => AlertDialog(
+            title: const Text('AI làm lại tiêu đề & tag?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Giữ nguyên các câu phụ đề đã có; dùng AI tóm tắt lại bối cảnh, '
+                  'tiêu đề chuẩn và tag từ lời thoại.',
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: replaceTags,
+                  onChanged: (v) => setDialog(() => replaceTags = v ?? true),
+                  title: const Text('Thay tag cũ bằng tag AI mới'),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Huỷ'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Làm lại'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true) return;
+      await _queue.again(
+        q.job.id,
+        mode: PcRunMode.retitle,
+        replaceTags: replaceTags,
+      );
+      return;
+    }
+    if (mode == PcRunMode.retranslate) {
+      var resummarize = appSettings.resolveSummaryTarget()?.configured ?? false;
+      var replaceTags = true;
+      final canSum = appSettings.resolveSummaryTarget()?.configured ?? false;
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialog) => AlertDialog(
+            title: const Text('Dịch lại phụ đề?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Giữ nguyên các câu gốc đã nhận dạng và dịch lại sang tiếng Việt.',
+                ),
+                if (canSum) ...[
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: resummarize,
+                    onChanged: (v) => setDialog(() => resummarize = v ?? false),
+                    title: const Text('AI làm lại tiêu đề, tag & bối cảnh'),
+                  ),
+                  if (resummarize)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: replaceTags,
+                      onChanged: (v) =>
+                          setDialog(() => replaceTags = v ?? true),
+                      title: const Text('Thay tag cũ bằng tag AI mới'),
+                    ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Huỷ'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Dịch lại'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true) return;
+      await _queue.again(
+        q.job.id,
+        mode: PcRunMode.retranslate,
+        resummarize: resummarize,
+        replaceTags: resummarize && replaceTags,
+      );
+      return;
+    }
     await _queue.again(q.job.id, mode: mode);
+  }
+
+  Future<void> _retitleAllReady() async {
+    if (!(appSettings.resolveSummaryTarget()?.configured ?? false)) {
+      toast(context, 'Chưa chọn nguồn/API key tóm tắt trong Cài đặt dịch');
+      return;
+    }
+    final ready = [
+      for (final q in _queue.items)
+        if (_queue.statusOf(q).state != PcJobState.working &&
+            _queue.statusOf(q).lines > 0)
+          q,
+    ];
+    if (ready.isEmpty) {
+      toast(context, 'Chưa có phim nào có lời thoại để làm lại tiêu đề & tag');
+      return;
+    }
+    var replaceTags = true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('AI làm lại tiêu đề & tag cho ${ready.length} phim?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Giữ nguyên các câu phụ đề; AI sẽ đọc lời thoại để tạo lại tiêu đề, '
+                'tag và bối cảnh phim.',
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: replaceTags,
+                onChanged: (v) => setDialog(() => replaceTags = v ?? true),
+                title: const Text('Thay tag cũ bằng tag AI mới'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Bắt đầu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    for (final q in ready) {
+      await _queue.again(
+        q.job.id,
+        mode: PcRunMode.retitle,
+        replaceTags: replaceTags,
+      );
+    }
+  }
+
+  Widget _phoneQueueCard(ThemeData theme) {
+    final phoneItems = _queue.phoneQueue;
+    if (phoneItems.isEmpty) return const SizedBox.shrink();
+    final validIds = {for (final i in phoneItems) i.job.id};
+    _selectedPhoneIds.removeWhere((id) => !validIds.contains(id));
+    final allSelected =
+        phoneItems.isNotEmpty && _selectedPhoneIds.length == phoneItems.length;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Hàng chờ trên điện thoại (${phoneItems.length})',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      if (allSelected) {
+                        _selectedPhoneIds.clear();
+                      } else {
+                        _selectedPhoneIds.addAll(validIds);
+                      }
+                    }),
+                    child: Text(allSelected ? 'Bỏ chọn' : 'Chọn tất cả'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _selectedPhoneIds.isEmpty
+                        ? null
+                        : () async {
+                            final ids = _selectedPhoneIds.toList();
+                            setState(_selectedPhoneIds.clear);
+                            final n = await _queue.claimFromPhone(ids);
+                            if (mounted && n > 0) {
+                              toast(
+                                context,
+                                'Máy tính đang nhận làm thay $n phim',
+                              );
+                            }
+                          },
+                    icon: const Icon(Icons.devices, size: 18),
+                    label: Text(
+                      _selectedPhoneIds.isEmpty
+                          ? 'Làm thay đã chọn'
+                          : 'Làm thay (${_selectedPhoneIds.length})',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                'Chọn video đang chờ hoặc đang tải trên điện thoại để máy tính '
+                'tải và làm từ đầu thay cho điện thoại.',
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final item in phoneItems)
+              CheckboxListTile(
+                value: _selectedPhoneIds.contains(item.job.id),
+                onChanged: (v) => setState(() {
+                  if (v == true) {
+                    _selectedPhoneIds.add(item.job.id);
+                  } else {
+                    _selectedPhoneIds.remove(item.job.id);
+                  }
+                }),
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(
+                  item.job.title.isEmpty ? item.job.page : item.job.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    if (item.active) 'Đang chạy trên điện thoại' else 'Đang chờ',
+                    if (item.stage.isNotEmpty) item.stage,
+                    '${item.lines} câu',
+                  ].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                secondary: TextButton.icon(
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Làm thay'),
+                  onPressed: () async {
+                    final n = await _queue.claimFromPhone([item.job.id]);
+                    if (mounted && n > 0) {
+                      toast(
+                        context,
+                        'Đã nhận "${item.job.title.isEmpty ? item.job.id : item.job.title}" sang máy tính',
+                      );
+                    }
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _queueCard(ThemeData theme) {
@@ -430,6 +716,16 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
+                  if (items.any(
+                    (q) =>
+                        _queue.statusOf(q).state != PcJobState.working &&
+                        _queue.statusOf(q).lines > 0,
+                  ))
+                    TextButton.icon(
+                      onPressed: _retitleAllReady,
+                      icon: const Icon(Icons.auto_awesome),
+                      label: const Text('AI làm tiêu đề & tag'),
+                    ),
                   if (items.any(
                     (q) => _queue.statusOf(q).state == PcJobState.failed,
                   ))
@@ -556,12 +852,18 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                             icon: const Icon(Icons.restart_alt),
                             onPressed: () => _again(q, PcRunMode.redo),
                           ),
-                          if (s.lines > 0)
+                          if (s.lines > 0) ...[
                             IconButton(
-                              tooltip: 'Chỉ dịch lại (giữ câu gốc)',
+                              tooltip: 'AI làm lại tiêu đề & tag',
+                              icon: const Icon(Icons.auto_awesome),
+                              onPressed: () => _again(q, PcRunMode.retitle),
+                            ),
+                            IconButton(
+                              tooltip: 'Dịch lại (giữ câu gốc)',
                               icon: const Icon(Icons.translate),
                               onPressed: () => _again(q, PcRunMode.retranslate),
                             ),
+                          ],
                         ],
                         IconButton(
                           tooltip: 'Bỏ phim này',
@@ -642,6 +944,8 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
           const SizedBox(height: 8),
           _readyCard(theme),
           const SizedBox(height: 8),
+          _phoneQueueCard(theme),
+          if (_queue.phoneQueue.isNotEmpty) const SizedBox(height: 8),
           _queueCard(theme),
           const SizedBox(height: 8),
           SharedFoldersCard(share: _share),

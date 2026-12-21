@@ -11,6 +11,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
+import 'app_settings.dart';
+import 'bookmarks.dart';
 import 'pc_link_refresh.dart';
 import 'full_audio_download.dart';
 import 'pc_sync.dart';
@@ -31,6 +33,9 @@ enum PcRunMode {
 
   /// Keep the lines heard; translate them all again.
   retranslate,
+
+  /// Keep all lines; regenerate AI title, tags, and film context.
+  retitle,
 }
 
 /// One film in the computer's queue.
@@ -40,11 +45,15 @@ class PcQueued {
     this.state = PcJobState.queued,
     this.detail = '',
     this.mode = PcRunMode.make,
+    this.resummarize = false,
+    this.replaceTags = false,
   });
   PcJob job;
   PcJobState state;
   String detail;
   PcRunMode mode;
+  bool resummarize;
+  bool replaceTags;
   SubtitleSession? session;
   Timer? retryTimer;
   Completer<void>? finished;
@@ -61,6 +70,8 @@ class PcQueued {
     'state': state == PcJobState.working ? PcJobState.queued.name : state.name,
     'detail': detail,
     'mode': mode.name,
+    if (resummarize) 'resummarize': true,
+    if (replaceTags) 'replaceTags': true,
   };
 
   static PcQueued fromJson(Map<String, Object?> j) => PcQueued(
@@ -74,6 +85,8 @@ class PcQueued {
       (m) => m.name == j['mode'],
       orElse: () => PcRunMode.make,
     ),
+    resummarize: j['resummarize'] == true,
+    replaceTags: j['replaceTags'] == true,
   );
 }
 
@@ -110,7 +123,8 @@ String friendlyFailure(String raw) {
 /// are made one or a few at a time with the same pipeline as on the phone
 /// (fetch the audio, hear it, translate). Results stay until the phone
 /// has taken them.
-class PcQueue extends ChangeNotifier implements PcSyncHandler {
+class PcQueue extends ChangeNotifier
+    implements PcSyncHandler, PcPhoneQueueHandler {
   PcQueue({this.name = 'Máy tính', this.atOnce = 1, File? file})
     : _fileOverride = file;
 
@@ -122,6 +136,9 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   final File? _fileOverride;
   final _items = <String, PcQueued>{};
   List<PcQueued> get items => List.unmodifiable(_items.values);
+  List<PcPhoneQueueItem> _phoneQueue = const [];
+  List<PcPhoneQueueItem> get phoneQueue => List.unmodifiable(_phoneQueue);
+  final _claimedPhoneIds = <String>{};
   bool _loaded = false;
 
   /// Films whose audio is still kept on the computer.
@@ -135,6 +152,10 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   /// Builds the session for a job; tests put a fake pipeline here.
   @visibleForTesting
   SubtitleSession Function(PcJob job)? makeSession;
+
+  /// Builds the AI summarizer for title/tags/context; tests put a fake here.
+  @visibleForTesting
+  OpenRouterTranslator? Function(String videoId)? makeSummarizer;
 
   /// Finds a film's address again by opening its page; tests replace it.
   @visibleForTesting
@@ -222,14 +243,154 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     }
   }
 
+  static PcRunMode _modeOf(String name) => PcRunMode.values.firstWhere(
+    (m) => m.name == name,
+    orElse: () => PcRunMode.make,
+  );
+
+  @override
+  Future<List<String>> syncPhoneQueue(List<PcPhoneQueueItem> items) async {
+    await load();
+    final incomingIds = {for (final i in items) i.job.id};
+    _claimedPhoneIds.removeWhere((id) => !incomingIds.contains(id));
+    final claimed = [
+      for (final i in items)
+        if (_claimedPhoneIds.contains(i.job.id)) i.job.id,
+    ];
+    final next = [
+      for (final i in items)
+        if (!_items.containsKey(i.job.id) &&
+            !_claimedPhoneIds.contains(i.job.id))
+          i,
+    ];
+    final changed =
+        next.length != _phoneQueue.length ||
+        Iterable<int>.generate(next.length).any(
+          (idx) =>
+              next[idx].job.id != _phoneQueue[idx].job.id ||
+              next[idx].stage != _phoneQueue[idx].stage ||
+              next[idx].lines != _phoneQueue[idx].lines ||
+              next[idx].progress != _phoneQueue[idx].progress,
+        );
+    if (changed) {
+      _phoneQueue = next;
+      notifyListeners();
+    }
+    return claimed;
+  }
+
+  /// Claims [ids] from the phone's queue so the computer takes them over
+  /// immediately (starting fresh by default).
+  Future<int> claimFromPhone(
+    List<String> ids, {
+    String mode = 'redo',
+  }) async {
+    if (ids.isEmpty) return 0;
+    final idSet = ids.toSet();
+    final picked = [
+      for (final item in _phoneQueue)
+        if (idSet.contains(item.job.id)) item,
+    ];
+    if (picked.isEmpty) return 0;
+    final jobs = [
+      for (final item in picked)
+        PcJob(
+          id: item.job.id,
+          page: item.job.page,
+          source: item.job.source,
+          title: item.job.title,
+          pageTitle: item.job.pageTitle,
+          filmContext: mode == 'redo' ? '' : item.job.filmContext,
+          headers: item.job.headers,
+          duration: item.job.duration,
+          language: item.job.language,
+          covered: mode == 'redo' ? const [] : item.job.covered,
+          mode: mode,
+          tags: item.job.tags,
+          userTitled: item.job.userTitled,
+          resummarize: mode == 'redo',
+          replaceTags: mode == 'redo',
+        ),
+    ];
+    _claimedPhoneIds.addAll(picked.map((e) => e.job.id));
+    _phoneQueue = _phoneQueue
+        .where((item) => !idSet.contains(item.job.id))
+        .toList();
+    return addJobs(jobs);
+  }
+
   @override
   Future<int> addJobs(List<PcJob> jobs) async {
     await load();
-    for (final job in jobs) {
+    for (final rawJob in jobs) {
+      final mode = _modeOf(rawJob.mode);
+      final job = mode == PcRunMode.redo
+          ? PcJob(
+              id: rawJob.id,
+              page: rawJob.page,
+              source: rawJob.source,
+              title: rawJob.title,
+              pageTitle: rawJob.pageTitle,
+              filmContext: '',
+              headers: rawJob.headers,
+              duration: rawJob.duration,
+              language: rawJob.language,
+              mode: rawJob.mode,
+              tags: rawJob.tags,
+              userTitled: rawJob.userTitled,
+              resummarize: rawJob.resummarize,
+              replaceTags: rawJob.replaceTags,
+            )
+          : rawJob;
       final old = _items[job.id];
       old?.retryTimer?.cancel();
       if (old?.session != null) await _stop(old!);
-      _items[job.id] = PcQueued(job);
+      if (mode == PcRunMode.redo) {
+        await SubtitleStore.delete(job.id);
+        _lines.remove(job.id);
+      } else if (job.cues.isNotEmpty) {
+        final existing = await SubtitleStore.load(job.id);
+        await SubtitleStore.save(
+          SavedSubs(
+            id: job.id,
+            title: job.title.isNotEmpty
+                ? job.title
+                : (existing?.title ?? ''),
+            page: job.page.isNotEmpty ? job.page : (existing?.page ?? ''),
+            source: job.source.isNotEmpty
+                ? job.source
+                : (existing?.source ?? ''),
+            language: job.language.isNotEmpty && job.language != 'auto'
+                ? job.language
+                : (existing?.language ?? 'auto'),
+            updated: DateTime.now(),
+            cues: job.cues,
+            covered: job.covered.isNotEmpty
+                ? job.covered
+                : (existing?.covered ?? const []),
+            duration: job.duration > 0
+                ? job.duration
+                : (existing?.duration ?? 0),
+            complete: existing?.complete ?? false,
+            pageTitle: job.pageTitle.isNotEmpty
+                ? job.pageTitle
+                : (existing?.pageTitle ?? ''),
+            filmContext: job.filmContext.isNotEmpty
+                ? job.filmContext
+                : (existing?.filmContext ?? ''),
+            tags: job.tags.isNotEmpty ? job.tags : (existing?.tags ?? const []),
+            userTitled: job.userTitled || (existing?.userTitled ?? false),
+            aiTitled: existing?.aiTitled ?? false,
+          ),
+        );
+        _lines[job.id] = job.cues.length;
+      }
+      _items[job.id] = PcQueued(
+        job,
+        mode: mode,
+        resummarize: job.resummarize,
+        replaceTags: job.replaceTags,
+      );
       AppLog.i(
         'máy tính',
         'Nhận phim ${job.title.isEmpty ? job.id : job.title}',
@@ -259,7 +420,20 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         state: q.state,
         progress: q.toTranslate > 0 ? q.translated / q.toTranslate : null,
         lines: q.toTranslate,
-        detail: 'Đang dịch lại ${q.translated}/${q.toTranslate} câu',
+        detail: q.detail.isNotEmpty
+            ? q.detail
+            : 'Đang dịch lại ${q.translated}/${q.toTranslate} câu',
+      );
+    }
+    if (q.mode == PcRunMode.retitle && q.state == PcJobState.working) {
+      return PcJobStatus(
+        id: q.job.id,
+        title: q.job.title,
+        state: q.state,
+        lines: _lines[q.job.id] ?? q.job.cues.length,
+        detail: q.detail.isNotEmpty
+            ? q.detail
+            : 'AI đang làm lại tiêu đề và tag…',
       );
     }
     if (s == null) {
@@ -334,8 +508,13 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
   }
 
   /// Puts a film back in line: as before, from the start (lines thrown
-  /// away, audio kept), or only to translate again.
-  Future<void> again(String id, {PcRunMode mode = PcRunMode.make}) async {
+  /// away, audio kept), to translate again, or to regenerate title & tags.
+  Future<void> again(
+    String id, {
+    PcRunMode mode = PcRunMode.make,
+    bool resummarize = false,
+    bool replaceTags = false,
+  }) async {
     final q = _items[id];
     if (q == null || q.session != null) return;
     q.retryTimer?.cancel();
@@ -348,16 +527,20 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
         source: q.job.source,
         title: q.job.title,
         pageTitle: q.job.pageTitle,
-        filmContext: q.job.filmContext,
+        filmContext: '',
         headers: q.job.headers,
         duration: q.job.duration,
         language: q.job.language,
+        tags: q.job.tags,
+        userTitled: q.job.userTitled,
       );
     }
     q
       ..state = PcJobState.queued
       ..detail = ''
       ..mode = mode
+      ..resummarize = resummarize
+      ..replaceTags = replaceTags
       ..refreshed = false;
     await _save();
     notifyListeners();
@@ -395,7 +578,11 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       if (q.state != PcJobState.queued) continue;
       free--;
       q.state = PcJobState.working;
-      unawaited(q.mode == PcRunMode.retranslate ? _retranslate(q) : _run(q));
+      unawaited(switch (q.mode) {
+        PcRunMode.retranslate => _retranslate(q),
+        PcRunMode.retitle => _retitle(q),
+        PcRunMode.make || PcRunMode.redo => _run(q),
+      });
     }
   }
 
@@ -406,17 +593,158 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     _pump();
   }
 
+  Future<SavedSubs> _summarizeMetadata(
+    PcQueued q,
+    SavedSubs saved,
+    List<String> lines, {
+    bool replaceTags = false,
+  }) async {
+    final summarizer =
+        makeSummarizer?.call(q.job.id) ??
+        Translator.createSummarizer(
+          videoId: q.job.id,
+          promptOverride: appSettings.summaryPrompt,
+        );
+    if (summarizer == null) {
+      throw StateError('Chưa chọn nguồn hoặc API key tóm tắt');
+    }
+    try {
+      final text = (await summarizer.summarize(
+        saved.title.isNotEmpty ? saved.title : q.job.title,
+        '',
+        lines,
+        promptOverride: appSettings.summaryPrompt,
+        fresh: true,
+      )).trim();
+      if (text.isEmpty) throw StateError('AI trả về tóm tắt trống');
+      final meta = parseFilmSummaryMetadata(
+        text,
+        fallbackTitle: saved.title.isNotEmpty ? saved.title : q.job.title,
+      );
+      final latest = await SubtitleStore.load(q.job.id) ?? saved;
+      final canSetTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty;
+      final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
+      final nextTags = replaceTags && meta.suggestedTags.isNotEmpty
+          ? meta.suggestedTags
+          : mergeFilmTags(latest.tags, meta.suggestedTags);
+      final updated = latest.withMetadata(
+        filmContext: meta.filmContext,
+        title: nextTitle,
+        tags: nextTags,
+        aiTitled: canSetTitle ? true : latest.aiTitled,
+        replaceTags: replaceTags,
+      );
+      await SubtitleStore.save(updated);
+      q.job = _withSource(
+        q.job,
+        title: nextTitle,
+        filmContext: meta.filmContext,
+        tags: nextTags,
+      );
+      if (updated.page.startsWith('http') &&
+          (canSetTitle || nextTags.isNotEmpty)) {
+        try {
+          await Bookmarks.applyAiMetadata(
+            updated.page,
+            suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
+            suggestedTags: nextTags,
+            replaceTags: replaceTags,
+          );
+        } catch (_) {}
+      }
+      return updated;
+    } finally {
+      await summarizer.dispose();
+    }
+  }
+
+  /// Regenerates AI title, tags, and film context while keeping all cues.
+  Future<void> _retitle(PcQueued q) async {
+    q.detail = 'AI đang làm lại tiêu đề và tag…';
+    notifyListeners();
+    final saved = await SubtitleStore.load(q.job.id);
+    final lines = [
+      for (final c in saved?.cues ?? const <Cue>[])
+        if ((c.source.isEmpty ? c.text : c.source).trim().isNotEmpty)
+          (c.source.isEmpty ? c.text : c.source).trim(),
+    ];
+    if (saved == null || lines.isEmpty) {
+      q
+        ..state = PcJobState.failed
+        ..detail = 'Chưa có câu thoại để làm tiêu đề & tag';
+      q.mode = PcRunMode.make;
+      q.resummarize = false;
+      q.replaceTags = false;
+      await _finishRun(q);
+      return;
+    }
+    try {
+      final updated = await _summarizeMetadata(
+        q,
+        saved,
+        lines,
+        replaceTags: q.replaceTags,
+      );
+      _lines[q.job.id] = updated.cues.length;
+      q
+        ..state = PcJobState.done
+        ..detail = updated.title.isNotEmpty
+            ? 'Đã làm lại tiêu đề & tag: ${updated.title}'
+            : 'Đã làm lại tiêu đề & tag';
+      AppLog.i('máy tính', 'AI làm lại tiêu đề & tag ${updated.title}');
+    } catch (e) {
+      q
+        ..state = PcJobState.failed
+        ..detail = 'Làm lại tiêu đề & tag lỗi: $e';
+    } finally {
+      q.mode = PcRunMode.make;
+      q.resummarize = false;
+      q.replaceTags = false;
+      await _finishRun(q);
+    }
+  }
+
   /// Translates every heard line again; the lines themselves stay.
   Future<void> _retranslate(PcQueued q) async {
     q.detail = '';
     notifyListeners();
-    final saved = await SubtitleStore.load(q.job.id);
+    var saved = await SubtitleStore.load(q.job.id);
     if (saved == null || saved.cues.isEmpty) {
       q
         ..state = PcJobState.failed
         ..detail = 'Chưa có câu nào để dịch lại';
+      q.mode = PcRunMode.make;
+      q.resummarize = false;
+      q.replaceTags = false;
       await _finishRun(q);
       return;
+    }
+    final sources = [
+      for (final c in saved.cues) c.source.isEmpty ? c.text : c.source,
+    ];
+    final canSummarize =
+        makeSummarizer != null ||
+        (appSettings.resolveSummaryTarget()?.configured ?? false);
+    if (q.resummarize || (saved.filmContext.trim().isEmpty && canSummarize)) {
+      q.detail = 'Đang tóm tắt lại tiêu đề, tag và bối cảnh…';
+      notifyListeners();
+      try {
+        saved = await _summarizeMetadata(
+          q,
+          saved,
+          [for (final s in sources) if (s.trim().isNotEmpty) s.trim()],
+          replaceTags: q.replaceTags,
+        );
+      } catch (e) {
+        q
+          ..state = PcJobState.failed
+          ..detail = 'Tóm tắt lại lỗi: $e';
+        q.mode = PcRunMode.make;
+        q.resummarize = false;
+        q.replaceTags = false;
+        await _finishRun(q);
+        return;
+      }
     }
     final translator = Translator.create(
       force: true,
@@ -424,10 +752,8 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       filmContext: saved.filmContext,
     );
     try {
-      final sources = [
-        for (final c in saved.cues) c.source.isEmpty ? c.text : c.source,
-      ];
       q
+        ..detail = ''
         ..toTranslate = sources.length
         ..translated = 0;
       notifyListeners();
@@ -454,7 +780,12 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
                 : saved.cues[i].trace,
           ),
       ];
-      await SubtitleStore.save(saved.withCues(cues));
+      await SubtitleStore.save(
+        saved.withCues(cues).withMetadata(
+          replaceCues: true,
+          replaceTags: q.replaceTags,
+        ),
+      );
       final missing = out.where((t) => t == null).length;
       _lines[q.job.id] = cues.length;
       q
@@ -470,6 +801,8 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     } finally {
       await translator.dispose();
       q.mode = PcRunMode.make;
+      q.resummarize = false;
+      q.replaceTags = false;
       await _finishRun(q);
     }
   }
@@ -530,9 +863,11 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
               : job.language,
           videoId: job.id,
           headers: job.headers,
-          initialContext: job.filmContext.isNotEmpty
-              ? job.filmContext
-              : before?.filmContext ?? '',
+          initialContext: q.mode == PcRunMode.redo
+              ? ''
+              : (job.filmContext.isNotEmpty
+                    ? job.filmContext
+                    : before?.filmContext ?? ''),
           initialCues: before?.cues ?? const [],
           initialCovered: q.mode == PcRunMode.redo
               ? const []
@@ -576,6 +911,37 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
       await finished.future;
       if (q.session != session) return; // forgotten or replaced meanwhile
       await saver.save();
+      if (q.mode == PcRunMode.redo) {
+        final saved = await SubtitleStore.load(job.id);
+        if (saved != null) {
+          await SubtitleStore.save(
+            saved.withMetadata(
+              replaceCues: true,
+              replaceTags: q.replaceTags,
+            ),
+          );
+        }
+      }
+      if (!job.userTitled && session.suggestedTitle.isNotEmpty) {
+        q.job = _withSource(
+          q.job,
+          title: session.suggestedTitle,
+          filmContext: session.filmContext,
+          tags: mergeFilmTags(q.job.tags, session.tags),
+        );
+      }
+      if (job.page.startsWith('http') &&
+          ((!job.userTitled && session.suggestedTitle.isNotEmpty) ||
+              session.tags.isNotEmpty)) {
+        try {
+          await Bookmarks.applyAiMetadata(
+            job.page,
+            suggestedTitle: !job.userTitled ? session.suggestedTitle : '',
+            suggestedTags: session.tags,
+            replaceTags: q.replaceTags,
+          );
+        } catch (_) {}
+      }
       _lines[job.id] = session.cues.length;
       final failed = session.activity == SessionActivity.failed;
       final audio = session.audioAvailability;
@@ -669,6 +1035,8 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
             '(Máy tính đã thử mở trang để lấy link mới nhưng không thấy phim.)';
     }
     if (q.mode == PcRunMode.redo) q.mode = PcRunMode.make;
+    q.resummarize = false;
+    q.replaceTags = false;
     await _finishRun(q);
     if (retryDetail != null &&
         _items[job.id] == q &&
@@ -697,16 +1065,25 @@ class PcQueue extends ChangeNotifier implements PcSyncHandler {
     String? source,
     Map<String, String>? headers,
     double? duration,
+    String? title,
+    String? filmContext,
+    List<String>? tags,
   }) => PcJob(
     id: job.id,
     page: job.page,
     source: source ?? job.source,
-    title: job.title,
+    title: title ?? job.title,
     pageTitle: job.pageTitle,
-    filmContext: job.filmContext,
+    filmContext: filmContext ?? job.filmContext,
     headers: headers ?? job.headers,
     duration: duration ?? job.duration,
     language: job.language,
     covered: job.covered,
+    mode: job.mode,
+    cues: job.cues,
+    tags: tags ?? job.tags,
+    userTitled: job.userTitled,
+    resummarize: job.resummarize,
+    replaceTags: job.replaceTags,
   );
 }

@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'session_retry.dart';
+import '../services/active_work.dart';
 import '../services/subtitle_session.dart';
 import 'activity_icon.dart';
+import 'pc_link_ui.dart';
+import 'session_retry.dart';
 import 'subtitle_details.dart';
 import 'subtitle_pipeline_progress.dart';
 
@@ -89,15 +91,40 @@ class _ProgressSheetState extends State<_ProgressSheet> {
                   for (final (i, step) in s.steps.indexed)
                     _StepRow(number: i + 1, step: step),
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      SessionRetryButton(session: s),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () => showSessionDetails(context, s),
-                        child: const Text('Chi tiết'),
-                      ),
-                    ],
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        SessionRetryButton(session: s),
+                        if (ActiveWork.all.value
+                                .where(
+                                  (w) => w.session == s && canSendWorkToPc(w),
+                                )
+                                .firstOrNull
+                            case final work?)
+                          TextButton.icon(
+                            icon: const Icon(Icons.devices, size: 18),
+                            label: const Text('Chuyển sang máy tính'),
+                            onPressed: () async {
+                              final sent = await sendActiveWorkToPc(
+                                context,
+                                work,
+                              );
+                              if (sent && context.mounted) {
+                                Navigator.pop(context);
+                              }
+                            },
+                          ),
+                        TextButton(
+                          onPressed: () => showSessionDetails(context, s),
+                          child: const Text('Chi tiết'),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),

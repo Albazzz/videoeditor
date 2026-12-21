@@ -43,6 +43,9 @@ class BatchRetranslate {
   static int enqueue(
     List<String> ids, {
     bool resummarize = false,
+    bool metadataOnly = false,
+    bool replaceTags = false,
+    bool overwriteUserTitle = false,
     BatchSummarizerFactory? createSummarizer,
     RevisionTranslatorFactory? createTranslator,
     void Function(String videoId, String? error)? onFilmDone,
@@ -59,7 +62,10 @@ class BatchRetranslate {
         try {
           error = await _one(
             id,
-            resummarize: resummarize,
+            resummarize: resummarize || metadataOnly,
+            metadataOnly: metadataOnly,
+            replaceTags: replaceTags,
+            overwriteUserTitle: overwriteUserTitle,
             createSummarizer: createSummarizer ?? _defaultSummarizer,
             createTranslator: createTranslator,
           );
@@ -76,6 +82,23 @@ class BatchRetranslate {
     return fresh.length;
   }
 
+  /// Queues [ids] to regenerate AI title, tags, and film context without
+  /// re-translating every subtitle line.
+  static int enqueueRetitle(
+    List<String> ids, {
+    bool replaceTags = true,
+    bool overwriteUserTitle = false,
+    BatchSummarizerFactory? createSummarizer,
+    void Function(String videoId, String? error)? onFilmDone,
+  }) => enqueue(
+    ids,
+    metadataOnly: true,
+    replaceTags: replaceTags,
+    overwriteUserTitle: overwriteUserTitle,
+    createSummarizer: createSummarizer,
+    onFilmDone: onFilmDone,
+  );
+
   /// Waits for everything queued so far (tests).
   @visibleForTesting
   static Future<void> idle() => _chain;
@@ -83,11 +106,16 @@ class BatchRetranslate {
   static Future<String?> _one(
     String id, {
     required bool resummarize,
+    required bool metadataOnly,
+    required bool replaceTags,
+    required bool overwriteUserTitle,
     required BatchSummarizerFactory createSummarizer,
     RevisionTranslatorFactory? createTranslator,
   }) async {
     final manager = SubtitleRevisionManager.instance;
-    if (manager.jobFor(id)?.running ?? false) return 'đang dịch lại';
+    if (!metadataOnly && (manager.jobFor(id)?.running ?? false)) {
+      return 'đang dịch lại';
+    }
     final saved = await SubtitleStore.load(id);
     if (saved == null) return 'không còn phụ đề';
     final live = ActiveWork.find(id)?.session;
@@ -117,28 +145,36 @@ class BatchRetranslate {
           );
           context = meta.filmContext;
           final latest = await SubtitleStore.load(id) ?? saved;
-          final nextTitle =
-              !latest.userTitled && meta.suggestedTitle.isNotEmpty
-                  ? meta.suggestedTitle
-                  : latest.title;
-          final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+          final canSetTitle =
+              meta.suggestedTitle.isNotEmpty &&
+              (!latest.userTitled || overwriteUserTitle);
+          final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
+          final nextTags =
+              replaceTags && meta.suggestedTags.isNotEmpty
+                  ? meta.suggestedTags
+                  : mergeFilmTags(latest.tags, meta.suggestedTags);
+          final nextUserTitled = canSetTitle && overwriteUserTitle
+              ? false
+              : latest.userTitled;
           await SubtitleStore.save(
             latest.withMetadata(
               filmContext: meta.filmContext,
               title: nextTitle,
               tags: nextTags,
+              userTitled: nextUserTitled,
+              aiTitled: canSetTitle ? true : latest.aiTitled,
             ),
           );
           live?.applySummaryMetadata(meta);
           if (latest.page.startsWith('http') &&
-              ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
-                  nextTags.isNotEmpty)) {
+              (canSetTitle || nextTags.isNotEmpty)) {
             try {
               await Bookmarks.applyAiMetadata(
                 latest.page,
-                suggestedTitle:
-                    !latest.userTitled ? meta.suggestedTitle : '',
+                suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
                 suggestedTags: nextTags,
+                replaceTags: replaceTags,
+                overwriteUserTitle: overwriteUserTitle,
               );
             } catch (_) {
               // Unit tests without widget binding don't initialize SharedPreferences.
@@ -148,8 +184,10 @@ class BatchRetranslate {
       } finally {
         await summarizer.dispose();
       }
-      if (context.isEmpty) return 'tóm tắt trống';
+      if (context.isEmpty && !metadataOnly) return 'tóm tắt trống';
     }
+
+    if (metadataOnly) return null;
 
     // An old finished draft would block a new run: clear it first.
     if (manager.jobFor(id) != null) await manager.dismiss(id);

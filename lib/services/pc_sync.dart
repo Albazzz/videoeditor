@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/cue.dart';
 import 'app_identity.dart';
+import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 import 'transfer/pc_media.dart';
 
@@ -117,11 +118,17 @@ class PcJob {
     this.duration = 0,
     this.language = 'auto',
     this.covered = const [],
+    this.mode = 'make',
+    this.cues = const [],
+    this.tags = const [],
+    this.userTitled = false,
+    this.resummarize = false,
+    this.replaceTags = false,
   });
 
   /// The subtitle store's id on the phone; results come back under it.
   final String id;
-  final String page, source, title, pageTitle, language, filmContext;
+  final String page, source, title, pageTitle, language, filmContext, mode;
 
   /// What the phone's browser sent for this video (user agent, referer,
   /// cookies): signed links often only answer with them.
@@ -130,6 +137,12 @@ class PcJob {
 
   /// Stretches the phone already has: the computer does the rest.
   final List<(double, double)> covered;
+
+  /// Optional cues/metadata sent from phone so the computer can re-translate
+  /// or regenerate title/tags without downloading audio again.
+  final List<Cue> cues;
+  final List<String> tags;
+  final bool userTitled, resummarize, replaceTags;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -144,26 +157,64 @@ class PcJob {
     'covered': [
       for (final r in covered) [r.$1, r.$2],
     ],
+    if (mode != 'make') 'mode': mode,
+    if (tags.isNotEmpty) 'tags': tags,
+    if (userTitled) 'userTitled': true,
+    if (resummarize) 'resummarize': true,
+    if (replaceTags) 'replaceTags': true,
+    if (cues.isNotEmpty)
+      'cues': [
+        for (final c in cues)
+          [
+            (c.start * 1000).round() / 1000,
+            (c.end * 1000).round() / 1000,
+            c.text,
+            if (c.source != c.text || c.trace.isNotEmpty) c.source,
+            if (c.trace.isNotEmpty) c.trace,
+          ],
+      ],
   };
 
-  static PcJob fromJson(Map<String, Object?> j) => PcJob(
-    id: '${j['id']}',
-    page: '${j['page'] ?? ''}',
-    source: '${j['source'] ?? ''}',
-    title: '${j['title'] ?? ''}',
-    filmContext: j['filmContext'] as String? ?? '',
-    pageTitle: '${j['pageTitle'] ?? ''}',
-    headers: {
-      for (final e in ((j['headers'] as Map?) ?? const {}).entries)
-        '${e.key}': '${e.value}',
-    },
-    duration: (j['duration'] as num?)?.toDouble() ?? 0,
-    language: '${j['language'] ?? 'auto'}',
-    covered: [
-      for (final r in (j['covered'] as List? ?? const []))
-        (((r as List)[0] as num).toDouble(), (r[1] as num).toDouble()),
-    ],
-  );
+  static PcJob fromJson(Map<String, Object?> j) {
+    double d(Object? v) => (v as num).toDouble();
+    return PcJob(
+      id: '${j['id']}',
+      page: '${j['page'] ?? ''}',
+      source: '${j['source'] ?? ''}',
+      title: '${j['title'] ?? ''}',
+      filmContext: j['filmContext'] as String? ?? '',
+      pageTitle: '${j['pageTitle'] ?? ''}',
+      headers: {
+        for (final e in ((j['headers'] as Map?) ?? const {}).entries)
+          '${e.key}': '${e.value}',
+      },
+      duration: (j['duration'] as num?)?.toDouble() ?? 0,
+      language: '${j['language'] ?? 'auto'}',
+      covered: [
+        for (final r in (j['covered'] as List? ?? const []))
+          (d((r as List)[0]), d(r[1])),
+      ],
+      mode: '${j['mode'] ?? 'make'}',
+      tags: normalizeFilmTags([
+        for (final t in (j['tags'] as List? ?? const [])) '$t',
+      ]),
+      userTitled: j['userTitled'] == true,
+      resummarize: j['resummarize'] == true,
+      replaceTags: j['replaceTags'] == true,
+      cues: [
+        for (final c in (j['cues'] as List? ?? const []))
+          Cue(
+            start: d((c as List)[0]),
+            end: d(c[1]),
+            text: c[2] as String,
+            trace: c.length > 4 && c[4] is Map
+                ? Map<String, String>.from(c[4])
+                : const {},
+            source: c.length > 3 ? c[3] as String : c[2] as String,
+          ),
+      ],
+    );
+  }
 }
 
 enum PcJobState { queued, working, done, failed }
@@ -214,6 +265,46 @@ class PcSyncError implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+/// A video currently running or waiting in the phone's queue, offered to the
+/// paired computer so the user can take it over on the computer right away.
+class PcPhoneQueueItem {
+  const PcPhoneQueueItem({
+    required this.job,
+    this.stage = '',
+    this.active = false,
+    this.progress,
+    this.lines = 0,
+  });
+
+  final PcJob job;
+  final String stage;
+  final bool active;
+  final double? progress;
+  final int lines;
+
+  Map<String, Object?> toJson() => {
+    'job': job.toJson(),
+    if (stage.isNotEmpty) 'stage': stage,
+    if (active) 'active': true,
+    if (progress != null) 'progress': progress,
+    if (lines > 0) 'lines': lines,
+  };
+
+  static PcPhoneQueueItem fromJson(Map<String, Object?> j) => PcPhoneQueueItem(
+    job: PcJob.fromJson(j['job'] as Map<String, Object?>),
+    stage: '${j['stage'] ?? ''}',
+    active: j['active'] == true,
+    progress: (j['progress'] as num?)?.toDouble(),
+    lines: (j['lines'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// Optional handler implemented by the computer queue to receive the phone's
+/// pending queue and claim items to run on the computer instead.
+abstract class PcPhoneQueueHandler {
+  Future<List<String>> syncPhoneQueue(List<PcPhoneQueueItem> items);
 }
 
 /// What the computer does with each request; the server only carries them.
@@ -384,6 +475,14 @@ class PcSyncServer {
       case '/forget':
         await _handler.forget(ids());
         return {'ok': true};
+      case '/phone/queue':
+        final Object h = _handler;
+        if (h is! PcPhoneQueueHandler) return {'claimed': const <String>[]};
+        final items = [
+          for (final item in (m['items'] as List? ?? const []))
+            PcPhoneQueueItem.fromJson(item as Map<String, Object?>),
+        ];
+        return {'claimed': await h.syncPhoneQueue(items)};
     }
     return {'error': 'Không hiểu yêu cầu $path'};
   }
@@ -464,6 +563,13 @@ class PcSyncClient {
   }
 
   Future<void> forget(List<String> ids) => _call('/forget', {'ids': ids});
+
+  Future<List<String>> syncPhoneQueue(List<PcPhoneQueueItem> items) async {
+    final res = await _call('/phone/queue', {
+      'items': [for (final i in items) i.toJson()],
+    });
+    return [for (final id in (res['claimed'] as List? ?? const [])) '$id'];
+  }
 
   /// Videos in the computer's shared folders.
   Future<List<PcMediaFile>> mediaList() async => [
@@ -591,40 +697,56 @@ class _DigestSink implements Sink<crypto.Digest> {
 
 /// The computer's subtitles merged into what the phone has: the phone's
 /// lines (including ones the user corrected) stay; the computer's fill
-/// the stretches the phone did not have.
+/// the stretches the phone did not have, unless [theirs.replaceCues] is set
+/// (e.g. from a redo/retranslate run on the computer).
 SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
   if (mine == null) return theirs;
-  final cues = List<Cue>.of(mine.cues);
-  for (final c in theirs.cues) {
-    final clash = cues.any((m) {
-      final overlap =
-          (c.end < m.end ? c.end : m.end) -
-          (c.start > m.start ? c.start : m.start);
-      return overlap > 0.5 * (c.end - c.start);
-    });
-    if (!clash) cues.add(c);
-  }
-  cues.sort((a, b) => a.start.compareTo(b.start));
-  final covered = <(double, double)>[...mine.covered, ...theirs.covered]
-    ..sort((a, b) => a.$1.compareTo(b.$1));
-  final merged = <(double, double)>[];
-  for (final r in covered) {
-    if (merged.isNotEmpty && r.$1 <= merged.last.$2 + 0.5) {
-      final last = merged.removeLast();
-      merged.add((last.$1, r.$2 > last.$2 ? r.$2 : last.$2));
-    } else {
-      merged.add(r);
+  final List<Cue> cues;
+  final List<(double, double)> merged;
+  if (theirs.replaceCues) {
+    cues = List<Cue>.of(theirs.cues)..sort((a, b) => a.start.compareTo(b.start));
+    merged = List<(double, double)>.of(theirs.covered);
+  } else {
+    cues = List<Cue>.of(mine.cues);
+    for (final c in theirs.cues) {
+      final clash = cues.any((m) {
+        final overlap =
+            (c.end < m.end ? c.end : m.end) -
+            (c.start > m.start ? c.start : m.start);
+        return overlap > 0.5 * (c.end - c.start);
+      });
+      if (!clash) cues.add(c);
+    }
+    cues.sort((a, b) => a.start.compareTo(b.start));
+    final covered = <(double, double)>[...mine.covered, ...theirs.covered]
+      ..sort((a, b) => a.$1.compareTo(b.$1));
+    merged = <(double, double)>[];
+    for (final r in covered) {
+      if (merged.isNotEmpty && r.$1 <= merged.last.$2 + 0.5) {
+        final last = merged.removeLast();
+        merged.add((last.$1, r.$2 > last.$2 ? r.$2 : last.$2));
+      } else {
+        merged.add(r);
+      }
     }
   }
   final language = mine.language.isNotEmpty && mine.language != 'auto'
       ? mine.language
       : theirs.language;
+  final nextTitle = mine.userTitled
+      ? mine.title
+      : (theirs.aiTitled && theirs.title.isNotEmpty)
+      ? theirs.title
+      : (mine.title.isNotEmpty ? mine.title : theirs.title);
+  final nextTags = theirs.replaceTags && theirs.tags.isNotEmpty
+      ? normalizeFilmTags(theirs.tags)
+      : mergeFilmTags(mine.tags, theirs.tags);
   return SavedSubs(
     id: mine.id,
     filmContext: theirs.filmContext.isNotEmpty
         ? theirs.filmContext
         : mine.filmContext,
-    title: mine.title.isNotEmpty ? mine.title : theirs.title,
+    title: nextTitle,
     page: mine.page.isNotEmpty ? mine.page : theirs.page,
     source: mine.source.isNotEmpty ? mine.source : theirs.source,
     language: language,
@@ -632,9 +754,13 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
     cues: cues,
     covered: merged,
     duration: mine.duration > 0 ? mine.duration : theirs.duration,
-    complete: mine.complete || theirs.complete,
+    complete: theirs.replaceCues ? theirs.complete : (mine.complete || theirs.complete),
     imported: mine.imported,
     pageTitle: mine.pageTitle.isNotEmpty ? mine.pageTitle : theirs.pageTitle,
+    tags: nextTags,
+    userTitled: mine.userTitled,
+    aiTitled: mine.userTitled ? false : (theirs.aiTitled || mine.aiTitled),
+    speed: mine.speed,
   );
 }
 

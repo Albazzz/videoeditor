@@ -9,7 +9,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'active_work.dart';
 import 'app_log.dart';
+import 'bookmarks.dart';
 import 'cloud/cloud_library.dart';
+import 'openrouter_translator.dart';
 import 'pc_sync.dart';
 import 'subtitle_store.dart';
 import 'web_video.dart';
@@ -56,6 +58,9 @@ class PcLink {
   final problem = ValueNotifier<String>('');
   bool _loaded = false;
   Timer? _poll;
+  Timer? _queueDebounce;
+  bool _watching = false;
+  bool _syncingQueue = false;
 
   Future<void> load() async {
     if (_loaded) return;
@@ -107,6 +112,7 @@ class PcLink {
       await prefs.setString('pcAddress', address);
       await _secure.write(key: 'pcCode', value: _code);
       problem.value = '';
+      unawaited(syncPhoneQueue());
       return name;
     } finally {
       client.close();
@@ -125,11 +131,23 @@ class PcLink {
   /// Hands [films] to the computer. Work on them stops on the phone first
   /// (what is done is saved and sent along, so the computer does only the
   /// rest). Returns how many the computer took.
-  Future<int> send(List<SubsInfo> films) async {
+  Future<int> send(
+    List<SubsInfo> films, {
+    String mode = 'make',
+    bool resummarize = false,
+    bool replaceTags = false,
+    Map<String, Map<String, String>> headersById = const {},
+  }) async {
     if (!paired) {
       throw const PcSyncError('Chưa ghép đôi với máy tính (Cài đặt)');
     }
-    final jobs = await prepare(films);
+    final jobs = await prepare(
+      films,
+      mode: mode,
+      resummarize: resummarize,
+      replaceTags: replaceTags,
+      headersById: headersById,
+    );
     final client = _client();
     try {
       final accepted = await client.send(jobs);
@@ -152,18 +170,31 @@ class PcLink {
   /// The films as jobs for the computer. Work on them stops on the phone
   /// first, so the latest lines are saved and counted as done (the
   /// computer does only the rest).
-  static Future<List<PcJob>> prepare(List<SubsInfo> films) async {
+  static Future<List<PcJob>> prepare(
+    List<SubsInfo> films, {
+    String mode = 'make',
+    bool resummarize = false,
+    bool replaceTags = false,
+    Map<String, Map<String, String>> headersById = const {},
+  }) async {
+    final textOnly = mode == 'retranslate' || mode == 'retitle';
     final supported = [
       for (final f in films)
-        if (isCloudPage(f.page) ||
-            (f.page.startsWith('http') && f.source.startsWith('http')))
+        if (textOnly
+            ? (f.lines > 0 && !f.imported)
+            : (isCloudPage(f.page) ||
+                  (f.page.startsWith('http') && f.source.startsWith('http'))))
           f,
     ];
     if (supported.isEmpty) {
-      throw const PcSyncError('Chỉ gửi được phim trên web hoặc Cloud');
+      throw PcSyncError(
+        textOnly
+            ? 'Chưa có câu gốc để gửi sang máy tính'
+            : 'Chỉ gửi được phim trên web hoặc Cloud',
+      );
     }
     final cloud = CloudLibrary.instance;
-    if (supported.any((f) => isCloudPage(f.page))) {
+    if (!textOnly && supported.any((f) => isCloudPage(f.page))) {
       await cloud.load();
       if (!cloud.configured) {
         throw const PcSyncError('Chưa nhập key Cloudflare R2');
@@ -178,17 +209,19 @@ class PcLink {
       for (final f in supported)
         await () async {
           final info = latest[f.id] ?? f;
-          final fromCloud = isCloudPage(info.page);
-          final cached = fromCloud
+          final saved = await SubtitleStore.load(info.id);
+          final fromCloud = !textOnly && isCloudPage(info.page);
+          final cached = fromCloud || textOnly
               ? null
               : await AudioSource.usable(
                   info.id,
                   language: info.language,
                   duration: info.duration,
                 );
+          final explicitHeaders = headersById[info.id];
           return PcJob(
             id: info.id,
-            filmContext: (await SubtitleStore.load(info.id))?.filmContext ?? '',
+            filmContext: mode == 'redo' ? '' : (saved?.filmContext ?? ''),
             page: info.page,
             source: fromCloud
                 ? cloud
@@ -200,12 +233,20 @@ class PcLink {
                 : cached?.url ?? info.source,
             title: info.title,
             pageTitle: info.pageTitle,
-            headers: fromCloud
+            headers: fromCloud || textOnly || !info.source.startsWith('http')
                 ? const {}
+                : (explicitHeaders != null && explicitHeaders.isNotEmpty)
+                ? explicitHeaders
                 : cached?.outgoing ?? await _headersFor(info.page, info.source),
             duration: info.duration,
             language: info.language.isEmpty ? 'auto' : info.language,
-            covered: info.covered,
+            covered: mode == 'redo' ? const [] : info.covered,
+            mode: mode,
+            cues: textOnly ? (saved?.cues ?? const []) : const [],
+            tags: saved?.tags ?? info.tags,
+            userTitled: saved?.userTitled ?? info.userTitled,
+            resummarize: resummarize || mode == 'retitle',
+            replaceTags: replaceTags,
           );
         }(),
     ];
@@ -215,13 +256,23 @@ class PcLink {
   static Future<String> exportJobs(
     List<SubsInfo> films, {
     String code = '',
+    String mode = 'make',
+    bool resummarize = false,
+    bool replaceTags = false,
+    Map<String, Map<String, String>> headersById = const {},
   }) async {
     await instance.load();
     final secret = code.isEmpty ? instance._code : code;
     if (normalizeCode(secret).replaceAll('-', '').length != 12) {
       throw const PcSyncError('Cần mã ghép đôi 12 ký tự của máy tính');
     }
-    final jobs = await prepare(films);
+    final jobs = await prepare(
+      films,
+      mode: mode,
+      resummarize: resummarize,
+      replaceTags: replaceTags,
+      headersById: headersById,
+    );
     for (final j in jobs) {
       ActiveWork.forgetStopped(j.id);
     }
@@ -271,14 +322,166 @@ class PcLink {
 
   final _needsPhone = <String>{};
   bool needsPhone(String id) => _needsPhone.contains(id);
-  bool _refreshing = false;
+  Future<int>? _refreshing;
+
+  /// Collects videos currently running or waiting in the phone's queue so
+  /// they can be handed off to the paired computer.
+  Future<List<PcPhoneQueueItem>> localQueueItems() async {
+    final out = <PcPhoneQueueItem>[];
+    final seen = <String>{};
+    final cloud = CloudLibrary.instance;
+    for (final work in ActiveWork.all.value) {
+      if (work.hidden || !seen.add(work.id)) continue;
+      final page = work.saver?.page ?? '';
+      final input = work.session.input;
+      final fromCloud = isCloudPage(page);
+      if (!fromCloud && !(page.startsWith('http') && input.startsWith('http'))) {
+        continue;
+      }
+      if (fromCloud) {
+        await cloud.load();
+        if (!cloud.configured) continue;
+      }
+      final s = work.session;
+      final saved = await SubtitleStore.load(work.id);
+      final src = fromCloud
+          ? cloud
+                .linkFor(cloudKeyOf(page), expires: const Duration(days: 7))
+                .toString()
+          : input;
+      out.add(
+        PcPhoneQueueItem(
+          job: PcJob(
+            id: work.id,
+            page: page,
+            source: src,
+            title: saved?.title.isNotEmpty == true ? saved!.title : work.title,
+            pageTitle: work.saver?.pageTitle ?? saved?.pageTitle ?? '',
+            filmContext: s.filmContext.isNotEmpty
+                ? s.filmContext
+                : (saved?.filmContext ?? ''),
+            headers: fromCloud
+                ? const {}
+                : Map<String, String>.from(s.headers),
+            duration: s.duration > 0 ? s.duration : (saved?.duration ?? 0),
+            language: s.language,
+            covered: s.covered,
+            tags: saved?.tags ?? const [],
+            userTitled: saved?.userTitled ?? false,
+          ),
+          stage: s.stage,
+          active: true,
+          progress: s.duration > 0 ? s.progressFraction : null,
+          lines: s.cues.length,
+        ),
+      );
+    }
+    for (final w in ActiveWork.stopped.value) {
+      if (!seen.add(w.id)) continue;
+      final saved = await SubtitleStore.load(w.id);
+      final audioSrc = (saved == null || saved.source.isEmpty)
+          ? await AudioSource.read(w.id)
+          : null;
+      final page = saved?.page.isNotEmpty == true ? saved!.page : w.page;
+      final fromCloud = isCloudPage(page);
+      var src = saved?.source.isNotEmpty == true
+          ? saved!.source
+          : (audioSrc?.url ?? '');
+      if (!fromCloud && !(page.startsWith('http') && src.startsWith('http'))) {
+        continue;
+      }
+      if (fromCloud) {
+        await cloud.load();
+        if (!cloud.configured) continue;
+        src = cloud
+            .linkFor(cloudKeyOf(page), expires: const Duration(days: 7))
+            .toString();
+      }
+      final headers = fromCloud
+          ? const <String, String>{}
+          : (audioSrc != null && audioSrc.outgoing.isNotEmpty
+                ? audioSrc.outgoing
+                : await _headersFor(page, src));
+      final dur = saved?.duration ?? audioSrc?.duration ?? 0;
+      final cov = saved?.covered ?? const <(double, double)>[];
+      out.add(
+        PcPhoneQueueItem(
+          job: PcJob(
+            id: w.id,
+            page: page,
+            source: src,
+            title: saved?.title.isNotEmpty == true ? saved!.title : w.title,
+            pageTitle: saved?.pageTitle ?? '',
+            filmContext: saved?.filmContext ?? '',
+            headers: headers,
+            duration: dur,
+            language: saved?.language.isNotEmpty == true
+                ? saved!.language
+                : (audioSrc?.language ?? 'auto'),
+            covered: cov,
+            tags: saved?.tags ?? const [],
+            userTitled: saved?.userTitled ?? false,
+          ),
+          stage: w.label,
+          active: false,
+          progress: saved?.progress,
+          lines: saved?.cues.length ?? 0,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Sends the phone's current queue to the paired computer and takes over any
+  /// videos the user chose to run on the computer instead.
+  Future<int> syncPhoneQueue() async {
+    await load();
+    if (!paired || _syncingQueue) return 0;
+    _syncingQueue = true;
+    final client = _client();
+    try {
+      final items = await localQueueItems();
+      final claimed = await client.syncPhoneQueue(items);
+      if (claimed.isEmpty) return 0;
+      final byId = {for (final i in items) i.job.id: i.job};
+      final nextSent = Map<String, PcSent>.of(sent.value);
+      for (final id in claimed) {
+        final work = ActiveWork.find(id);
+        if (work != null) await ActiveWork.stop(work.session);
+        ActiveWork.forgetStopped(id);
+        final job = byId[id];
+        nextSent[id] = PcSent(
+          id: id,
+          title: job?.title ?? id,
+          sentAt: DateTime.now(),
+        );
+      }
+      await _saveSent(nextSent);
+      AppLog.i(
+        'máy tính',
+        'Máy tính đã nhận làm thay ${claimed.length} phim từ hàng chờ',
+      );
+      unawaited(refresh());
+      return claimed.length;
+    } catch (_) {
+      return 0;
+    } finally {
+      client.close();
+      _syncingQueue = false;
+    }
+  }
 
   /// Asks how the films are going and brings home those that are done.
   /// Returns how many came home.
   Future<int> refresh() async {
     await load();
-    if (!paired || sent.value.isEmpty || _refreshing) return 0;
-    _refreshing = true;
+    if (!paired) return 0;
+    unawaited(syncPhoneQueue());
+    if (sent.value.isEmpty) return 0;
+    return _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+  }
+
+  Future<int> _doRefresh() async {
     final client = _client();
     var home = 0;
     try {
@@ -334,7 +537,6 @@ class PcLink {
       problem.value = '$e';
     } finally {
       client.close();
-      _refreshing = false;
     }
     return home;
   }
@@ -343,10 +545,43 @@ class PcLink {
   static Future<SavedSubs> importResult(SavedSubs theirs) async {
     final mine = await SubtitleStore.load(theirs.id);
     final merged = mergeFromPc(mine, theirs);
-    await SubtitleStore.save(merged);
+    final clean = (merged.replaceCues || merged.replaceTags)
+        ? merged.withMetadata(replaceCues: false, replaceTags: false)
+        : merged;
+    await SubtitleStore.save(clean);
     // Shown at once where the film is open.
-    ActiveWork.find(merged.id)?.session.applyCues(merged.cues);
-    return merged;
+    final live = ActiveWork.find(clean.id)?.session;
+    if (live != null) {
+      live.applyCues(clean.cues);
+      if (clean.filmContext.isNotEmpty ||
+          clean.tags.isNotEmpty ||
+          clean.aiTitled) {
+        live.applySummaryMetadata(
+          FilmSummaryMetadata(
+            filmContext: clean.filmContext,
+            suggestedTitle:
+                !clean.userTitled && clean.aiTitled ? clean.title : '',
+            suggestedTags: clean.tags,
+          ),
+        );
+      }
+    }
+    if (clean.page.startsWith('http') &&
+        ((!clean.userTitled && clean.aiTitled && clean.title.isNotEmpty) ||
+            clean.tags.isNotEmpty)) {
+      try {
+        await Bookmarks.applyAiMetadata(
+          clean.page,
+          suggestedTitle:
+              !clean.userTitled && clean.aiTitled ? clean.title : '',
+          suggestedTags: clean.tags,
+          replaceTags: theirs.replaceTags,
+        );
+      } catch (_) {
+        // Unit tests without widget binding don't initialize SharedPreferences.
+      }
+    }
+    return clean;
   }
 
   /// Takes a film back (to make it on the phone instead).
@@ -363,22 +598,51 @@ class PcLink {
     });
   }
 
-  /// Asks every [every] while films are on the computer.
+  void _onLocalQueueChanged() {
+    if (!paired) return;
+    _queueDebounce?.cancel();
+    _queueDebounce = Timer(const Duration(milliseconds: 400), () {
+      if (paired) unawaited(syncPhoneQueue());
+    });
+  }
+
+  /// Asks every [every] while films are on the computer or waiting in the
+  /// phone's queue.
   void watch({Duration every = const Duration(seconds: 15)}) {
+    if (!_watching) {
+      _watching = true;
+      ActiveWork.all.addListener(_onLocalQueueChanged);
+      ActiveWork.stopped.addListener(_onLocalQueueChanged);
+    }
     _poll ??= Timer.periodic(every, (_) {
-      if (sent.value.isNotEmpty) unawaited(refresh());
+      if (!paired) return;
+      if (sent.value.isNotEmpty) {
+        unawaited(refresh());
+      } else if (ActiveWork.all.value.isNotEmpty ||
+          ActiveWork.stopped.value.isNotEmpty) {
+        unawaited(syncPhoneQueue());
+      }
     });
   }
 
   void unwatch() {
     _poll?.cancel();
     _poll = null;
+    _queueDebounce?.cancel();
+    _queueDebounce = null;
+    if (_watching) {
+      _watching = false;
+      ActiveWork.all.removeListener(_onLocalQueueChanged);
+      ActiveWork.stopped.removeListener(_onLocalQueueChanged);
+    }
   }
 
   @visibleForTesting
   void resetForTest() {
     unwatch();
     _loaded = false;
+    _syncingQueue = false;
+    _refreshing = null;
     address = '';
     _code = '';
     _needsPhone.clear();

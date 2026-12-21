@@ -414,12 +414,13 @@ class Bookmarks {
     if (folder != null) await prefs.setString('lastBookmarkFolder', folder);
   });
 
-  /// Merges AI tags into any bookmark for [pageUrl] and updates its display
-  /// title only if the user has not renamed it manually.
+  /// Updates tags and title for any bookmark matching [pageUrl].
   static Future<void> applyAiMetadata(
     String pageUrl, {
     String suggestedTitle = '',
     List<String> suggestedTags = const [],
+    bool replaceTags = false,
+    bool overwriteUserTitle = false,
   }) => _change((_) async {
     final k = key(pageUrl);
     if (k.isEmpty) return;
@@ -428,13 +429,23 @@ class Bookmarks {
     for (var i = 0; i < all.length; i++) {
       if (key(all[i].url) != k) continue;
       final cleanTitle = suggestedTitle.trim();
-      final nextTitle = !all[i].userTitled && cleanTitle.isNotEmpty
-          ? cleanTitle
-          : all[i].title;
-      final nextTags = mergeFilmTags(all[i].tags, suggestedTags);
+      final canSetTitle =
+          cleanTitle.isNotEmpty && (!all[i].userTitled || overwriteUserTitle);
+      final nextTitle = canSetTitle ? cleanTitle : all[i].title;
+      final nextTags = replaceTags && suggestedTags.isNotEmpty
+          ? normalizeFilmTags(suggestedTags)
+          : mergeFilmTags(all[i].tags, suggestedTags);
+      final nextUserTitled = canSetTitle && overwriteUserTitle
+          ? false
+          : all[i].userTitled;
       if (nextTitle != all[i].title ||
+          nextUserTitled != all[i].userTitled ||
           !listEquals(nextTags, all[i].tags)) {
-        all[i] = all[i].copyWith(title: nextTitle, tags: nextTags);
+        all[i] = all[i].copyWith(
+          title: nextTitle,
+          tags: nextTags,
+          userTitled: nextUserTitled,
+        );
         touched = true;
       }
     }

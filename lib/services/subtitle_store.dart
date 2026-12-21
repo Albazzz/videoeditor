@@ -398,6 +398,9 @@ class SavedSubs implements SubsHeader {
     this.filmContext = '',
     List<String> tags = const [],
     this.userTitled = false,
+    this.aiTitled = false,
+    this.replaceCues = false,
+    this.replaceTags = false,
     this.speed = 1,
   }) : tags = normalizeFilmTags(tags);
 
@@ -406,6 +409,9 @@ class SavedSubs implements SubsHeader {
   final String pageTitle, filmContext;
   final List<String> tags;
   final bool userTitled;
+  final bool aiTitled;
+  final bool replaceCues;
+  final bool replaceTags;
   final double speed;
 
   @override
@@ -452,6 +458,9 @@ class SavedSubs implements SubsHeader {
     filmContext: value,
     tags: tags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
   SavedSubs withTitle(String newTitle, {bool? userTitled}) => SavedSubs(
@@ -470,6 +479,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled ?? this.userTitled,
+    aiTitled: (userTitled ?? this.userTitled) ? false : aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
@@ -489,14 +501,20 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: newTags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
   SavedSubs withMetadata({
     String? title,
     bool? userTitled,
+    bool? aiTitled,
     List<String>? tags,
     String? filmContext,
+    bool? replaceCues,
+    bool? replaceTags,
   }) => SavedSubs(
     id: id,
     title: title ?? this.title,
@@ -513,6 +531,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext ?? this.filmContext,
     tags: tags ?? this.tags,
     userTitled: userTitled ?? this.userTitled,
+    aiTitled: aiTitled ?? this.aiTitled,
+    replaceCues: replaceCues ?? this.replaceCues,
+    replaceTags: replaceTags ?? this.replaceTags,
     speed: speed,
   );
 
@@ -532,6 +553,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
@@ -556,6 +580,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
@@ -577,6 +604,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
@@ -597,6 +627,9 @@ class SavedSubs implements SubsHeader {
     filmContext: filmContext,
     tags: tags,
     userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
     speed: speed,
   );
 
@@ -631,6 +664,9 @@ class SavedSubs implements SubsHeader {
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
+    if (aiTitled) 'aiTitled': true,
+    if (replaceCues) 'replaceCues': true,
+    if (replaceTags) 'replaceTags': true,
     if (speed != 1) 'speed': speed,
     'covered': [
       for (final r in covered) [_ms(r.$1), _ms(r.$2)],
@@ -669,6 +705,9 @@ class SavedSubs implements SubsHeader {
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
       userTitled: j['userTitled'] == true,
+      aiTitled: j['aiTitled'] == true,
+      replaceCues: j['replaceCues'] == true,
+      replaceTags: j['replaceTags'] == true,
       speed: (j['speed'] as num?)?.toDouble() ?? 1,
       covered: [
         for (final r in (j['covered'] as List? ?? const []))
@@ -1261,7 +1300,8 @@ class SessionSaver {
     _savedFinished = finished;
     _savedCovered = coveredSeconds(covered);
     final prevUserTitled = previous?.userTitled ?? false;
-    final resolvedTitle = !prevUserTitled && session.suggestedTitle.isNotEmpty
+    final aiGeneratedTitle = !prevUserTitled && session.suggestedTitle.isNotEmpty;
+    final resolvedTitle = aiGeneratedTitle
         ? session.suggestedTitle
         : (previous?.title.isNotEmpty == true ? previous!.title : title);
     final mergedTags = mergeFilmTags([
@@ -1291,6 +1331,9 @@ class SessionSaver {
               : (previous?.pageTitle ?? ''),
           tags: mergedTags,
           userTitled: prevUserTitled,
+          aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),
+          replaceCues: previous?.replaceCues ?? false,
+          replaceTags: previous?.replaceTags ?? false,
         ),
       );
     } catch (e) {

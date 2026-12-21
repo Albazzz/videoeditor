@@ -46,7 +46,8 @@ import '../widgets/subtitle_revision.dart';
 
 bool _canOpen(String page) => page.startsWith('http') || isMediaPage(page);
 bool _canSend(SubsInfo s) =>
-    !s.imported && (s.page.startsWith('http') || isCloudPage(s.page));
+    !s.imported &&
+    (s.page.startsWith('http') || isCloudPage(s.page) || s.lines > 0);
 
 /// "Làm lại từ đầu": after asking, stops any work on [s], deletes its
 /// lines and opens the page to make them again from the start of the
@@ -1174,6 +1175,19 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 ),
               ),
               ListTile(
+                leading: const Icon(Icons.auto_awesome),
+                enabled: retranslateTargets.isNotEmpty,
+                title: const Text('AI làm lại tiêu đề & tag'),
+                subtitle: Text(
+                  retranslateTargets.isEmpty
+                      ? 'Chưa có câu gốc để phân tích tiêu đề & tag'
+                      : '${retranslateTargets.length} bộ · giữ nguyên phụ đề, AI tạo lại tiêu đề, tag & tóm tắt',
+                ),
+                onTap: retranslateTargets.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, 'retitle'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.translate),
                 enabled: retranslateTargets.isNotEmpty,
                 title: const Text('Dịch lại bằng AI (giữ câu gốc)'),
@@ -1220,6 +1234,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
     if (choice == null || !mounted) return;
     switch (choice) {
+      case 'retitle':
+        await _retitleWithAi(retranslateTargets);
+        if (mounted && targets.length > 1) setState(_picked.clear);
       case 'retranslate':
         if (retranslateTargets.length == 1) {
           await _retranslateSaved(retranslateTargets.single);
@@ -1297,13 +1314,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'view':
         await _view(s);
       case 'pc':
-        await sendToPc(context, [s]);
+        await sendToPc(context, [s], chooseMode: true);
       case 'pcfile':
-        await exportJobsFile(context, [s]);
+        await exportJobsFile(context, [s], chooseMode: true);
       case 'open':
         requestOpenPage(s.page);
       case 'resume':
         _resume(s);
+      case 'retitle':
+        await _retitleWithAi([s]);
       case 'retranslate':
         await _retranslateSaved(s);
       case 'relisten':
@@ -1359,6 +1378,94 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await _deleteSubtitlesAndAudio([s.id]);
         await _reload();
     }
+  }
+
+  Future<void> _retitleWithAi(List<SubsInfo> chosen) async {
+    final films = [
+      for (final s in chosen)
+        if (s.lines > 0 && !s.imported) s,
+    ];
+    if (films.isEmpty) {
+      toast(context, 'Các mục đã chọn chưa có câu gốc để làm lại tiêu đề & tag');
+      return;
+    }
+    if (!BatchRetranslate.canSummarize) {
+      toast(
+        context,
+        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
+      );
+      return;
+    }
+    final hasUserTitle = films.any((s) => s.userTitled);
+    var replaceTags = true;
+    var overwriteUserTitle = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text(
+            films.length == 1
+                ? 'AI làm lại tiêu đề & tag?'
+                : 'AI làm lại tiêu đề & tag cho ${films.length} phim?',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Giữ nguyên phụ đề đã có; AI sẽ đọc lời thoại để tạo lại '
+                'tiêu đề chuẩn, tag và tóm tắt bối cảnh phim.',
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: replaceTags,
+                onChanged: (v) => setDialog(() => replaceTags = v ?? true),
+                title: const Text('Thay tag cũ bằng tag AI mới'),
+              ),
+              if (hasUserTitle)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: overwriteUserTitle,
+                  onChanged: (v) =>
+                      setDialog(() => overwriteUserTitle = v ?? false),
+                  title: const Text('Ghi đè cả tiêu đề đã đặt tay'),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Làm lại'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final added = BatchRetranslate.enqueueRetitle(
+      [for (final s in films) s.id],
+      replaceTags: replaceTags,
+      overwriteUserTitle: overwriteUserTitle,
+      onFilmDone: (id, error) {
+        if (!mounted) return;
+        if (error != null) {
+          final name = films.where((s) => s.id == id).map(_name).firstOrNull;
+          toast(context, 'Chưa làm lại "${name ?? id}": $error');
+        } else {
+          unawaited(_reload(includeVideos: false));
+        }
+      },
+    );
+    toast(
+      context,
+      added == 0
+          ? 'Các phim này đã đang trong hàng chờ xử lý'
+          : 'Đã xếp $added phim để AI làm lại tiêu đề & tag (chạy nền)',
+    );
   }
 
   Future<void> _retranslateMany(List<SubsInfo> chosen) async {
@@ -1736,7 +1843,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           toast(context, 'Chỉ gửi được phim trên web hoặc Cloud');
           return;
         }
-        if (!await sendToPc(context, films)) return;
+        if (!await sendToPc(context, films, chooseMode: true)) return;
       case 'pcfile':
         final films = [
           for (final s in chosen)
@@ -1746,7 +1853,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           toast(context, 'Chỉ gửi được phim trên web hoặc Cloud');
           return;
         }
-        if (!await exportJobsFile(context, films)) return;
+        if (!await exportJobsFile(context, films, chooseMode: true)) return;
+      case 'retitle':
+        await _retitleWithAi(chosen);
+        if (mounted) setState(_picked.clear);
+        return;
       case 'retranslate':
         await _retranslateMany(chosen);
         return;
@@ -2252,6 +2363,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
               onTap: () => _editTagsFor(entry: entry, sub: primarySub),
             ),
+            if (subs.any((s) => s.lines > 0 && !s.imported))
+              GroupedActionItem(
+                label: 'AI làm lại tiêu đề & tag',
+                icon: Icons.auto_awesome,
+                onTap: () => subs.length == 1
+                    ? _webAction(subs.single, 'retitle')
+                    : _chooseSubtitle(entry!, 'retitle'),
+              ),
             GroupedActionItem(
               label: 'Link video',
               icon: Icons.link,
@@ -2299,7 +2418,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         .where(
           (s) => switch (action) {
             'resume' => s.canResume && ActiveWork.find(s.id) == null,
-            'retranslate' => s.lines > 0 && !s.imported,
+            'retitle' || 'retranslate' => s.lines > 0 && !s.imported,
             'relisten' => _audio.containsKey(s.id) && !s.imported,
             'stop' || 'prefer' => ActiveWork.find(s.id) != null,
             'audio' => _audio.containsKey(s.id),
@@ -3709,12 +3828,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         GroupedActionSection(
           title: 'Làm lại',
           items: [
-            if (chosen.any((s) => s.lines > 0 && !s.imported))
+            if (chosen.any((s) => s.lines > 0 && !s.imported)) ...[
+              GroupedActionItem(
+                label: 'AI làm lại tiêu đề & tag',
+                icon: Icons.auto_awesome,
+                onTap: () => _manyAction('retitle'),
+              ),
               GroupedActionItem(
                 label: 'Dịch lại',
                 icon: Icons.translate,
                 onTap: () => _manyAction('retranslate'),
               ),
+            ],
           ],
         ),
         GroupedActionSection(
@@ -4175,6 +4300,87 @@ class _SubtitleViewState extends State<_SubtitleView> {
     if (choice && mounted) await _revise(all: true);
   }
 
+  Future<void> _retitleWithAi() async {
+    final s = saved;
+    if (s == null || s.imported) return;
+    if (!BatchRetranslate.canSummarize) {
+      toast(
+        context,
+        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
+      );
+      return;
+    }
+    var replaceTags = true;
+    var overwriteUserTitle = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('AI làm lại tiêu đề & tag?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Giữ nguyên các câu phụ đề; AI sẽ đọc lời thoại để tạo lại '
+                'tiêu đề chuẩn, tag và tóm tắt bối cảnh phim.',
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: replaceTags,
+                onChanged: (v) => setDialog(() => replaceTags = v ?? true),
+                title: const Text('Thay tag cũ bằng tag AI mới'),
+              ),
+              if (s.userTitled)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: overwriteUserTitle,
+                  onChanged: (v) =>
+                      setDialog(() => overwriteUserTitle = v ?? false),
+                  title: const Text('Ghi đè cả tiêu đề đã đặt tay'),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Làm lại'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final added = BatchRetranslate.enqueueRetitle(
+      [s.id],
+      replaceTags: replaceTags,
+      overwriteUserTitle: overwriteUserTitle,
+      onFilmDone: (_, error) async {
+        if (!mounted) return;
+        if (error != null) {
+          toast(context, 'Chưa làm lại tiêu đề & tag: $error');
+          return;
+        }
+        final updated = await SubtitleStore.load(s.id);
+        if (!mounted || updated == null) return;
+        setState(() {
+          saved = updated;
+          if (updated.title.isNotEmpty) title = updated.title;
+        });
+        toast(context, 'Đã cập nhật tiêu đề & tag');
+      },
+    );
+    if (added == 0 && mounted) {
+      toast(context, 'Phim này đang trong hàng chờ xử lý');
+    } else if (mounted) {
+      toast(context, 'AI đang làm lại tiêu đề & tag…');
+    }
+  }
+
   Future<void> _revise({
     int? index,
     bool onlyMissing = false,
@@ -4351,6 +4557,8 @@ class _SubtitleViewState extends State<_SubtitleView> {
               icon: const Icon(Icons.replay),
               onSelected: (v) async {
                 switch (v) {
+                  case 'retitle':
+                    await _retitleWithAi();
                   case 'retranslate':
                     await _revise(all: true);
                   case 'revise':
@@ -4371,6 +4579,14 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 }
               },
               itemBuilder: (_) => [
+                if (canRetranslate)
+                  const PopupMenuItem(
+                    value: 'retitle',
+                    child: ListTile(
+                      leading: Icon(Icons.auto_awesome),
+                      title: Text('AI làm lại tiêu đề & tag'),
+                    ),
+                  ),
                 if (canRetranslate)
                   const PopupMenuItem(
                     value: 'retranslate',
@@ -4602,6 +4818,12 @@ class _WorkCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (canSendWorkToPc(work))
+                TextButton.icon(
+                  icon: const Icon(Icons.devices, size: 18),
+                  label: const Text('Chuyển sang máy tính'),
+                  onPressed: () => unawaited(sendActiveWorkToPc(context, work)),
+                ),
               if (session.canFetchMissingAudio &&
                   (work.saver?.page.startsWith('http') ?? false))
                 TextButton.icon(
@@ -4640,32 +4862,55 @@ class _StoppedCards extends StatelessWidget {
         if (works.length > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Text(
-                    '${works.length} phim chờ làm tiếp',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
+                Text(
+                  '${works.length} phim chờ làm tiếp',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
-                TextButton.icon(
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('Làm tiếp tất cả'),
-                  onPressed: () {
-                    final pages = [
-                      for (final w in works)
-                        if (w.page.startsWith('http')) w.page,
-                    ];
-                    for (final w in List.of(works)) {
-                      ActiveWork.forgetStopped(w.id);
-                    }
-                    requestResumeAll(pages);
-                    toast(
-                      context,
-                      'Mở ${pages.length} trang, mỗi phim làm tiếp khi chạy '
-                      'trong tab của nó',
-                    );
-                  },
+                Wrap(
+                  spacing: 4,
+                  children: [
+                    if (works.any(
+                      (w) => w.page.startsWith('http') || isCloudPage(w.page),
+                    ))
+                      TextButton.icon(
+                        icon: const Icon(Icons.devices, size: 18),
+                        label: const Text('Chuyển tất cả sang máy tính'),
+                        onPressed: () => unawaited(
+                          sendStoppedWorksToPc(
+                            context,
+                            works
+                                .where(
+                                  (w) =>
+                                      w.page.startsWith('http') ||
+                                      isCloudPage(w.page),
+                                )
+                                .toList(),
+                          ),
+                        ),
+                      ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Làm tiếp tất cả'),
+                      onPressed: () {
+                        final pages = [
+                          for (final w in works)
+                            if (w.page.startsWith('http')) w.page,
+                        ];
+                        for (final w in List.of(works)) {
+                          ActiveWork.forgetStopped(w.id);
+                        }
+                        requestResumeAll(pages);
+                        toast(
+                          context,
+                          'Mở ${pages.length} trang, mỗi phim làm tiếp khi chạy '
+                          'trong tab của nó',
+                        );
+                      },
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -4686,6 +4931,13 @@ class _StoppedCards extends StatelessWidget {
               trailing: Wrap(
                 spacing: 4,
                 children: [
+                  if (w.page.startsWith('http') || isCloudPage(w.page))
+                    IconButton(
+                      tooltip: 'Chuyển sang máy tính làm từ đầu',
+                      icon: const Icon(Icons.devices),
+                      onPressed: () =>
+                          unawaited(sendStoppedWorksToPc(context, [w])),
+                    ),
                   TextButton(
                     onPressed: () => resumeStoredSubtitles(context, w.id),
                     child: const Text('Làm tiếp'),
