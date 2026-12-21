@@ -75,10 +75,11 @@ class PcLink {
   bool _syncingQueue = false;
   final _importedFailedLines = <String, int>{};
 
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load({bool force = false}) async {
+    if (_loaded && !force) return;
     _loaded = true;
     final prefs = await SharedPreferences.getInstance();
+    if (force) _needsPhone.clear();
     _needsPhone.addAll(prefs.getStringList('pcNeedsPhone') ?? []);
     address = prefs.getString('pcAddress') ?? '';
     try {

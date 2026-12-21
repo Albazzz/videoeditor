@@ -38,20 +38,32 @@ void main() {
         duration: () => session.duration,
       );
       ActiveWork.begin(id, 'Phim 10', session, saver: saver);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final prefs = await SharedPreferences.getInstance();
+      SavedSubs? kept;
+      String? raw;
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (DateTime.now().isBefore(deadline)) {
+        kept = await SubtitleStore.load(id);
+        raw = prefs.getString('unfinishedWork');
+        if (kept != null && raw != null) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
       // Kept at once, before any line: the film is not forgotten.
-      final kept = await SubtitleStore.load(id);
       expect(kept?.cues, isEmpty);
       expect(kept?.page, page);
 
       // iOS closes the app: nothing more is called.
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('unfinishedWork')!;
+      expect(raw, isNotNull);
       // (Here the test ends the session; its own write must land first.)
       ActiveWork.end(session);
       session.dispose();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      await prefs.setString('unfinishedWork', raw);
+      final endDeadline = DateTime.now().add(const Duration(seconds: 3));
+      while (DateTime.now().isBefore(endDeadline)) {
+        final afterEnd = prefs.getString('unfinishedWork');
+        if (afterEnd == null || afterEnd == '[]') break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await prefs.setString('unfinishedWork', raw!);
 
       await carryOnUnfinished();
       final card = ActiveWork.stopped.value.singleWhere((w) => w.id == id);

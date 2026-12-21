@@ -647,9 +647,17 @@ void main() {
   });
 
   group('Issue 4: Background SubtitleRevision persists, deduplicates & handles conflicts', () {
+    Future<void> waitUntil(bool Function() done) async {
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (!done() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
     test(
       'continues after modal closes, deduplicates concurrent starts, cancels, retries & preserves concurrent cue edits',
       () async {
+        _FakeRevisionTranslator.failTriggered = false;
         final calls = <List<String>>[];
         final cues = [
           const Cue(start: 0, end: 2, text: 'Cũ 1', source: 'S1'),
@@ -684,7 +692,7 @@ void main() {
         expect(identical(job1, job2), isTrue);
 
         // Fail on batch 2 (index 1 after batch 1 succeeded? failOnceAtLine=0 triggers on first batch!)
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntil(() => !job1.running && job1.paused);
         expect(job1.running, isFalse);
         expect(job1.paused, isTrue);
         expect(job1.error, contains('Lỗi mạng tạm thời'));
@@ -700,7 +708,7 @@ void main() {
             required contextBefore,
           }) => _FakeRevisionTranslator(callsLog: calls),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await waitUntil(() => !job1.running && job1.draft != null);
         expect(job1.running, isFalse);
         expect(job1.draft, isNotNull);
 
@@ -727,6 +735,7 @@ void main() {
     test(
       'restore respects autoCarryOn=false by keeping paused draft without API calls',
       () async {
+        _FakeRevisionTranslator.failTriggered = false;
         final manager = SubtitleRevisionManager.instance;
         final job = await manager.start(
           videoId: 'rev-persist',
@@ -742,9 +751,9 @@ void main() {
             required instruction,
             required filmContext,
             required contextBefore,
-          }) => _FakeRevisionTranslator(delay: const Duration(milliseconds: 60)),
+          }) => _FakeRevisionTranslator(delay: const Duration(milliseconds: 30)),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntil(() => job.translatedCount >= 1);
         await manager.cancel('rev-persist');
         // Partial first batch completed and persisted before cancel.
         expect(job.translatedCount, greaterThanOrEqualTo(1));

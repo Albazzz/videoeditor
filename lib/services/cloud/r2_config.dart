@@ -54,8 +54,8 @@ class R2Settings extends ChangeNotifier {
 
   bool _loaded = false;
 
-  Future<void> load() async {
-    if (_loaded) return;
+  Future<void> load({bool force = false}) async {
+    if (_loaded && !force) return;
     _loaded = true;
     final prefs = await SharedPreferences.getInstance();
     limitBytes = (prefs.getInt('r2Limit') ?? kMaxCloudLimit).clamp(

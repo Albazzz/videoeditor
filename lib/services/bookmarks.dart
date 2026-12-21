@@ -116,6 +116,17 @@ class Bookmarks {
   static List<String>? _cachedExtraFoldersRaw;
   static List<String>? _cachedFolders;
 
+  static void invalidateCache() {
+    _cachedBookmarksRaw = null;
+    _cachedBookmarks = null;
+    _cachedSubFoldersRaw = null;
+    _cachedSubFolders = null;
+    _cachedExtraFoldersRaw = null;
+    _cachedFolders = null;
+    changes.value++;
+    pictureChanges.value++;
+  }
+
   static Future<List<Bookmark>> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key) ?? '[]';

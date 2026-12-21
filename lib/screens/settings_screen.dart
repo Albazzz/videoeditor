@@ -7,6 +7,7 @@ import '../services/background_subtitles.dart';
 import '../services/model_store.dart';
 import '../services/pc_link.dart';
 import '../widgets/avatar_frame_settings.dart';
+import '../widgets/backup_dialog.dart';
 import '../widgets/common.dart';
 import '../widgets/pc_link_ui.dart';
 import 'cloud_settings_screen.dart';
@@ -251,6 +252,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 if (mounted) setState(() {});
               },
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.backup_outlined),
+            title: const Text('Sao lưu & Khôi phục dữ liệu'),
+            subtitle: const Text(
+              'Xuất hoặc nhập toàn bộ phụ đề web, trang lưu, cài đặt & key (.zip)',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showBackupRestoreDialog(context),
           ),
           const Divider(height: 24),
           ExpansionTile(
