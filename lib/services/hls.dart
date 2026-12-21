@@ -64,14 +64,6 @@ Uri? pickAudioPlaylist(String playlist, Uri base, {String language = ''}) {
   return best;
 }
 
-/// Resolves a stream URL to the one ffmpeg should read audio from. Anything
-/// that is not an HLS master playlist is returned unchanged.
-Future<String> resolveAudioSource(
-  String url,
-  Map<String, String> headers, {
-  String language = '',
-}) async => (await resolveAudioStream(url, headers, language: language)).$1;
-
 const _mediaExtensions = [
   '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.flv', '.ts', //
   '.mp3', '.m4a', '.aac', '.wav',

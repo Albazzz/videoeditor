@@ -49,10 +49,17 @@ class GroupedActionItem {
 
 /// Named group of [GroupedActionItem]s; empty groups are hidden automatically.
 class GroupedActionSection {
-  const GroupedActionSection({required this.title, required this.items});
+  const GroupedActionSection({
+    required this.title,
+    required this.items,
+    this.actionLabel,
+    this.onAction,
+  });
 
   final String title;
   final List<GroupedActionItem> items;
+  final String? actionLabel;
+  final FutureOr<void> Function()? onAction;
 }
 
 bool _useDesktopDialog(BuildContext context) {
@@ -225,13 +232,38 @@ class _GroupedActionsBody extends StatelessWidget {
           for (var g = 0; g < groups.length; g++) ...[
             if (g > 0) const SizedBox(height: 12),
             Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 4),
-              child: Text(
-                groups[g].title,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: colors.primary,
-                  fontWeight: FontWeight.w600,
-                ),
+              padding: const EdgeInsets.only(left: 4, right: 4, bottom: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      groups[g].title,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (groups[g].actionLabel != null &&
+                      groups[g].onAction != null)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () =>
+                          Navigator.pop(context, groups[g].onAction),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        child: Text(
+                          groups[g].actionLabel!,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colors.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
             Material(

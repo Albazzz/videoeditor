@@ -3,8 +3,11 @@ import 'package:flutter/material.dart';
 import 'session_retry.dart';
 import '../models/cue.dart';
 import '../services/subtitle_session.dart';
+import '../services/subtitle_store.dart';
 import '../services/active_work.dart';
 import '../services/app_settings.dart';
+import '../services/bookmarks.dart';
+import '../services/openrouter_translator.dart';
 import 'common.dart';
 import 'context_approval_sheet.dart';
 import 'live_summary_sheet.dart';
@@ -179,7 +182,62 @@ Future<void> showSessionDetails(BuildContext context, SubtitleSession session) {
                                 videoId: session.videoId,
                                 filmContext: session.filmContext,
                                 language: session.language,
+                                title: session.audioTitle,
                                 currentCues: () => List.of(session.cues),
+                                onContextChanged: (nextContext) async {
+                                  // Ngoại lệ E8: lưu thẳng bối cảnh đã sửa/tóm tắt vào phiên & kho phụ đề.
+                                  session.updateFilmContextOnly(nextContext);
+                                  await ActiveWork.persist(session.videoId);
+                                  final latest =
+                                      await SubtitleStore.load(session.videoId);
+                                  if (latest != null) {
+                                    await SubtitleStore.save(
+                                      latest.withContext(nextContext),
+                                    );
+                                  }
+                                },
+                                onMetadataChanged: (meta) async {
+                                  session.applySummaryMetadata(meta);
+                                  await ActiveWork.persist(session.videoId);
+                                  final latest =
+                                      await SubtitleStore.load(session.videoId);
+                                  if (latest != null) {
+                                    final nextTitle =
+                                        !latest.userTitled &&
+                                            meta.suggestedTitle.isNotEmpty
+                                        ? meta.suggestedTitle
+                                        : latest.title;
+                                    final nextTags = mergeFilmTags(
+                                      latest.tags,
+                                      meta.suggestedTags,
+                                    );
+                                    await SubtitleStore.save(
+                                      latest.withMetadata(
+                                        filmContext: meta.filmContext,
+                                        title: nextTitle,
+                                        tags: nextTags,
+                                        aiTitled:
+                                            meta.suggestedTitle.isNotEmpty &&
+                                                !latest.userTitled
+                                            ? true
+                                            : latest.aiTitled,
+                                      ),
+                                    );
+                                    if (latest.page.startsWith('http') &&
+                                        ((!latest.userTitled &&
+                                                meta.suggestedTitle
+                                                    .isNotEmpty) ||
+                                            meta.suggestedTags.isNotEmpty)) {
+                                      await Bookmarks.applyAiMetadata(
+                                        latest.page,
+                                        suggestedTitle: !latest.userTitled
+                                            ? meta.suggestedTitle
+                                            : '',
+                                        suggestedTags: meta.suggestedTags,
+                                      );
+                                    }
+                                  }
+                                },
                                 onApply: (next) async {
                                   session.applyCues(next);
                                   await ActiveWork.persist(session.videoId);

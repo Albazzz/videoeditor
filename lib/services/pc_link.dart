@@ -73,6 +73,7 @@ class PcLink {
   Timer? _queueDebounce;
   bool _watching = false;
   bool _syncingQueue = false;
+  final _importedFailedLines = <String, int>{};
 
   Future<void> load() async {
     if (_loaded) return;
@@ -222,6 +223,22 @@ class PcLink {
       for (final f in supported)
         ActiveWork.stop(ActiveWork.find(f.id)?.session),
     ]);
+    Map<String, String> subFolders = const {};
+    try {
+      subFolders = await Bookmarks.subtitleFolders();
+    } catch (_) {}
+    Future<String> thumbFor(String id, String page) async {
+      try {
+        final bytes = await Bookmarks.loadThumb(
+          Bookmarks.subtitlePictureKey(id),
+          fallbackKey: page.isEmpty ? null : page,
+        );
+        if (bytes != null && bytes.isNotEmpty && bytes.length <= 512 * 1024) {
+          return base64Encode(bytes);
+        }
+      } catch (_) {}
+      return '';
+    }
     final latest = {for (final s in await SubtitleStore.summaries()) s.id: s};
     return [
       for (final f in supported)
@@ -265,6 +282,8 @@ class PcLink {
             userTitled: saved?.userTitled ?? info.userTitled,
             resummarize: resummarize || mode == 'retitle',
             replaceTags: replaceTags,
+            folder: subFolders[info.id] ?? '',
+            thumbnailBase64: await thumbFor(info.id, info.page),
           );
         }(),
     ];
@@ -345,6 +364,10 @@ class PcLink {
   /// Collects videos currently running or waiting in the phone's queue so
   /// they can be handed off to the paired computer.
   Future<List<PcPhoneQueueItem>> localQueueItems() async {
+    Map<String, String> subFolders = const {};
+    try {
+      subFolders = await Bookmarks.subtitleFolders();
+    } catch (_) {}
     final out = <PcPhoneQueueItem>[];
     final seen = <String>{};
     final cloud = CloudLibrary.instance;
@@ -386,6 +409,7 @@ class PcLink {
             covered: s.covered,
             tags: saved?.tags ?? const [],
             userTitled: saved?.userTitled ?? false,
+            folder: subFolders[work.id] ?? '',
           ),
           stage: s.stage,
           active: true,
@@ -439,6 +463,7 @@ class PcLink {
             covered: cov,
             tags: saved?.tags ?? const [],
             userTitled: saved?.userTitled ?? false,
+            folder: subFolders[w.id] ?? '',
           ),
           stage: w.label,
           active: false,
@@ -539,19 +564,27 @@ class PcLink {
           if (s.state == PcJobState.done ||
               (s.state == PcJobState.failed &&
                   s.lines > 0 &&
-                  !s.detail.contains('Thử lại sau 20 phút')))
+                  !s.detail.contains('Thử lại sau 20 phút') &&
+                  _importedFailedLines[s.id] != s.lines))
             s,
       ];
+      for (final s in list) {
+        if (s.state != PcJobState.failed) _importedFailedLines.remove(s.id);
+      }
       final gone = <String>[];
       for (final s in finished) {
         final theirs = await client.result(s.id);
         if (theirs != null) {
           await importResult(theirs);
+          if (s.state == PcJobState.failed) _importedFailedLines[s.id] = s.lines;
           home++;
         }
         // Keep failed expired-link jobs in the PC queue so the user can open
         // the page directly on the computer to refresh the link.
-        if (!needsRelink(s)) gone.add(s.id);
+        if (!needsRelink(s)) {
+          gone.add(s.id);
+          _importedFailedLines.remove(s.id);
+        }
       }
       // The computer no longer knows these (restarted, cleared).
       final known = {for (final s in list) s.id};
@@ -633,7 +666,13 @@ class PcLink {
         duration: link.duration,
       );
       if (ok) {
-        _needsPhone.remove(id);
+        if (_needsPhone.remove(id)) {
+          await (await SharedPreferences.getInstance()).setStringList(
+            'pcNeedsPhone',
+            _needsPhone.toList(),
+          );
+        }
+        _importedFailedLines.remove(id);
         AppLog.i('máy tính', 'Đã gửi link mới cho máy tính ($id)');
         unawaited(refresh());
       }

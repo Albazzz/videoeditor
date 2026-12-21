@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/cue.dart';
 import 'subtitle_store.dart';
 import 'active_work.dart';
+import 'bookmarks.dart';
 import 'watch_position.dart';
 
 const _videoExt = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.ts'};
@@ -80,11 +81,11 @@ class VideoLibrary {
     }
   }
 
-  /// Moves a video (and its subtitles) into or out of the vault.
+  /// Moves a video (and its subtitles, watch position, folder & thumb) into
+  /// or out of the vault.
   static Future<void> setHidden(VideoItem item, bool hidden) async {
-    await ActiveWork.stop(
-      ActiveWork.find('file:${item.file.absolute.path}')?.session,
-    );
+    final oldKey = 'file:${item.file.absolute.path}';
+    await ActiveWork.stop(ActiveWork.find(oldKey)?.session);
     final dir = await _dir(hidden);
     final target = await _freePath(dir, item.name);
     final srt = item.srtFile;
@@ -94,6 +95,22 @@ class VideoLibrary {
     }
     if (await item.subtitleDataFile.exists()) {
       await _move(item.subtitleDataFile, '$target.subs.json');
+    }
+    final newKey = 'file:${File(target).absolute.path}';
+    await WatchPosition.move(oldKey, newKey);
+    try {
+      final folders = await Bookmarks.subtitleFolders();
+      final folder = folders[oldKey];
+      if (folder != null && folder.isNotEmpty) {
+        await Bookmarks.moveSubtitles([newKey], folder);
+        await Bookmarks.moveSubtitles([oldKey], '');
+      }
+      await Bookmarks.migrateThumb(
+        Bookmarks.subtitlePictureKey(oldKey),
+        Bookmarks.subtitlePictureKey(newKey),
+      );
+    } catch (_) {
+      // Unit tests without widget binding may not init SharedPreferences.
     }
   }
 
@@ -174,6 +191,11 @@ class VideoLibrary {
       duration: (data['duration'] as num?)?.toDouble() ?? 0,
       complete: data['complete'] as bool? ?? true,
       imported: data['imported'] == true,
+      filmContext: data['filmContext'] as String? ?? '',
+      tags: [
+        for (final t in data['tags'] as List? ?? const []) '$t',
+      ],
+      speed: (data['speed'] as num?)?.toDouble() ?? 1,
     );
   }
 
@@ -204,6 +226,9 @@ class VideoLibrary {
     double? duration,
     bool? complete,
     bool? imported,
+    String? filmContext,
+    List<String>? tags,
+    double? speed,
   }) {
     final copy = List.of(cues);
     final ranges = covered == null
@@ -216,6 +241,12 @@ class VideoLibrary {
     ) async {
       if (!await item.file.exists()) return;
       final old = await _subtitleData(item);
+      final nextContext = filmContext ?? (old?['filmContext'] as String? ?? '');
+      final nextTags = tags ??
+          [
+            for (final t in old?['tags'] as List? ?? const []) '$t',
+          ];
+      final nextSpeed = speed ?? ((old?['speed'] as num?)?.toDouble() ?? 1);
       final tmp = File('${item.subtitleDataFile.path}.tmp');
       await tmp.writeAsString(
         jsonEncode({
@@ -224,6 +255,9 @@ class VideoLibrary {
           'duration': duration ?? old?['duration'] ?? 0,
           'complete': complete ?? old?['complete'] ?? true,
           'imported': imported ?? old?['imported'] ?? false,
+          if (nextContext.isNotEmpty) 'filmContext': nextContext,
+          if (nextTags.isNotEmpty) 'tags': nextTags,
+          if (nextSpeed != 1) 'speed': nextSpeed,
           'cues': [
             for (final c in copy) [c.start, c.end, c.text, c.source],
           ],

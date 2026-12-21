@@ -310,3 +310,158 @@ String guessLanguage(Iterable<String> lines) {
   }
   return bestLang;
 }
+
+const _languageAliases = <String, String>{
+  'cn': 'zh',
+  'chs': 'zh',
+  'cht': 'zh',
+  'zh-cn': 'zh',
+  'zh-tw': 'zh',
+  'zh-hk': 'zh',
+  'zh-sg': 'zh',
+  'zh-hans': 'zh',
+  'zh-hant': 'zh',
+  'yue': 'zh',
+  'mandarin': 'zh',
+  'cantonese': 'zh',
+  'chinese': 'zh',
+  'jp': 'ja',
+  'jpn': 'ja',
+  'japanese': 'ja',
+  'kr': 'ko',
+  'kor': 'ko',
+  'korean': 'ko',
+  'eng': 'en',
+  'english': 'en',
+  'vn': 'vi',
+  'vie': 'vi',
+  'vietnamese': 'vi',
+  'fil': 'tl',
+  'filipino': 'tl',
+  'tagalog': 'tl',
+  'thai': 'th',
+  'indonesian': 'id',
+  'malay': 'ms',
+  'hindi': 'hi',
+  'spanish': 'es',
+  'portuguese': 'pt',
+  'french': 'fr',
+  'german': 'de',
+  'italian': 'it',
+  'russian': 'ru',
+  'ukrainian': 'uk',
+  'arabic': 'ar',
+  'turkish': 'tr',
+  'persian': 'fa',
+  'farsi': 'fa',
+  'hebrew': 'he',
+  'greek': 'el',
+  'polish': 'pl',
+  'dutch': 'nl',
+  'swedish': 'sv',
+  'nb': 'no',
+  'nn': 'no',
+  'norwegian': 'no',
+  'danish': 'da',
+  'finnish': 'fi',
+  'czech': 'cs',
+  'slovak': 'sk',
+  'hungarian': 'hu',
+  'romanian': 'ro',
+  'bulgarian': 'bg',
+  'croatian': 'hr',
+  'slovenian': 'sl',
+  'lithuanian': 'lt',
+  'latvian': 'lv',
+  'estonian': 'et',
+  'belarusian': 'be',
+  'macedonian': 'mk',
+  'albanian': 'sq',
+  'georgian': 'ka',
+  'bengali': 'bn',
+  'tamil': 'ta',
+  'telugu': 'te',
+  'kannada': 'kn',
+  'marathi': 'mr',
+  'gujarati': 'gu',
+  'urdu': 'ur',
+  'swahili': 'sw',
+  'afrikaans': 'af',
+  'catalan': 'ca',
+  'galician': 'gl',
+  'welsh': 'cy',
+  'irish': 'ga',
+  'icelandic': 'is',
+  'maltese': 'mt',
+  'haitian': 'ht',
+  'esperanto': 'eo',
+};
+
+/// Picks up to [maxLines] representative subtitle lines spread across the file
+/// (start, middle, end) so AI language detection sees real dialogue rather than
+/// only opening credits or song lyrics.
+List<String> sampleLinesForDetection(List<Cue> cues, {int maxLines = 18}) {
+  final nonEmpty = <String>[];
+  for (final c in cues) {
+    final t = c.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (t.isNotEmpty) {
+      nonEmpty.add(t.length > 140 ? t.substring(0, 140) : t);
+    }
+  }
+  if (nonEmpty.length <= maxLines) return nonEmpty;
+  final out = <String>[];
+  final step = (nonEmpty.length - 1) / (maxLines - 1);
+  for (var i = 0; i < maxLines; i++) {
+    out.add(nonEmpty[(i * step).round().clamp(0, nonEmpty.length - 1)]);
+  }
+  return out;
+}
+
+/// Parses an AI language detection reply into a valid key from
+/// [kSubtitleLanguages], or null if unrecognized.
+String? parseSubtitleLanguageCode(String raw) {
+  var cleaned = raw.trim();
+  if (cleaned.isEmpty) return null;
+  // Unwrap fenced JSON/markdown if returned by an LLM.
+  cleaned = cleaned
+      .replaceAll(RegExp(r'^```[a-zA-Z]*\s*'), '')
+      .replaceAll(RegExp(r'\s*```$'), '')
+      .trim();
+  try {
+    final decoded = jsonDecode(cleaned);
+    if (decoded is Map) {
+      for (final key in const ['language', 'lang', 'code']) {
+        final v = decoded[key];
+        if (v is String && v.trim().isNotEmpty) {
+          cleaned = v.trim();
+          break;
+        }
+      }
+    } else if (decoded is String) {
+      cleaned = decoded.trim();
+    }
+  } catch (_) {}
+
+  final lower = cleaned.toLowerCase();
+  if (kSubtitleLanguages.containsKey(lower)) return lower;
+  if (_languageAliases.containsKey(lower)) return _languageAliases[lower];
+
+  // Extract subtag-bearing codes like "zh-CN", "ja", or "(fr)".
+  for (final match in RegExp(r'\b([a-z]{2,3}(?:-[a-z]{2,4})?)\b').allMatches(lower)) {
+    final token = match.group(1)!;
+    if (kSubtitleLanguages.containsKey(token)) return token;
+    if (_languageAliases.containsKey(token)) return _languageAliases[token];
+    final base = token.split('-').first;
+    if (kSubtitleLanguages.containsKey(base)) return base;
+    if (_languageAliases.containsKey(base)) return _languageAliases[base];
+  }
+
+  for (final e in kSubtitleLanguages.entries) {
+    final label = e.value.replaceFirst(' (không cần dịch)', '').toLowerCase();
+    if (lower.contains(label)) return e.key;
+  }
+  for (final e in _languageAliases.entries) {
+    if (e.key.length >= 4 && lower.contains(e.key)) return e.value;
+  }
+  return null;
+}

@@ -20,6 +20,7 @@ class ActiveWork {
     this.saver,
     this.onSave,
     this.hidden = false,
+    this.autoFinish = true,
   });
 
   /// Store id of the page or library file (see SubtitleStore.idFor).
@@ -29,6 +30,7 @@ class ActiveWork {
   final SessionSaver? saver;
   final Future<void> Function(SubtitleSession)? onSave;
   final bool hidden;
+  final bool autoFinish;
   bool _finishing = false;
   Future<void> _saving = Future.value();
   Timer? _saveTimer;
@@ -50,7 +52,8 @@ class ActiveWork {
       _savedWaitingForAudio = true;
       unawaited(_persist(force: true));
     }
-    if (session.readyToFinish &&
+    if (autoFinish &&
+        session.readyToFinish &&
         !_finishing &&
         !_stopping.containsKey(session)) {
       _finishing = true;
@@ -93,9 +96,8 @@ class ActiveWork {
         if (onDisk == null || onDisk.cues.isEmpty) {
           await SubtitleStore.delete(id);
         }
-      } else if (saver != null) {
-        await Bookmarks.moveSubtitles([id], '');
       }
+      // Ngoại lệ E4: giữ nguyên thư mục đã xếp khi hoàn tất thay vì tự xoá về gốc.
       if (session.stopped || !_running.containsKey(session)) return;
       _completedSessions[session] = true;
       BackgroundSubtitles.instance.finish(session);
@@ -220,6 +222,7 @@ class ActiveWork {
     SessionSaver? saver,
     Future<void> Function(SubtitleSession)? onSave,
     bool hidden = false,
+    bool autoFinish = true,
   }) {
     if (_running.containsKey(session)) return;
     if (find(id) != null) throw StateError('Video đã có phiên dịch: $id');
@@ -241,6 +244,7 @@ class ActiveWork {
       saver: saver,
       onSave: onSave,
       hidden: hidden,
+      autoFinish: autoFinish,
     );
     _running[session] = work;
     BackgroundSubtitles.instance.begin(session);
@@ -248,10 +252,12 @@ class ActiveWork {
     _noteUnfinished(work);
     if (!hidden) unawaited(saver?.keepPlace());
     session.addListener(work._listener);
-    work._saveTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => unawaited(work._persist()),
-    );
+    if (onSave != null || saver == null) {
+      work._saveTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => unawaited(work._persist()),
+      );
+    }
     work._changed();
     all.value = List.unmodifiable(_running.values);
     current.value = work;

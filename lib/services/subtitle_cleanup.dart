@@ -20,16 +20,16 @@ int compareBestSubtitle(SubsInfo a, SubsInfo b) {
   return b.updated.compareTo(a.updated);
 }
 
-bool _sameCleanableVideo(SubsInfo a, SubsInfo b) {
-  if (differentMediaSource(a.source, b.source)) return false;
-  final ta = titleKey(a.pageTitle);
-  final tb = titleKey(b.pageTitle);
-  if (ta.isNotEmpty && tb.isNotEmpty && ta != tb) return false;
-  if (a.duration > 0 && b.duration > 0 && (a.duration - b.duration).abs() > 5) {
-    return false;
-  }
-  return true;
-}
+bool _sameCleanableVideo(SubsInfo a, SubsInfo b) => sameFilm(
+  page: a.page,
+  duration: a.duration,
+  title: a.pageTitle,
+  source: a.source,
+  otherPage: b.page,
+  otherDuration: b.duration,
+  otherTitle: b.pageTitle,
+  otherSource: b.source,
+);
 
 class DuplicateSubtitleGroup {
   const DuplicateSubtitleGroup({required this.kept, required this.extras});

@@ -205,15 +205,28 @@ class AudioFeed {
         }
         output = await done.future.timeout(
           const Duration(seconds: 8),
-          onTimeout: () => null,
+          onTimeout: () {
+            final sid = _probeSessionId;
+            if (sid != null) unawaited(FFmpegKit.cancel(sid));
+            return null;
+          },
         );
         _probeSessionId = null;
       } else {
-        final r = await Process.run(
-          'ffprobe',
-          probeArgs,
-        ).timeout(const Duration(seconds: 8));
-        if (r.exitCode == 0) output = '${r.stdout}';
+        final proc = await Process.start('ffprobe', probeArgs);
+        try {
+          final stdoutFuture = utf8.decodeStream(proc.stdout);
+          final code = await proc.exitCode.timeout(
+            const Duration(seconds: 8),
+            onTimeout: () {
+              proc.kill();
+              return -1;
+            },
+          );
+          if (code == 0) output = await stdoutFuture;
+        } finally {
+          proc.kill();
+        }
       }
       if (_stopped || output == null || output.trim().isEmpty) return false;
       final parsed = _parseProbeOutput(output);

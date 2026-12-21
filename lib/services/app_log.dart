@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -115,7 +116,6 @@ class AppLog {
       File(path).writeAsStringSync(
         '${sanitize(line)}\n',
         mode: FileMode.append,
-        flush: true,
       );
     } catch (_) {}
   }
@@ -131,14 +131,21 @@ class AppLog {
     r'Bearer\s+[A-Za-z0-9._~+/=-]+',
     caseSensitive: false,
   );
-  static final _apiKey = RegExp(r'\b(?:sk-or-v1-|vck_|sk-)[A-Za-z0-9_-]{8,}');
+  static final _apiKey = RegExp(
+    r'\b(?:sk-or-v1-|vck_|sk-|AIza|xai-|gsk_|nvapi-|r8_)[A-Za-z0-9_-]{8,}',
+  );
   static final _header = RegExp(
     r'''\b(cookie|set-cookie|authorization|proxy-authorization|referer|user-agent|origin)["']?\s*[:=]\s*[^\n}]*''',
     caseSensitive: false,
   );
   static final _secretParam = RegExp(
     r'\b(auth_key|hash|token|access_token|signature|x-signature|sig|key|'
-    r'api_key|apikey|expires|x-expires|lk3s|password)=[^&\s"\x27]+',
+    r'api_key|apikey|summary_key|summarykey|secret_access_key|access_key_id|'
+    r'expires|x-expires|lk3s|password)=[^&\s"\x27]+',
+    caseSensitive: false,
+  );
+  static final _jsonSecret = RegExp(
+    r'''["'](apiKey|summaryKey|secretAccessKey|accessKeyId|pcCode|token|password)["']\s*:\s*["'][^"']+["']''',
     caseSensitive: false,
   );
 
@@ -151,6 +158,7 @@ class AppLog {
       .replaceAllMapped(_relaySecret, (m) => '${m[1]}***${m[2]}')
       .replaceAll(_bearer, 'Bearer ***')
       .replaceAll(_apiKey, '***')
+      .replaceAllMapped(_jsonSecret, (m) => '"${m[1]}":"***"')
       .replaceAllMapped(_header, (m) => '${m[1]}: ***')
       .replaceAllMapped(_secretParam, (m) => '${m[1]}=***');
 }

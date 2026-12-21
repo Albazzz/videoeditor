@@ -1,9 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:video/models/subtitle_file.dart';
 import 'package:video/models/cue.dart';
+import 'package:video/services/app_settings.dart';
+import 'package:video/services/openrouter_translator.dart';
 import 'package:video/widgets/subtitle_import.dart';
 
 void main() {
@@ -154,5 +160,140 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Primero
     final later = shiftCues(cues, 1.5);
     expect(later.first.start, closeTo(1.7, 1e-9));
     expect(later.last.end, 3.5);
+  });
+
+  group('AI language detection', () {
+    test('parses raw ISO, BCP-47, JSON, and language names', () {
+      expect(parseSubtitleLanguageCode('ja'), 'ja');
+      expect(parseSubtitleLanguageCode('zh-CN'), 'zh');
+      expect(
+        parseSubtitleLanguageCode('```json\n{"language": "fr"}\n```'),
+        'fr',
+      );
+      expect(parseSubtitleLanguageCode('Detected language: Korean (ko)'), 'ko');
+      expect(parseSubtitleLanguageCode('Tiếng Nhật'), 'ja');
+      expect(parseSubtitleLanguageCode('unknown-gibberish'), isNull);
+    });
+
+    test(
+      'detectSubtitleLanguageWithAi queries AI model with sampled lines',
+      () async {
+        late Map<String, dynamic> sentBody;
+        final client = MockClient((req) async {
+          sentBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': 'ja'},
+                },
+              ],
+            }),
+            200,
+          );
+        });
+        final summarizer = OpenRouterTranslator(
+          apiKey: 'k',
+          model: 'm',
+          client: client,
+        );
+        addTearDown(summarizer.dispose);
+
+        final cues = [
+          for (var i = 0; i < 30; i++)
+            Cue(
+              start: i.toDouble(),
+              end: i + 0.8,
+              text: i == 29 ? '最後のセリフです' : 'Line $i',
+            ),
+        ];
+        final detected = await detectSubtitleLanguageWithAi(
+          cues,
+          summarizer: summarizer,
+        );
+        expect(detected, 'ja');
+        final userMsg = (sentBody['messages'] as List).last['content'] as String;
+        expect(userMsg, contains('Line 0'));
+        expect(userMsg, contains('最後のセリフです'));
+      },
+    );
+
+    testWidgets(
+      'SubtitleImportSheet updates language & translation switch from AI unless manually changed',
+      (tester) async {
+        final previousEngine = appSettings.translateEngine;
+        final previousKey = appSettings.openRouterKey;
+        appSettings.translateEngine = 'openrouter';
+        appSettings.openRouterKey = 'test';
+        addTearDown(() {
+          appSettings.translateEngine = previousEngine;
+          appSettings.openRouterKey = previousKey;
+        });
+
+        final completer = Completer<String?>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SubtitleImportSheet(
+                fileName: 'sample.srt',
+                cues: const [
+                  Cue(start: 0, end: 1, text: 'La la la'),
+                  Cue(start: 1, end: 2, text: 'Hmm...'),
+                ],
+                detectLanguage: (_) => completer.future,
+              ),
+            ),
+          ),
+        );
+        expect(
+          find.textContaining('Đang nhận diện ngôn ngữ bằng AI'),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+          isTrue,
+        );
+
+        completer.complete('vi');
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('AI nhận diện: Tiếng Việt'), findsOneWidget);
+        expect(
+          tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+          isFalse,
+        );
+
+        // If user manually selects a language before AI finishes, AI keeps user's choice.
+        final lateAi = Completer<String?>();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SubtitleImportSheet(
+                key: const ValueKey('manual-override'),
+                fileName: 'sample2.srt',
+                cues: const [
+                  Cue(start: 0, end: 1, text: 'Hello'),
+                ],
+                detectLanguage: (_) => lateAi.future,
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.byType(DropdownButton<String>));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        final thaiItem = find.text('Tiếng Thái').last;
+        await tester.ensureVisible(thaiItem);
+        await tester.tap(thaiItem);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        lateAi.complete('fr');
+        await tester.pumpAndSettle();
+
+        expect(find.text('Tiếng Thái'), findsWidgets);
+        expect(find.text('Tiếng Pháp'), findsNothing);
+      },
+    );
   });
 }

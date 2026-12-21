@@ -179,13 +179,15 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       return;
     }
     final cues = widget.currentCues();
+    // Yêu cầu F6: phụ đề nhập từ file (hoặc .srt sẵn có) vẫn tóm tắt bối cảnh được kể cả khi Cue.source trống.
     final lines = [
       for (final c in cues)
-        if (c.source.trim().isNotEmpty) c.source.trim(),
+        if ((c.source.trim().isNotEmpty ? c.source : c.text).trim().isNotEmpty)
+          (c.source.trim().isNotEmpty ? c.source : c.text).trim(),
     ];
     if (lines.isEmpty) {
       await t.dispose();
-      setState(() => _localError = 'Chưa có lời gốc để tóm tắt.');
+      setState(() => _localError = 'Chưa có câu thoại để tóm tắt.');
       return;
     }
     setState(() {

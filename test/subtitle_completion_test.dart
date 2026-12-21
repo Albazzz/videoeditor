@@ -102,7 +102,7 @@ void main() {
   }
 
   test(
-    'finishes only after translation and final save; keeps audio and unclassifies',
+    'finishes only after translation and final save; keeps audio and folder (E4)',
     () async {
       final engine = _Translator()
         ..preparation = Completer<void>()
@@ -135,7 +135,8 @@ void main() {
       expect(ActiveWork.stopped.value.where((w) => w.id == 'A'), isEmpty);
       expect(session.stopped, false);
       expect((await SubtitleStore.load('A'))!.cues.single.text, 'Xin chào');
-      expect((await Bookmarks.subtitleFolders())['A'], isNull);
+      // Ngoại lệ E4: giữ nguyên thư mục đã xếp khi phiên làm phụ đề xong.
+      expect((await Bookmarks.subtitleFolders())['A'], 'Phim');
       final retained = (await audio.list()).single;
       expect(retained.bytes, 4);
       expect(retained.completed, true);

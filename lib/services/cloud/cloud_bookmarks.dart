@@ -58,7 +58,8 @@ class CloudBookmarks {
             folder: 'Cloud',
             onlyIfMissing: true,
           );
-      if (bookmark.title != video.name) {
+      // Ngoại lệ E9: không ghi đè tiêu đề Cloud khi người dùng đã tự đặt tên.
+      if (!bookmark.userTitled && bookmark.title != video.name) {
         await Bookmarks.update(video.page, title: video.name);
       }
     }

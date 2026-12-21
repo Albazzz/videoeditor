@@ -5,19 +5,30 @@ import '../services/app_settings.dart';
 import '../services/model_store.dart';
 import '../services/subtitle_store.dart';
 
-void toast(BuildContext context, String message) {
-  if (!appSettings.bottomNotifications) return;
-  showAppSnackBar(context, SnackBar(content: Text(message)));
+void toast(BuildContext context, String message, {bool important = false}) {
+  final isError =
+      important ||
+      message.contains('Lỗi') ||
+      message.contains('lỗi') ||
+      message.contains('Không ') ||
+      message.contains('Chưa ') ||
+      message.contains('thất bại');
+  if (!isError && !appSettings.bottomNotifications) return;
+  showAppSnackBar(context, SnackBar(content: Text(message)), important: isError);
 }
 
-/// Shows a floating bottom [SnackBar] only when [AppSettings.bottomNotifications]
-/// is enabled.
+void toastError(BuildContext context, String message) =>
+    toast(context, message, important: true);
+
+/// Shows a floating bottom [SnackBar]. Non-error notifications obey
+/// [AppSettings.bottomNotifications]; important error banners still show.
 void showAppSnackBar(
   BuildContext context,
   SnackBar snackBar, {
   bool replace = true,
+  bool important = false,
 }) {
-  if (!appSettings.bottomNotifications) return;
+  if (!important && !appSettings.bottomNotifications) return;
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
   if (replace) messenger.hideCurrentSnackBar();
@@ -39,6 +50,36 @@ void toggleBottomNotifications(BuildContext context) {
   }
 }
 
+Future<bool> confirmShortVideoIfNeeded(
+  BuildContext context,
+  double duration, {
+  bool webSource = true,
+}) async {
+  // Ngoại lệ E1: cảnh báo <90s áp dụng thống nhất cho nguồn web ở cả Browser và Player.
+  if (!webSource || duration <= 0 || duration >= 90) return true;
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Có thể là quảng cáo'),
+      content: Text(
+        'Video đang chạy chỉ dài ${duration.round()} giây, nhiều khả năng '
+        'là quảng cáo trước phim. Đợi phim chính chạy rồi thử lại.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Vẫn làm'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Đợi phim'),
+        ),
+      ],
+    ),
+  );
+  return go == true;
+}
+
 String formatTime(double seconds) {
   final s = seconds.isFinite && seconds > 0 ? seconds.floor() : 0;
   String two(int v) => v.toString().padLeft(2, '0');
@@ -53,30 +94,49 @@ Future<String?> askKey(
   BuildContext context,
   String title, {
   String label = 'Key',
-}) {
-  final controller = TextEditingController();
-  return showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        obscureText: true,
-        decoration: InputDecoration(labelText: label),
-        onSubmitted: (v) => Navigator.pop(context, v),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Huỷ'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, controller.text),
-          child: const Text('OK'),
-        ),
-      ],
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _AskKeyDialog(title: title, label: label),
+);
+
+class _AskKeyDialog extends StatefulWidget {
+  const _AskKeyDialog({required this.title, required this.label});
+  final String title;
+  final String label;
+
+  @override
+  State<_AskKeyDialog> createState() => _AskKeyDialogState();
+}
+
+class _AskKeyDialogState extends State<_AskKeyDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      obscureText: true,
+      decoration: InputDecoration(labelText: widget.label),
+      onSubmitted: (v) => Navigator.pop(context, v),
     ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Huỷ'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text),
+        child: const Text('OK'),
+      ),
+    ],
   );
 }
 

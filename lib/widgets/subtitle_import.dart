@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,32 +9,107 @@ import 'package:path/path.dart' as p;
 import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/app_settings.dart';
+import '../services/batch_retranslate.dart';
+import '../services/openrouter_translator.dart';
 import '../services/translator.dart';
 import 'common.dart';
 import 'picture_picker.dart';
 
-/// Subtitles read from a file, translated to Vietnamese when asked.
+typedef AiLanguageDetector = Future<String?> Function(List<Cue> cues);
+
+/// Uses the configured AI model to identify the subtitle language code from
+/// [kSubtitleLanguages] using representative lines from [cues]. Returns null
+/// when AI is unconfigured or cannot determine the language.
+Future<String?> detectSubtitleLanguageWithAi(
+  List<Cue> cues, {
+  OpenRouterTranslator? summarizer,
+}) async {
+  final sample = sampleLinesForDetection(cues);
+  if (sample.isEmpty) return null;
+  final ai = summarizer ?? Translator.createSummarizer();
+  if (ai == null) return null;
+  final instruction =
+      'Identify the main spoken language of these subtitle lines. '
+      'Reply with ONLY one ISO language code from: '
+      '${kSubtitleLanguages.keys.join(", ")}. '
+      'Do not include any explanation or punctuation.';
+  try {
+    final reply = await ai
+        .askModel(
+          instruction,
+          {'lines': sample},
+          tokens: 40,
+          modelOverride: ai.summaryModel,
+          providerOverride: ai.summaryProvider,
+          apiKeyOverride: ai.summaryApiKey,
+          endpointOverride: ai.summaryEndpoint,
+        )
+        .timeout(const Duration(seconds: 12));
+    return parseSubtitleLanguageCode(reply);
+  } catch (_) {
+    return null;
+  } finally {
+    if (summarizer == null) await ai.dispose();
+  }
+}
+
+/// Queues non-blocking background translation (and AI summary/metadata when
+/// configured) for an already-saved imported subtitle entry or local video.
+void enqueueImportedSubtitleTranslation(
+  String videoId, {
+  void Function(String? error)? onDone,
+}) {
+  BatchRetranslate.enqueue(
+    [videoId],
+    resummarize: true,
+    requireSummary: false,
+    replaceExisting: true,
+    onFilmDone: onDone == null ? null : (_, err) => onDone(err),
+  );
+}
+
+/// Queues non-blocking AI context, title & tag generation for an imported
+/// subtitle file whose lines do not need translation (e.g. already Vietnamese).
+void enqueueImportedSubtitleContextOnly(
+  String videoId, {
+  void Function(String? error)? onDone,
+}) {
+  BatchRetranslate.enqueueRetitle(
+    [videoId],
+    replaceTags: false,
+    onFilmDone: onDone == null ? null : (_, err) => onDone(err),
+  );
+}
+
+/// Subtitles read from a file, ready to be used immediately or translated
+/// asynchronously in the background.
 class ImportedSubtitles {
   const ImportedSubtitles({
     required this.cues,
     required this.language,
     required this.fileName,
     this.picture,
+    this.translateInBackground = false,
+    this.summarizeContextInBackground = false,
   });
 
-  /// [Cue.text] is Vietnamese (or the original when not translated),
-  /// [Cue.source] the line as written in the file.
+  /// [Cue.text] is initially the original line when [translateInBackground] is
+  /// true (and [Cue.source] preserves it for background translation).
   final List<Cue> cues;
   final String language;
   final String fileName;
   final Uint8List? picture;
+  final bool translateInBackground;
+  final bool summarizeContextInBackground;
 }
 
-/// Lets the user pick a subtitle file, check its language and translate it.
+/// Lets the user pick a subtitle file, check/auto-detect its language with AI,
+/// and choose whether to translate it to Vietnamese in the background.
 /// Returns null when cancelled.
 Future<ImportedSubtitles?> importSubtitleFile(
   BuildContext context, {
   CapturePicture? capture,
+  AiLanguageDetector? detectLanguage,
 }) async {
   // Any type: iOS greys out .srt/.ass when filtering by extension.
   final picked = await FilePicker.pickFiles(type: FileType.any);
@@ -68,28 +144,31 @@ Future<ImportedSubtitles?> importSubtitleFile(
     return null;
   }
 
-  final choice = await showModalBottomSheet<(String, bool, Uint8List?)>(
+  final choice = await showModalBottomSheet<(String, bool, Uint8List?, bool)>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) =>
-        _ImportSheet(fileName: p.basename(path), cues: cues, capture: capture),
+    builder: (_) => SubtitleImportSheet(
+      fileName: p.basename(path),
+      cues: cues,
+      capture: capture,
+      detectLanguage: detectLanguage,
+    ),
   );
   if (choice == null || !context.mounted) return null;
-  final (language, translate, picture) = choice;
+  final (language, translate, picture, summarizeContext) = choice;
 
-  final result = !translate
-      ? [
-          for (final c in cues)
-            Cue(start: c.start, end: c.end, text: c.text, source: c.text),
-        ]
-      : await translateImportedCues(context, cues, language);
-  if (result == null) return null;
+  final rawCues = [
+    for (final c in cues)
+      Cue(start: c.start, end: c.end, text: c.text, source: c.text),
+  ];
   return ImportedSubtitles(
-    cues: result,
+    cues: rawCues,
     language: language,
     fileName: p.basename(path),
     picture: picture,
+    translateInBackground: translate,
+    summarizeContextInBackground: !translate && summarizeContext,
   );
 }
 
@@ -118,25 +197,65 @@ List<Cue> shiftCues(List<Cue> cues, double seconds) => [
       ),
 ];
 
-class _ImportSheet extends StatefulWidget {
-  const _ImportSheet({
+/// Modal bottom sheet allowing the user to review the subtitle language
+/// (heuristic + AI detection), toggle background translation, and attach a
+/// thumbnail before importing.
+class SubtitleImportSheet extends StatefulWidget {
+  const SubtitleImportSheet({
+    super.key,
     required this.fileName,
     required this.cues,
     this.capture,
+    this.detectLanguage,
   });
   final CapturePicture? capture;
   final String fileName;
   final List<Cue> cues;
+  final AiLanguageDetector? detectLanguage;
 
   @override
-  State<_ImportSheet> createState() => _ImportSheetState();
+  State<SubtitleImportSheet> createState() => _SubtitleImportSheetState();
 }
 
-class _ImportSheetState extends State<_ImportSheet> {
+class _SubtitleImportSheetState extends State<SubtitleImportSheet> {
   Uint8List? _picture;
   bool _pictureBusy = false;
   late String _language = guessLanguage(widget.cues.map((c) => c.text));
   late bool _translate = _language != 'vi';
+  late bool _summarizeContext =
+      appSettings.filmPlanning &&
+      (appSettings.resolveSummaryTarget()?.configured ?? false);
+  bool _aiDetecting = false;
+  String? _aiDetectedLanguage;
+  bool _userPickedLanguage = false;
+  bool _userToggledTranslate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_detectLanguage());
+  }
+
+  Future<void> _detectLanguage() async {
+    final canUseAi =
+        widget.detectLanguage != null ||
+        (appSettings.resolveSummaryTarget()?.configured ?? false);
+    if (!canUseAi) return;
+    _aiDetecting = true;
+    final detector = widget.detectLanguage ?? detectSubtitleLanguageWithAi;
+    final detected = await detector(widget.cues);
+    if (!mounted) return;
+    setState(() {
+      _aiDetecting = false;
+      if (detected != null && kSubtitleLanguages.containsKey(detected)) {
+        _aiDetectedLanguage = detected;
+        if (!_userPickedLanguage) {
+          _language = detected;
+          if (!_userToggledTranslate) _translate = detected != 'vi';
+        }
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -192,6 +311,7 @@ class _ImportSheetState extends State<_ImportSheet> {
                           DropdownMenuItem(value: e.key, child: Text(e.value)),
                       ],
                       onChanged: (v) => setState(() {
+                        _userPickedLanguage = true;
                         _language = v!;
                         _translate = v != 'vi';
                       }),
@@ -199,10 +319,32 @@ class _ImportSheetState extends State<_ImportSheet> {
                   ),
                 ],
               ),
-              Text(
-                'App đoán ngôn ngữ từ nội dung, sai thì chọn lại.',
-                style: theme.textTheme.bodySmall,
-              ),
+              if (_aiDetecting)
+                Row(
+                  children: [
+                    const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Đang nhận diện ngôn ngữ bằng AI…',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(
+                  _aiDetectedLanguage != null
+                      ? 'AI nhận diện: '
+                            '${kSubtitleLanguages[_aiDetectedLanguage] ?? _aiDetectedLanguage} '
+                            '($_aiDetectedLanguage) — sai có thể chọn lại.'
+                      : 'App đoán ngôn ngữ từ nội dung, sai thì chọn lại.',
+                  style: theme.textTheme.bodySmall,
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Dịch sang tiếng Việt'),
@@ -212,14 +354,29 @@ class _ImportSheetState extends State<_ImportSheet> {
                       : _language == 'vi'
                       ? 'Phụ đề đã là tiếng Việt'
                       : appSettings.useCloud
-                      ? 'Dịch qua ${Translator.label}'
-                      : 'Dịch ngay trên máy, lần đầu tải gói dịch ~30 MB',
+                      ? 'Dịch ngầm qua ${Translator.label} (có thể rời trang ngay)'
+                      : 'Dịch ngầm trên máy (lần đầu tải gói ~30 MB)',
                 ),
                 value: canTranslate && _translate,
                 onChanged: canTranslate
-                    ? (v) => setState(() => _translate = v)
+                    ? (v) => setState(() {
+                        _userToggledTranslate = true;
+                        _translate = v;
+                      })
                     : null,
               ),
+              if (!(canTranslate && _translate) &&
+                  (appSettings.resolveSummaryTarget()?.configured ?? false))
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _summarizeContext,
+                  onChanged: (v) =>
+                      setState(() => _summarizeContext = v ?? false),
+                  title: const Text('AI tạo lại bối cảnh, tiêu đề & tag'),
+                  subtitle: const Text(
+                    'Chạy nền từ lời thoại của file phụ đề vừa nhập',
+                  ),
+                ),
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
@@ -230,6 +387,7 @@ class _ImportSheetState extends State<_ImportSheet> {
                           _language,
                           canTranslate && _translate,
                           _picture,
+                          _summarizeContext,
                         )),
                   child: const Text('Nhập'),
                 ),

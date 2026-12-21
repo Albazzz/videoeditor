@@ -651,9 +651,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (!includeVideos) return;
     // Phase 3: Library videos after pages & audio sizes.
     try {
-      final items = (await src.loadVideos(
-        hidden: false,
-      )).where((item) => item.srtFile.existsSync()).toList();
+      final allVideos = await src.loadVideos(hidden: false);
+      final hasSrt = await Future.wait([
+        for (final item in allVideos) item.srtFile.exists(),
+      ]);
+      final items = [
+        for (var i = 0; i < allVideos.length; i++)
+          if (hasSrt[i]) allVideos[i],
+      ];
       final counts = await Future.wait([
         for (final item in items)
           src.loadVideoCues(item).then((c) {
@@ -794,6 +799,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     for (final id in targetIds) {
       await ActiveWork.stop(ActiveWork.find(id)?.session);
       await SubtitleStore.delete(id);
+      try {
+        await AudioSource.forget(id);
+      } catch (_) {}
     }
     await _deleteAudio(targetIds);
   }
@@ -1101,25 +1109,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       await ActiveWork.stop(ActiveWork.find(info.id)?.session);
       final latest = await SubtitleStore.load(info.id);
       if (latest == null || !mounted) continue;
-      await SubtitleStore.save(
-        SavedSubs(
-          id: latest.id,
-          title: latest.title,
-          page: latest.page,
-          source: latest.source,
-          language: latest.language,
-          updated: DateTime.now(),
-          cues: const [],
-          covered: const [],
-          duration: latest.duration,
-          complete: false,
-          imported: false,
-          pageTitle: latest.pageTitle,
-          filmContext: latest.filmContext,
-          tags: latest.tags,
-          userTitled: latest.userTitled,
-        ),
-      );
+      await SubtitleStore.save(latest.forRelisten());
       if (mounted) await _resume(info);
     }
     if (mounted) {
@@ -1259,8 +1249,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             await _reload();
           }
         } else if (openUrls.isNotEmpty) {
+          final resetTargets = [
+            for (final s in targets)
+              if (_canOpen(s.page)) s,
+          ];
+          if (resetTargets.isNotEmpty) {
+            final ok = await confirmMany(
+              context,
+              'Làm lại từ đầu ${resetTargets.length} phim?',
+              'Xoá phụ đề đã lưu của các phim đã chọn và mở trang để làm lại từ đầu?',
+              action: 'Làm lại',
+            );
+            if (ok != true || !mounted) return;
+            for (final s in resetTargets) {
+              await ActiveWork.stop(ActiveWork.find(s.id)?.session);
+              await SubtitleStore.delete(s.id);
+              ActiveWork.forgetStopped(s.id);
+            }
+          }
           requestOpenPages(openUrls);
           setState(_picked.clear);
+          await _reload(includeVideos: false);
         }
     }
   }
@@ -1281,25 +1290,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     await ActiveWork.stop(ActiveWork.find(info.id)?.session);
     final latest = await SubtitleStore.load(info.id);
     if (latest == null || !mounted) return false;
-    await SubtitleStore.save(
-      SavedSubs(
-        id: latest.id,
-        title: latest.title,
-        page: latest.page,
-        source: latest.source,
-        language: latest.language,
-        updated: DateTime.now(),
-        cues: const [],
-        covered: const [],
-        duration: latest.duration,
-        complete: false,
-        imported: false,
-        pageTitle: latest.pageTitle,
-        filmContext: latest.filmContext,
-        tags: latest.tags,
-        userTitled: latest.userTitled,
-      ),
-    );
+    await SubtitleStore.save(latest.forRelisten());
     if (mounted) await _resume(info);
     if (mounted) await _reload(includeVideos: false);
     return true;
@@ -1494,6 +1485,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     if (!mounted) return;
     var resummarize = false;
+    var requireSummary = false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -1516,6 +1508,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 onChanged: (v) => setDialog(() => resummarize = v ?? false),
                 title: const Text('Tóm tắt lại cả phim đã có tóm tắt'),
               ),
+              if (noSummary > 0 || resummarize)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: requireSummary,
+                  onChanged: (v) =>
+                      setDialog(() => requireSummary = v ?? false),
+                  title: const Text('Bắt buộc phải tóm tắt xong mới dịch'),
+                ),
             ],
           ),
           actions: [
@@ -1533,15 +1533,24 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
     if (ok != true || !mounted) return;
     if ((noSummary > 0 || resummarize) && !BatchRetranslate.canSummarize) {
+      if (requireSummary) {
+        toast(
+          context,
+          'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
+        );
+        return;
+      }
+      // Ngoại lệ E7: cho phép dịch tiếp kèm cảnh báo nhẹ nếu chưa cấu hình AI tóm tắt.
       toast(
         context,
-        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
+        'Chưa chọn nguồn tóm tắt: tiếp tục dịch lại không kèm tóm tắt AI',
+        important: true,
       );
-      return;
     }
     final added = BatchRetranslate.enqueue(
       [for (final s in films) s.id],
       resummarize: resummarize,
+      requireSummary: requireSummary,
       onFilmDone: (id, error) {
         if (error == null || !mounted) return;
         final name = films.where((s) => s.id == id).map(_name).firstOrNull;
@@ -1568,7 +1577,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     var deleteEmpty = plan.emptyCount > 0;
     var deleteDuplicates = plan.duplicateCount > 0;
-    var deleteAudio = false;
+    // Ngoại lệ E10: mặc định bật xoá âm thanh đi kèm bản trùng/rỗng để giải phóng dung lượng.
+    var deleteAudio = true;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -2127,6 +2137,50 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     return '${uri.host}$path';
   }
 
+  Future<void> _applyCardMetadata({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+    String? title,
+    String? folder,
+    List<String>? tags,
+  }) async {
+    final b = entry?.bookmark;
+    final subs = entry?.subtitles ?? [?sub];
+    final cleanTitle = title?.trim();
+    if (cleanTitle != null && cleanTitle.isNotEmpty) {
+      if (b != null) {
+        await Bookmarks.rename(b.url, cleanTitle, userTitled: true);
+      }
+      for (final s in subs) {
+        final latest = await SubtitleStore.load(s.id);
+        if (latest != null) {
+          await SubtitleStore.save(
+            latest.withTitle(cleanTitle, userTitled: true),
+          );
+        }
+      }
+    }
+    if (folder != null) {
+      final subIds = subs.map((s) => s.id).toList();
+      if (b != null) await Bookmarks.move(b.url, folder);
+      await Bookmarks.moveSubtitles(subIds, folder);
+    }
+    if (tags != null) {
+      final normalized = normalizeFilmTags(tags);
+      for (final s in subs) {
+        final latest = await SubtitleStore.load(s.id);
+        if (latest != null) {
+          await SubtitleStore.save(latest.withTags(normalized));
+        }
+        ActiveWork.find(s.id)?.session.tags = normalized;
+      }
+      if (b != null) {
+        await Bookmarks.update(b.url, tags: normalized);
+      }
+    }
+    if (mounted) await _reload(includeVideos: false);
+  }
+
   Future<void> _renameCard({
     SavedLibraryEntry? entry,
     SubsInfo? sub,
@@ -2134,19 +2188,36 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }) async {
     final name = await askText(context, 'Đổi tên', initial: currentTitle);
     if (name == null || name.trim().isEmpty || !mounted) return;
-    final clean = name.trim();
-    final b = entry?.bookmark;
-    if (b != null) {
-      await Bookmarks.rename(b.url, clean, userTitled: true);
-    }
-    final subs = entry?.subtitles ?? [?sub];
-    for (final s in subs) {
-      final latest = await SubtitleStore.load(s.id);
-      if (latest != null) {
-        await SubtitleStore.save(latest.withTitle(clean, userTitled: true));
-      }
-    }
-    if (mounted) await _reload(includeVideos: false);
+    await _applyCardMetadata(entry: entry, sub: sub, title: name);
+  }
+
+  Future<void> _quickEditInfo({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+    required String currentTitle,
+    required String currentFolder,
+    required List<String> currentTags,
+  }) async {
+    final folders = await Bookmarks.folders();
+    if (!mounted) return;
+    final res = await showDialog<({String title, String folder, List<String> tags})>(
+      context: context,
+      builder: (_) => _QuickInfoDialog(
+        initialTitle: currentTitle,
+        initialFolder: folders.contains(currentFolder) ? currentFolder : '',
+        folders: folders,
+        initialTags: currentTags,
+        suggestions: [for (final t in _cachedTagStats) t.label],
+      ),
+    );
+    if (res == null || !mounted) return;
+    await _applyCardMetadata(
+      entry: entry,
+      sub: sub,
+      title: res.title.isEmpty ? null : res.title,
+      folder: res.folder,
+      tags: res.tags,
+    );
   }
 
   Future<void> _importSrtEntry({
@@ -2182,24 +2253,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         : (entry != null && entry.title.isNotEmpty
               ? entry.title
               : (rawName.isNotEmpty ? rawName : imported.fileName));
-    final next = SavedSubs(
+    final next = SavedSubs.forImport(
       id: targetId,
       title: title,
-      page: existing?.page ?? entry?.page ?? '',
-      source: existing?.source ?? '',
+      page: entry?.page ?? '',
+      source: '',
       language: imported.language,
-      updated: DateTime.now(),
       cues: imported.cues,
-      covered: const [],
-      duration: (existing?.duration ?? 0) > 0
-          ? existing!.duration
-          : (imported.cues.isEmpty ? 0 : imported.cues.last.end),
-      complete: true,
-      imported: true,
-      filmContext: existing?.filmContext ?? '',
-      tags: existing?.tags ?? entry?.tags ?? const [],
-      userTitled: existing?.userTitled ?? false,
-      aiTitled: existing?.aiTitled ?? false,
+      duration: imported.cues.isEmpty ? 0 : imported.cues.last.end,
+      pageTitle: entry?.title ?? '',
+      previous: existing,
+      preserveContext: false,
     );
     await SubtitleStore.save(next);
     if (sub == null && entry != null && entry.folder.isNotEmpty) {
@@ -2211,12 +2275,33 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         imported.picture!,
       );
     }
+    if (imported.translateInBackground) {
+      enqueueImportedSubtitleTranslation(
+        targetId,
+        onDone: (err) {
+          if (!mounted) return;
+          unawaited(_reload(includeVideos: false));
+          if (err != null) toast(context, 'Dịch phụ đề bị gián đoạn: $err');
+        },
+      );
+    } else if (imported.summarizeContextInBackground) {
+      enqueueImportedSubtitleContextOnly(
+        targetId,
+        onDone: (err) {
+          if (!mounted || err != null) return;
+          unawaited(_reload(includeVideos: false));
+          toast(context, 'Đã tạo xong bối cảnh cho "${next.title}"');
+        },
+      );
+    }
     if (!mounted) return;
     await _reload(includeVideos: false);
     if (mounted) {
       toast(
         context,
-        'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
+        imported.translateInBackground
+            ? 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName} — đang dịch ngầm sang tiếng Việt'
+            : 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
       );
     }
   }
@@ -2424,6 +2509,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       groups: [
         GroupedActionSection(
           title: 'Thông tin',
+          actionLabel: 'Sửa nhanh',
+          onAction: () => _quickEditInfo(
+            entry: entry,
+            sub: primarySub,
+            currentTitle: title,
+            currentFolder: folder,
+            currentTags: tags,
+          ),
           items: [
             GroupedActionItem(
               label: 'Tên',
@@ -2449,7 +2542,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               GroupedActionItem(
                 label: 'Dịch lại sang tiếng Việt',
                 icon: Icons.translate,
-                onTap: () => _retranslateMany(subs),
+                onTap: () => subs.length == 1
+                    // Ngoại lệ E6: 1 phim mở bảng xem trước & hoàn tác giống trong Chi tiết phụ đề.
+                    ? _retranslateSaved(subs.single)
+                    : _retranslateMany(subs),
               ),
             ],
             GroupedActionItem(
@@ -2601,7 +2697,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (mounted) _applyFolderLocal(subIds, [if (b != null) b.url], folder);
         return;
       case 'page:save':
-        final place = await askBookmarkPlace(context, e.title);
+        final place = await askBookmarkPlace(context, e.title, page: e.page);
         if (place == null) return;
         await Bookmarks.add(e.page, place.$1, folder: place.$2);
         await Bookmarks.moveSubtitles(e.subtitles.map((s) => s.id), place.$2);
@@ -3218,7 +3314,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     SavedLibraryEntry? entry,
     SubsInfo? sub,
   }) async {
-    final subs = entry?.subtitles ?? [?sub];
     final initial = entry?.tags ?? sub?.tags ?? const <String>[];
     final existingPool = [for (final t in _cachedTagStats) t.label];
     final savedTags = await showDialog<List<String>>(
@@ -3229,18 +3324,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       ),
     );
     if (savedTags == null || !mounted) return;
-    final normalized = normalizeFilmTags(savedTags);
-    for (final s in subs) {
-      final latest = await SubtitleStore.load(s.id);
-      if (latest != null) {
-        await SubtitleStore.save(latest.withTags(normalized));
-      }
-      ActiveWork.find(s.id)?.session.tags = normalized;
-    }
-    if (entry?.bookmark != null) {
-      await Bookmarks.update(entry!.bookmark!.url, tags: normalized);
-    }
-    if (mounted) await _reload(includeVideos: false);
+    await _applyCardMetadata(entry: entry, sub: sub, tags: savedTags);
   }
 
   Future<void> _editBatchTags(
@@ -3589,13 +3673,25 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     );
   }
 
+  List<SubsInfo>? _cleanupWebRef;
+  int _cleanupAudioCount = -1;
+  SubtitleCleanupPlan? _cachedCleanupPlan;
+
+  SubtitleCleanupPlan _cleanupPlanFor(List<SubsInfo> web) {
+    if (!identical(_cleanupWebRef, web) ||
+        _cleanupAudioCount != _audio.length ||
+        _cachedCleanupPlan == null) {
+      _cleanupWebRef = web;
+      _cleanupAudioCount = _audio.length;
+      _cachedCleanupPlan = SubtitleCleanupPlan.build(web, audioBytes: _audio);
+    }
+    return _cachedCleanupPlan!;
+  }
+
   MediaRows _mergedRows() {
     final shown = _visibleEntries;
     final err = [?_loadError, ?_audioError].join('\n');
-    final cleanup = SubtitleCleanupPlan.build(
-      _web ?? const [],
-      audioBytes: _audio,
-    );
+    final cleanup = _cleanupPlanFor(_web ?? const []);
     final rows = MediaRows([
       if (err.isNotEmpty) () => _errorNotice(err),
       if (cleanup.hasWork &&
@@ -4299,6 +4395,34 @@ class _SubtitleViewState extends State<_SubtitleView> {
   String get subtitle => widget.subtitle;
   Future<void> Function() get onDelete => widget.onDelete;
 
+  @override
+  void initState() {
+    super.initState();
+    SubtitleStore.changes.addListener(_onStoreChanged);
+  }
+
+  @override
+  void dispose() {
+    SubtitleStore.changes.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    final id = saved?.id;
+    if (id == null) return;
+    unawaited(_refreshFromStore(id));
+  }
+
+  Future<void> _refreshFromStore(String id) async {
+    final fresh = await SubtitleStore.load(id);
+    if (!mounted || fresh == null || saved?.id != id) return;
+    setState(() {
+      saved = fresh;
+      title = fresh.title.isEmpty ? title : fresh.title;
+      cues = fresh.cues;
+    });
+  }
+
   Future<void> _store(SavedSubs next) async {
     await SubtitleStore.save(next);
     if (!mounted) return;
@@ -4319,6 +4443,10 @@ class _SubtitleViewState extends State<_SubtitleView> {
     if (name == null || name.isEmpty) return;
     final latest = await SubtitleStore.load(s.id) ?? s;
     await _store(latest.withTitle(name, userTitled: true));
+    // Ngoại lệ E9: đồng bộ tên hai chiều sang Bookmark của trang tương ứng.
+    if (latest.page.isNotEmpty && await Bookmarks.contains(latest.page)) {
+      await Bookmarks.rename(latest.page, name, userTitled: true);
+    }
   }
 
   Future<void> _editLine(int i) async {
@@ -4350,45 +4478,169 @@ class _SubtitleViewState extends State<_SubtitleView> {
   }
 
   Future<void> _editContext() async {
-    final s = saved!;
-    final controller = TextEditingController(text: s.filmContext);
-    final choice = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Bối cảnh phim'),
-        content: SizedBox(
-          width: 460,
-          child: TextField(
-            controller: controller,
-            minLines: 4,
-            maxLines: 10,
-            decoration: const InputDecoration(
-              hintText: 'Tóm tắt bối cảnh phim và nội dung chính của phim…',
+    final s = saved;
+    final item = widget.item;
+    if (s == null && item == null) return;
+    final id = s?.id ?? 'file:${item!.file.absolute.path}';
+    final initialContext =
+        s?.filmContext ??
+        (item != null ? (await VideoLibrary.loadSubtitleState(item))?.filmContext : null) ??
+        '';
+    if (!mounted) return;
+    final controller = TextEditingController(text: initialContext);
+    var summarizing = false;
+    String? aiError;
+    final bool? choice;
+    try {
+      choice = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialog) => AlertDialog(
+            title: const Text('Bối cảnh phim'),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: controller,
+                    minLines: 4,
+                    maxLines: 10,
+                    decoration: const InputDecoration(
+                      hintText:
+                          'Tóm tắt bối cảnh phim và nội dung chính của phim…',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      // Yêu cầu F6: hỗ trợ AI làm lại bối cảnh cả cho phụ đề nhập từ file.
+                      TextButton.icon(
+                        onPressed: summarizing
+                            ? null
+                            : () async {
+                                final t = Translator.createSummarizer(
+                                  videoId: id,
+                                  promptOverride: appSettings.summaryPrompt,
+                                );
+                                if (t == null) {
+                                  setDialog(
+                                    () => aiError =
+                                        'Chưa có nguồn/API key tóm tắt trong Cài đặt dịch.',
+                                  );
+                                  return;
+                                }
+                                final lines = [
+                                  for (final c in cues)
+                                    if ((c.source.trim().isNotEmpty
+                                            ? c.source
+                                            : c.text)
+                                        .trim()
+                                        .isNotEmpty)
+                                      (c.source.trim().isNotEmpty
+                                              ? c.source
+                                              : c.text)
+                                          .trim(),
+                                ];
+                                if (lines.isEmpty) {
+                                  await t.dispose();
+                                  setDialog(
+                                    () => aiError =
+                                        'Chưa có câu thoại để tóm tắt.',
+                                  );
+                                  return;
+                                }
+                                setDialog(() {
+                                  summarizing = true;
+                                  aiError = null;
+                                });
+                                try {
+                                  final text = (await t.summarize(
+                                    title,
+                                    '',
+                                    lines,
+                                    promptOverride: appSettings.summaryPrompt,
+                                    fresh: true,
+                                  )).trim();
+                                  if (text.isNotEmpty) {
+                                    final meta = parseFilmSummaryMetadata(
+                                      text,
+                                      fallbackTitle: title,
+                                    );
+                                    controller.text = meta.filmContext;
+                                  }
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setDialog(
+                                      () => aiError = 'Chưa tóm tắt được: $e',
+                                    );
+                                  }
+                                } finally {
+                                  await t.dispose();
+                                  if (ctx.mounted) {
+                                    setDialog(() => summarizing = false);
+                                  }
+                                }
+                              },
+                        icon: summarizing
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.auto_awesome, size: 18),
+                        label: Text(
+                          summarizing
+                              ? 'Đang tạo lại bối cảnh…'
+                              : 'AI làm lại bối cảnh',
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (aiError != null)
+                    Text(
+                      aiError!,
+                      style: TextStyle(
+                        color: Theme.of(ctx).colorScheme.error,
+                        fontSize: 12,
+                      ),
+                    ),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Huỷ'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Lưu'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Dịch lại với bối cảnh này'),
+              ),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Huỷ'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Lưu'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Dịch lại với bối cảnh này'),
-          ),
-        ],
-      ),
-    );
-    final value = controller.text.trim();
-    if (choice == null || !mounted) return;
-    final latest = await SubtitleStore.load(s.id) ?? s;
-    ActiveWork.find(s.id)?.session.editContext(value);
-    await _store(latest.withContext(value));
-    if (choice && mounted) await _revise(all: true);
+      );
+      final value = controller.text.trim();
+      if (choice == null || !mounted) return;
+      ActiveWork.find(id)?.session.editContext(value);
+      if (s != null) {
+        final latest = await SubtitleStore.load(s.id) ?? s;
+        await _store(latest.withContext(value));
+      } else if (item != null) {
+        await VideoLibrary.saveCues(item, cues, filmContext: value);
+      }
+      if (choice && mounted) await _revise(all: true);
+    } finally {
+      controller.dispose();
+    }
   }
 
   Future<void> _retitleWithAi() async {
@@ -4493,37 +4745,51 @@ class _SubtitleViewState extends State<_SubtitleView> {
       title: title,
       all: all,
       currentCues: () => List.of(ActiveWork.find(id)?.session.cues ?? cues),
-      onContextChanged: saved == null
-          ? null
-          : (value) async {
-              final latest = await SubtitleStore.load(saved!.id) ?? saved!;
-              ActiveWork.find(saved!.id)?.session.editContext(value);
-              await _store(latest.withContext(value));
-            },
-      onMetadataChanged: saved == null
-          ? null
-          : (meta) async {
-              final latest = await SubtitleStore.load(saved!.id) ?? saved!;
-              final nextTitle =
-                  !latest.userTitled && meta.suggestedTitle.isNotEmpty
-                  ? meta.suggestedTitle
-                  : latest.title;
-              final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
-              final updated = latest.withMetadata(
-                filmContext: meta.filmContext,
-                title: nextTitle,
-                tags: nextTags,
-              );
-              await _store(updated);
-              ActiveWork.find(updated.id)?.session.applySummaryMetadata(meta);
-              if (updated.page.startsWith('http')) {
-                await Bookmarks.applyAiMetadata(
-                  updated.page,
-                  suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
-                  suggestedTags: nextTags,
-                );
-              }
-            },
+      onContextChanged: (value) async {
+        ActiveWork.find(id)?.session.editContext(value);
+        if (saved != null) {
+          final latest = await SubtitleStore.load(saved!.id) ?? saved!;
+          await _store(latest.withContext(value));
+        } else if (widget.item != null) {
+          await VideoLibrary.saveCues(widget.item!, cues, filmContext: value);
+        }
+      },
+      onMetadataChanged: (meta) async {
+        ActiveWork.find(id)?.session.applySummaryMetadata(meta);
+        if (saved != null) {
+          final latest = await SubtitleStore.load(saved!.id) ?? saved!;
+          final nextTitle =
+              !latest.userTitled && meta.suggestedTitle.isNotEmpty
+              ? meta.suggestedTitle
+              : latest.title;
+          final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+          final updated = latest.withMetadata(
+            filmContext: meta.filmContext,
+            title: nextTitle,
+            tags: nextTags,
+          );
+          await _store(updated);
+          if (updated.page.startsWith('http')) {
+            await Bookmarks.applyAiMetadata(
+              updated.page,
+              suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
+              suggestedTags: nextTags,
+            );
+          }
+        } else if (widget.item != null) {
+          final state = await VideoLibrary.loadSubtitleState(widget.item!);
+          final nextTags = mergeFilmTags(
+            state?.tags ?? const [],
+            meta.suggestedTags,
+          );
+          await VideoLibrary.saveCues(
+            widget.item!,
+            cues,
+            filmContext: meta.filmContext,
+            tags: nextTags,
+          );
+        }
+      },
       onApply: _storeCues,
     );
   }
@@ -4618,10 +4884,20 @@ class _SubtitleViewState extends State<_SubtitleView> {
   Future<void> _importSrtReplace() async {
     final s = saved;
     if (s == null) return;
+    if (s.cues.isNotEmpty &&
+        !await confirmMany(
+          context,
+          'Thay thế phụ đề hiện có?',
+          'Thay ${s.cues.length} dòng phụ đề hiện có của "${s.title}" bằng file phụ đề mới?',
+          action: 'Chọn file',
+        )) {
+      return;
+    }
+    if (!mounted) return;
     final imported = await importSubtitleFile(context);
     if (imported == null || !mounted) return;
     final latest = await SubtitleStore.load(s.id) ?? s;
-    final next = SavedSubs(
+    final next = SavedSubs.forImport(
       id: latest.id,
       title: latest.title.isEmpty
           ? imported.fileName.replaceFirst(RegExp(r'\.[^.]+$'), '')
@@ -4629,18 +4905,11 @@ class _SubtitleViewState extends State<_SubtitleView> {
       page: latest.page,
       source: latest.source,
       language: imported.language,
-      updated: DateTime.now(),
       cues: imported.cues,
-      covered: const [],
-      duration: latest.duration > 0
-          ? latest.duration
-          : (imported.cues.isEmpty ? 0 : imported.cues.last.end),
-      complete: true,
-      imported: true,
-      filmContext: latest.filmContext,
-      tags: latest.tags,
-      userTitled: latest.userTitled,
-      aiTitled: latest.aiTitled,
+      duration: latest.duration,
+      pageTitle: latest.pageTitle,
+      previous: latest,
+      preserveContext: false,
     );
     await _store(next);
     if (imported.picture != null) {
@@ -4649,10 +4918,43 @@ class _SubtitleViewState extends State<_SubtitleView> {
         imported.picture!,
       );
     }
+    if (imported.translateInBackground) {
+      enqueueImportedSubtitleTranslation(
+        latest.id,
+        onDone: (err) async {
+          if (!mounted) return;
+          if (err != null) {
+            toast(context, 'Dịch phụ đề bị gián đoạn: $err');
+            return;
+          }
+          final updated = await SubtitleStore.load(latest.id);
+          if (updated != null && mounted) {
+            setState(() {
+              saved = updated;
+              cues = updated.cues;
+            });
+          }
+        },
+      );
+    } else if (imported.summarizeContextInBackground) {
+      enqueueImportedSubtitleContextOnly(
+        latest.id,
+        onDone: (err) async {
+          if (!mounted || err != null) return;
+          final updated = await SubtitleStore.load(latest.id);
+          if (updated != null && mounted) {
+            setState(() => saved = updated);
+            toast(context, 'Đã tạo xong bối cảnh cho "${updated.title}"');
+          }
+        },
+      );
+    }
     if (mounted) {
       toast(
         context,
-        'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
+        imported.translateInBackground
+            ? 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName} — đang dịch ngầm sang tiếng Việt'
+            : 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
       );
     }
   }
@@ -4682,7 +4984,7 @@ class _SubtitleViewState extends State<_SubtitleView> {
           child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
         actions: [
-          if (s != null)
+          if (s != null || widget.item != null)
             IconButton(
               tooltip: 'Bối cảnh phim',
               icon: const Icon(Icons.menu_book),
@@ -4853,6 +5155,42 @@ class _SubtitleViewState extends State<_SubtitleView> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
+          if (saved?.id ?? (widget.item == null ? null : 'file:${widget.item!.file.absolute.path}') case final String jobId)
+            ListenableBuilder(
+              listenable: SubtitleRevisionManager.instance,
+              builder: (context, _) {
+                final job = SubtitleRevisionManager.instance.jobFor(jobId);
+                if (job == null || !job.running) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      LinearProgressIndicator(
+                        value: job.total > 0 ? job.fraction : null,
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Đang dịch ngầm ${job.done}/${job.total} câu…',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => unawaited(
+                              SubtitleRevisionManager.instance.cancel(job.videoId),
+                            ),
+                            child: const Text('Dừng'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           if ((saved?.untranslated ?? 0) > 0)
             MaterialBanner(
               content: Text(
@@ -5746,6 +6084,149 @@ class _TagFilterSheetState extends State<_TagFilterSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+
+class _QuickInfoDialog extends StatefulWidget {
+  const _QuickInfoDialog({
+    required this.initialTitle,
+    required this.initialFolder,
+    required this.folders,
+    required this.initialTags,
+    required this.suggestions,
+  });
+
+  final String initialTitle;
+  final String initialFolder;
+  final List<String> folders;
+  final List<String> initialTags;
+  final List<String> suggestions;
+
+  @override
+  State<_QuickInfoDialog> createState() => _QuickInfoDialogState();
+}
+
+class _QuickInfoDialogState extends State<_QuickInfoDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _tagsCtrl;
+  late String _folder;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleCtrl = TextEditingController(text: widget.initialTitle);
+    _tagsCtrl = TextEditingController(text: widget.initialTags.join(', '));
+    _folder = widget.initialFolder;
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _tagsCtrl.dispose();
+    super.dispose();
+  }
+
+  List<String> _parseTags(String text) =>
+      normalizeFilmTags(text.split(RegExp(r'[,;\n]')));
+
+  void _toggleSuggestion(String label) {
+    final current = _parseTags(_tagsCtrl.text);
+    final key = label.toLowerCase();
+    final idx = current.indexWhere((t) => t.toLowerCase() == key);
+    if (idx >= 0) {
+      current.removeAt(idx);
+    } else {
+      current.add(label);
+    }
+    setState(() => _tagsCtrl.text = current.join(', '));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final activeKeys = {
+      for (final t in _parseTags(_tagsCtrl.text)) t.toLowerCase(),
+    };
+    return AlertDialog(
+      title: const Text('Sửa nhanh thông tin'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _titleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Tên phim',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _folder,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Thư mục',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text('Chưa phân loại'),
+                  ),
+                  for (final f in widget.folders)
+                    DropdownMenuItem(
+                      value: f,
+                      child: Text(f, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) => setState(() => _folder = v ?? ''),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _tagsCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Tag (cách nhau dấu phẩy)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (widget.suggestions.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final tag in widget.suggestions.take(12))
+                      FilterChip(
+                        label: Text(tag),
+                        selected: activeKeys.contains(tag.toLowerCase()),
+                        onSelected: (_) => _toggleSuggestion(tag),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (
+            title: _titleCtrl.text.trim(),
+            folder: _folder,
+            tags: _parseTags(_tagsCtrl.text),
+          )),
+          child: const Text('Lưu'),
+        ),
+      ],
     );
   }
 }

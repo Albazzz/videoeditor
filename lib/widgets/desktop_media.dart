@@ -347,9 +347,22 @@ class _CloudCardState extends State<CloudCard> {
         if (f.path != null) f.path!,
     ];
     if (paths.isEmpty || !mounted) return;
-    final mode = await chooseUploadMode(context);
-    if (mode == null) return;
-    await _uploads.add(paths, mode: mode);
+    final subsMatches = await Future.wait([
+      for (final path in paths) CloudUploads.findCompleteSubtitles(path),
+    ]);
+    if (!mounted) return;
+    final subsIds = [for (final s in subsMatches) s?.id ?? ''];
+    final choice = await chooseUploadOptions(
+      context,
+      allowSpeedUp: subsMatches.every((s) => s != null),
+    );
+    if (choice == null || !mounted) return;
+    await _uploads.add(
+      paths,
+      mode: choice.mode,
+      videoSpeed: choice.speed,
+      subsIds: subsIds,
+    );
   }
 
   Future<void> _refresh() async {

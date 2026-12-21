@@ -281,24 +281,48 @@ class Downloads extends ChangeNotifier {
   }
 
   void _abort(String id) {
+    _retryWaits.remove(id)?.complete();
     try {
       _running[id]?.abort();
     } catch (_) {}
   }
 
+  final _retryWaits = <String, Completer<void>>{};
+  final _runTokens = <String, int>{};
+  int _nextToken = 0;
+
+  Future<void> _sleepRetry(String id, Duration wait) {
+    final c = _retryWaits[id] = Completer<void>();
+    final timer = Timer(wait, () {
+      if (!c.isCompleted) c.complete();
+    });
+    return c.future.whenComplete(() {
+      timer.cancel();
+      if (identical(_retryWaits[id], c)) _retryWaits.remove(id);
+    });
+  }
+
   void _pump() {
     while (_running.length < atOnce) {
       final next = _tasks
-          .where((t) => t.state == DownloadState.waiting)
+          .where(
+            (t) =>
+                t.state == DownloadState.waiting &&
+                !_running.containsKey(t.id),
+          )
           .firstOrNull;
       if (next == null) return;
       next.state = DownloadState.running;
       _running[next.id] = null;
+      final token = ++_nextToken;
+      _runTokens[next.id] = token;
       unawaited(
-        _run(next).whenComplete(() {
-          _running.remove(next.id);
-          notifyListeners();
-          _pump();
+        _run(next, token: token).whenComplete(() {
+          if (_runTokens[next.id] == token) {
+            _running.remove(next.id);
+            notifyListeners();
+            _pump();
+          }
         }),
       );
     }
@@ -311,23 +335,27 @@ class Downloads extends ChangeNotifier {
     throw DownloadError('Không biết tải "$source" từ đâu', retry: false);
   }
 
-  Future<void> _run(DownloadTask t, {String? etag}) async {
+  Future<void> _run(DownloadTask t, {String? etag, int? token}) async {
     var wait = retryWait;
+    bool active() =>
+        t.state == DownloadState.running &&
+        (token == null || _runTokens[t.id] == token);
     for (var attempt = 0; ; attempt++) {
-      if (t.state != DownloadState.running) return;
+      if (!active()) return;
       try {
         final blocked = await beforeStart?.call(t);
+        if (!active()) return;
         if (blocked != null) {
           t.state = DownloadState.paused;
           t.error = blocked;
           break;
         }
         await _fetch(t, etag: etag);
-        if (t.state != DownloadState.running) return;
+        if (!active()) return;
         await _finish(t);
         break;
       } on DownloadError catch (e) {
-        if (t.state != DownloadState.running) return;
+        if (!active()) return;
         if (!e.retry || attempt >= 5) {
           t.state = DownloadState.failed;
           t.error = e.message;
@@ -335,10 +363,11 @@ class Downloads extends ChangeNotifier {
         }
         t.error = '${e.message} · thử lại sau ${wait.inSeconds} giây';
         notifyListeners();
-        await Future<void>.delayed(wait);
+        await _sleepRetry(t.id, wait);
+        if (!active()) return;
         wait *= 2;
       } catch (e) {
-        if (t.state != DownloadState.running) return;
+        if (!active()) return;
         if (attempt >= 5) {
           t.state = DownloadState.failed;
           t.error = '$e';
@@ -346,7 +375,8 @@ class Downloads extends ChangeNotifier {
         }
         t.error = 'Mất kết nối · thử lại sau ${wait.inSeconds} giây';
         notifyListeners();
-        await Future<void>.delayed(wait);
+        await _sleepRetry(t.id, wait);
+        if (!active()) return;
         wait *= 2;
       }
     }

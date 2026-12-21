@@ -124,6 +124,8 @@ class PcJob {
     this.userTitled = false,
     this.resummarize = false,
     this.replaceTags = false,
+    this.folder = '',
+    this.thumbnailBase64 = '',
   });
 
   /// The subtitle store's id on the phone; results come back under it.
@@ -143,6 +145,7 @@ class PcJob {
   final List<Cue> cues;
   final List<String> tags;
   final bool userTitled, resummarize, replaceTags;
+  final String folder, thumbnailBase64;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -162,6 +165,8 @@ class PcJob {
     if (userTitled) 'userTitled': true,
     if (resummarize) 'resummarize': true,
     if (replaceTags) 'replaceTags': true,
+    if (folder.isNotEmpty) 'folder': folder,
+    if (thumbnailBase64.isNotEmpty) 'thumbnail': thumbnailBase64,
     if (cues.isNotEmpty)
       'cues': [
         for (final c in cues)
@@ -201,6 +206,8 @@ class PcJob {
       userTitled: j['userTitled'] == true,
       resummarize: j['resummarize'] == true,
       replaceTags: j['replaceTags'] == true,
+      folder: '${j['folder'] ?? ''}',
+      thumbnailBase64: '${j['thumbnail'] ?? ''}',
       cues: [
         for (final c in (j['cues'] as List? ?? const []))
           Cue(

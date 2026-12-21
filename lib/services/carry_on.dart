@@ -56,7 +56,9 @@ Future<void> carryOnUnfinished({
       }
       final saved = await SubtitleStore.load(w.id);
       if (!shouldAutoStart) {
-        if (saved != null && saved.isWholeVideo) return;
+        if (saved != null && saved.isWholeVideo && saved.untranslated == 0) {
+          return;
+        }
         final title = saved != null && saved.title.isNotEmpty
             ? saved.title
             : w.title;
@@ -94,11 +96,17 @@ Future<void> carryOnUnfinished({
           break;
         case SubtitleResumeResult.needsSource:
         case SubtitleResumeResult.cancelled:
+          final title = saved != null && saved.title.isNotEmpty
+              ? saved.title
+              : w.title;
+          final page = saved != null && saved.page.isNotEmpty
+              ? saved.page
+              : w.page;
           ActiveWork.remember(
             StoppedWork(
               id: w.id,
-              title: w.title,
-              page: w.page,
+              title: title,
+              page: page,
               label: await unfinishedLabel(w.id, saved, audioStore: audioStore),
               waiting: true,
             ),

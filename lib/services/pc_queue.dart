@@ -1,4 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'audio_feed.dart';
 import 'audio_source.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -148,9 +149,28 @@ class PcQueue extends ChangeNotifier
   Set<String> _withAudio = {};
   bool hasAudio(String id) => _withAudio.contains(id);
 
+  // Yêu cầu F7 (chốt phương án B): chỉ tải trước tất cả âm thanh khi bấm nút trên Desktop.
+  final _preloadDownloads = <String, FullAudioDownload>{};
+  bool _preloadingAudio = false;
+  bool _preloadCancelRequested = false;
+  int _preloadDone = 0;
+  int _preloadTotal = 0;
+  bool get preloadingAudio => _preloadingAudio;
+  int get preloadDoneCount => _preloadDone;
+  int get preloadTotalCount => _preloadTotal;
+  bool isPreloadingAudio(String id) => _preloadDownloads.containsKey(id);
+
   /// Delay before retrying a job that failed due to network interruption.
   @visibleForTesting
   Duration networkRetryDelay = const Duration(minutes: 20);
+
+  /// Builds the pre-download task for one queued job; tests may override.
+  @visibleForTesting
+  FullAudioDownload Function(PcQueued q)? makePreloadDownload;
+
+  /// Overrides the audio store used by background checks and preload; for tests.
+  @visibleForTesting
+  RetainedAudioStore? audioStore;
 
   /// Builds the session for a job; tests put a fake pipeline here.
   @visibleForTesting
@@ -201,8 +221,19 @@ class PcQueue extends ChangeNotifier
                   ))?['queue']
                   as List;
         for (final j in rows) {
-          final q = PcQueued.fromJson(j as Map<String, Object?>);
+          final row = j as Map<String, Object?>;
+          final q = PcQueued.fromJson(row);
           _items[q.job.id] = q;
+          final n = (row['lines'] as num?)?.toInt();
+          if (n != null) _lines[q.job.id] = n;
+        }
+        final missingLines = _items.keys.where((id) => !_lines.containsKey(id));
+        if (missingLines.isNotEmpty) {
+          final sums = await SubtitleStore.summaries();
+          final byId = {for (final s in sums) s.id: s.lines};
+          for (final id in missingLines.toList()) {
+            if (byId.containsKey(id)) _lines[id] = byId[id]!;
+          }
         }
         if (data is List) await _save();
       }
@@ -220,7 +251,7 @@ class PcQueue extends ChangeNotifier
 
   Future<void> _checkAudio() async {
     try {
-      final all = await RetainedAudioStore.instance.list();
+      final all = await (audioStore ?? RetainedAudioStore.instance).list();
       _withAudio = {
         for (final a in all)
           if (a.bytes > 0) a.videoId,
@@ -236,7 +267,13 @@ class PcQueue extends ChangeNotifier
         jsonEncode({
           'encrypted': base64Encode(
             await (await _cipher()).seal({
-              'queue': [for (final q in _items.values) q.toJson()],
+              'queue': [
+                for (final q in _items.values)
+                  {
+                    ...q.toJson(),
+                    if (_lines[q.job.id] != null) 'lines': _lines[q.job.id],
+                  },
+              ],
             }),
           ),
         }),
@@ -283,10 +320,11 @@ class PcQueue extends ChangeNotifier
   }
 
   /// Claims [ids] from the phone's queue so the computer takes them over
-  /// immediately (starting fresh by default).
+  /// immediately (preserving existing progress by default).
+  // Ngoại lệ E3: mặc định giữ tiến độ ('make') khi PC kéo phim từ điện thoại.
   Future<int> claimFromPhone(
     List<String> ids, {
-    String mode = 'redo',
+    String mode = 'make',
   }) async {
     if (ids.isEmpty) return 0;
     final idSet = ids.toSet();
@@ -313,6 +351,8 @@ class PcQueue extends ChangeNotifier
           userTitled: item.job.userTitled,
           resummarize: mode == 'redo',
           replaceTags: mode == 'redo',
+          folder: item.job.folder,
+          thumbnailBase64: item.job.thumbnailBase64,
         ),
     ];
     _claimedPhoneIds.addAll(picked.map((e) => e.job.id));
@@ -394,6 +434,19 @@ class PcQueue extends ChangeNotifier
         resummarize: job.resummarize,
         replaceTags: job.replaceTags,
       );
+      if (job.folder.isNotEmpty) {
+        try {
+          await Bookmarks.moveSubtitles([job.id], job.folder);
+        } catch (_) {}
+      }
+      if (job.thumbnailBase64.isNotEmpty) {
+        try {
+          await Bookmarks.saveThumb(
+            Bookmarks.subtitlePictureKey(job.id),
+            base64Decode(job.thumbnailBase64),
+          );
+        } catch (_) {}
+      }
       AppLog.i(
         'máy tính',
         'Nhận phim ${job.title.isEmpty ? job.id : job.title}',
@@ -496,6 +549,7 @@ class PcQueue extends ChangeNotifier
     for (final id in ids) {
       final q = _items.remove(id);
       if (q == null) continue;
+      await _preloadDownloads.remove(id)?.close();
       q.runEpoch++;
       q.retryTimer?.cancel();
       if (q.session != null) await _stop(q);
@@ -519,6 +573,7 @@ class PcQueue extends ChangeNotifier
     final q = _items[id];
     if (q == null) return;
     if (q.state != PcJobState.working && q.state != PcJobState.queued) return;
+    await _preloadDownloads.remove(id)?.close();
     q.runEpoch++;
     q.retryTimer?.cancel();
     q.resummarize = false;
@@ -548,6 +603,7 @@ class PcQueue extends ChangeNotifier
     if (q == null) return;
     q.runEpoch++;
     q.retryTimer?.cancel();
+    await _preloadDownloads.remove(id)?.close();
     if (q.session != null) await _stop(q);
     if (_items[id] != q) return;
     if (mode == PcRunMode.redo) {
@@ -584,6 +640,7 @@ class PcQueue extends ChangeNotifier
   Future<void> useFreshLink(PcQueued q, FreshVideo link) async {
     if (_items[q.job.id] != q) return;
     q.retryTimer?.cancel();
+    await _preloadDownloads.remove(q.job.id)?.close();
     if (q.session != null) await _stop(q);
     if (_items[q.job.id] != q) return;
     q.job = _withSource(
@@ -610,6 +667,141 @@ class PcQueue extends ChangeNotifier
   }
 
   Future<void> retry(String id) => again(id);
+
+  /// Explicit button action (F7-B): pre-downloads full audio into
+  /// [RetainedAudioStore] for all queued HTTP jobs so links do not expire while
+  /// waiting for their ASR turn.
+  Future<int> preloadAllAudio({int concurrency = 2}) async {
+    await load();
+    if (_preloadingAudio) return 0;
+    final candidates = [
+      for (final q in _items.values)
+        if (q.state == PcJobState.queued &&
+            (q.mode == PcRunMode.make || q.mode == PcRunMode.redo) &&
+            q.job.source.startsWith('http') &&
+            !hasAudio(q.job.id))
+          q,
+    ];
+    if (candidates.isEmpty) return 0;
+    _preloadingAudio = true;
+    _preloadCancelRequested = false;
+    _preloadDone = 0;
+    _preloadTotal = candidates.length;
+    notifyListeners();
+    var cursor = 0;
+    var ok = 0;
+    Future<void> worker() async {
+      while (!_preloadCancelRequested) {
+        if (cursor >= candidates.length) return;
+        final q = candidates[cursor++];
+        if (_preloadCancelRequested ||
+            _items[q.job.id] != q ||
+            q.state != PcJobState.queued ||
+            hasAudio(q.job.id)) {
+          _preloadDone++;
+          notifyListeners();
+          continue;
+        }
+        final epoch = q.runEpoch;
+        AudioArchive? archive;
+        final store = audioStore ?? RetainedAudioStore.instance;
+        try {
+          archive = await store.create(
+            q.job.id,
+            title: q.job.title,
+            source: q.job.source,
+            page: q.job.page,
+            language: q.job.language,
+            duration: q.job.duration,
+          );
+          if (_preloadCancelRequested ||
+              _items[q.job.id] != q ||
+              q.state != PcJobState.queued) {
+            _preloadDone++;
+            notifyListeners();
+            continue;
+          }
+          final dl = makePreloadDownload?.call(q) ??
+              FullAudioDownload(
+                store: store,
+                archive: archive,
+                videoId: q.job.id,
+                createFeed: AudioFeed.new,
+                source: () async {
+                  final cur = _items[q.job.id] ?? q;
+                  if (makeSession == null &&
+                      cur.job.page.startsWith('http') &&
+                      cur.job.source.startsWith('http') &&
+                      !cur.refreshed) {
+                    final linkState = await AudioSource(
+                      cur.job.source,
+                      cur.job.headers,
+                    ).probe();
+                    if (linkState == LinkState.expired) {
+                      cur.refreshed = true;
+                      final fresh = await refreshLink(cur.job);
+                      if (fresh != null && _items[q.job.id] == cur) {
+                        cur.job = _withSource(
+                          cur.job,
+                          source: fresh.src,
+                          headers: fresh.headers,
+                          duration: fresh.duration > 0
+                              ? fresh.duration
+                              : cur.job.duration,
+                        );
+                      }
+                    }
+                  }
+                  return cur.job.source;
+                },
+                headers: () => (_items[q.job.id] ?? q).job.headers,
+                duration: () => (_items[q.job.id] ?? q).job.duration,
+                hls: () => (_items[q.job.id] ?? q).job.source.contains('.m3u8'),
+                nextGeneration: () =>
+                    DateTime.now().microsecondsSinceEpoch & 0x3fffffff,
+                onStatus: (_) {},
+                onProgress: (_) {},
+              );
+          _preloadDownloads[q.job.id] = dl;
+          notifyListeners();
+          final lease = await dl.run();
+          if (lease != null) {
+            await lease.close();
+            if (!_preloadCancelRequested && !_isStale(q, epoch)) ok++;
+          }
+          await _checkAudio();
+        } catch (e) {
+          AppLog.e('máy tính', 'Tải trước âm thanh ${q.job.id} lỗi: $e');
+        } finally {
+          _preloadDownloads.remove(q.job.id);
+          await archive?.close();
+          _preloadDone++;
+          notifyListeners();
+        }
+      }
+    }
+
+    try {
+      final n = concurrency.clamp(1, 3);
+      await Future.wait([for (var i = 0; i < n && i < candidates.length; i++) worker()]);
+    } finally {
+      _preloadingAudio = false;
+      _preloadCancelRequested = false;
+      await _checkAudio();
+      await _save();
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  void cancelPreloadAudio() {
+    if (!_preloadingAudio && _preloadDownloads.isEmpty) return;
+    _preloadCancelRequested = true;
+    for (final dl in _preloadDownloads.values) {
+      dl.cancel();
+    }
+    notifyListeners();
+  }
 
   Future<void> _stop(PcQueued q) async {
     final s = q.session;
@@ -765,9 +957,9 @@ class PcQueue extends ChangeNotifier
     final epoch = q.runEpoch;
     q.detail = '';
     notifyListeners();
-    var saved = await SubtitleStore.load(q.job.id);
+    final initial = await SubtitleStore.load(q.job.id);
     if (_isStale(q, epoch)) return;
-    if (saved == null || saved.cues.isEmpty) {
+    if (initial == null || initial.cues.isEmpty) {
       q
         ..state = PcJobState.failed
         ..detail = 'Chưa có câu nào để dịch lại';
@@ -777,12 +969,14 @@ class PcQueue extends ChangeNotifier
       await _finishRun(q);
       return;
     }
+    var saved = initial;
     final sources = [
       for (final c in saved.cues) c.source.isEmpty ? c.text : c.source,
     ];
     final canSummarize =
         makeSummarizer != null ||
         (appSettings.resolveSummaryTarget()?.configured ?? false);
+    var summaryWarning = '';
     if (q.resummarize || (saved.filmContext.trim().isEmpty && canSummarize)) {
       q.detail = 'Đang tóm tắt lại tiêu đề, tag và bối cảnh…';
       notifyListeners();
@@ -796,14 +990,9 @@ class PcQueue extends ChangeNotifier
         if (_isStale(q, epoch)) return;
       } catch (e) {
         if (_isStale(q, epoch)) return;
-        q
-          ..state = PcJobState.failed
-          ..detail = 'Tóm tắt lại lỗi: $e';
-        q.mode = PcRunMode.make;
-        q.resummarize = false;
-        q.replaceTags = false;
-        await _finishRun(q);
-        return;
+        // Ngoại lệ E7: cho phép dịch tiếp kèm cảnh báo nhẹ nếu AI tóm tắt lỗi.
+        summaryWarning = 'Chưa tóm tắt được ($e)';
+        AppLog.e('máy tính', 'Tóm tắt lại ${q.job.id} lỗi (vẫn dịch tiếp): $e');
       }
     }
     final translator = Translator.create(
@@ -812,14 +1001,17 @@ class PcQueue extends ChangeNotifier
       filmContext: saved.filmContext,
     );
     try {
+      final lang = saved.language.isEmpty ? 'auto' : saved.language;
+      await translator.prepare(lang);
+      if (_isStale(q, epoch)) return;
       q
-        ..detail = ''
+        ..detail = summaryWarning
         ..toTranslate = sources.length
         ..translated = 0;
       notifyListeners();
       final out = await translator.translateBatch(
         sources,
-        saved.language.isEmpty ? 'auto' : saved.language,
+        lang,
         onProgress: (done) {
           if (_isStale(q, epoch)) return;
           q.translated = done;
@@ -853,9 +1045,12 @@ class PcQueue extends ChangeNotifier
       _lines[q.job.id] = cues.length;
       q
         ..state = PcJobState.done
-        ..detail = missing == 0
-            ? 'Đã dịch lại ${cues.length} câu'
-            : 'Đã dịch lại, $missing câu chưa dịch được';
+        ..detail = [
+          if (summaryWarning.isNotEmpty) summaryWarning,
+          missing == 0
+              ? 'Đã dịch lại ${cues.length} câu'
+              : 'Đã dịch lại, $missing câu chưa dịch được',
+        ].join(' · ');
       AppLog.i('máy tính', 'Dịch lại ${q.job.title}: ${cues.length} câu');
     } catch (e) {
       if (_isStale(q, epoch)) return;
@@ -874,6 +1069,7 @@ class PcQueue extends ChangeNotifier
   }
 
   Future<void> _run(PcQueued q) async {
+    await _preloadDownloads.remove(q.job.id)?.close();
     final epoch = q.runEpoch;
     var job = q.job;
     q.detail = '';
@@ -944,6 +1140,9 @@ class PcQueue extends ChangeNotifier
           parallel: true,
         );
     q.session = session;
+    if (job.tags.isNotEmpty) {
+      session.tags = mergeFilmTags(session.tags, job.tags);
+    }
     if (job.duration > 0) session.duration = job.duration;
     final saver = SessionSaver(
       session: session,
@@ -973,6 +1172,7 @@ class PcQueue extends ChangeNotifier
         job.title.isEmpty ? job.page : job.title,
         session,
         saver: saver,
+        autoFinish: false,
       );
       await session.start(0);
       // Done when everything is heard and translated, or it gave up.
@@ -1064,8 +1264,12 @@ class PcQueue extends ChangeNotifier
     } finally {
       session.removeListener(changed);
       if (q.session == session) q.session = null;
-      ActiveWork.end(session);
       await saver.close();
+      if (q.state == PcJobState.done) {
+        await session.markAudioCompleted();
+        ActiveWork.forgetStopped(job.id);
+      }
+      ActiveWork.end(session);
       session.dispose();
       unawaited(session.closeAudio().catchError((Object _) {}));
     }

@@ -24,10 +24,12 @@ import '../services/bookmarks.dart';
 import '../services/browser_tabs.dart';
 import '../services/browsing_history.dart';
 import '../services/open_page.dart';
+import '../services/openrouter_translator.dart';
 import '../services/playback_trace.dart';
 import '../services/startup_metrics.dart';
 import '../services/page_translation.dart';
 import '../services/subtitle_resume.dart';
+import '../services/retained_audio.dart';
 import '../services/subtitle_session.dart';
 import '../services/keep_awake.dart';
 import '../services/subtitle_store.dart';
@@ -1031,10 +1033,23 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         imported: false,
         storeId: session.videoId,
       );
+      // Ngoại lệ E5: cho phép nút Làm tiếp khi máy còn âm thanh giữ sẵn kể cả khi nguồn web tạm không phát được.
+      final completed = ActiveWork.wasCompleted(session);
+      final quickAudio = session.audioAvailability.seconds > 0;
       setState(
         () => _canCarryOn =
-            !ActiveWork.wasCompleted(session) && (_video?.playable ?? false),
+            !completed && ((_video?.playable ?? false) || quickAudio),
       );
+      if (!completed && !quickAudio && !(_video?.playable ?? false)) {
+        unawaited(() async {
+          final hasAudio = (await RetainedAudioStore.instance.list(
+            videoId: session.videoId,
+          )).any((a) => a.bytes > 0);
+          if (hasAudio && mounted && _fileStoreId == session.videoId) {
+            setState(() => _canCarryOn = true);
+          }
+        }());
+      }
     }
   }
 
@@ -1640,6 +1655,25 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     if (video == null) return;
     final (page, title) = await _pageInfo();
     if (!mounted || page.isEmpty) return;
+    final storeId = SubtitleStore.idForVideo(page, video.src);
+    final existing = await SubtitleStore.loadVideo(
+      page,
+      video.src,
+      duration: video.duration,
+      pageTitle: title,
+    );
+    if (!mounted) return;
+    if (existing != null &&
+        existing.cues.isNotEmpty &&
+        !await confirmMany(
+          context,
+          'Thay thế phụ đề hiện có?',
+          'Thay ${existing.cues.length} dòng phụ đề hiện có bằng file phụ đề mới?',
+          action: 'Chọn file',
+        )) {
+      return;
+    }
+    if (!mounted) return;
     final imported = await importSubtitleFile(context, capture: _captureRegion);
     if (imported == null ||
         !mounted ||
@@ -1649,24 +1683,24 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (_session != null) await _stopSubtitles();
     if (!mounted || _video?.src != video.src || _pageUrl != page) return;
+    final targetId = existing?.id ?? storeId;
     await SubtitleStore.save(
-      SavedSubs(
-        id: SubtitleStore.idForVideo(page, video.src),
+      SavedSubs.forImport(
+        id: targetId,
         title: title.isEmpty ? imported.fileName : title,
         page: page,
         source: video.src,
         language: imported.language,
-        updated: DateTime.now(),
         cues: imported.cues,
-        covered: const [],
         duration: _video?.duration ?? 0,
-        complete: true,
-        imported: true,
+        pageTitle: title,
+        previous: existing,
+        preserveContext: false,
       ),
     );
     if (imported.picture != null) {
       await Bookmarks.saveThumb(
-        Bookmarks.subtitlePictureKey(SubtitleStore.idForVideo(page, video.src)),
+        Bookmarks.subtitlePictureKey(targetId),
         imported.picture!,
       );
     }
@@ -1674,10 +1708,60 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     AppLog.i(
       'web',
       'Nhập ${imported.fileName}: ${imported.cues.length} dòng, '
-          'tiếng ${imported.language}',
+          'tiếng ${imported.language}'
+          '${imported.translateInBackground ? ' (dịch ngầm)' : ''}',
     );
-    _showFileCues(imported.cues, page, imported.language);
-    toast(context, 'Đã nhập ${imported.cues.length} dòng phụ đề');
+    _showFileCues(
+      imported.cues,
+      page,
+      imported.language,
+      storeId: targetId,
+    );
+    if (imported.translateInBackground) {
+      enqueueImportedSubtitleTranslation(
+        targetId,
+        onDone: (err) async {
+          if (!mounted) return;
+          if (err != null) {
+            if (_fileImported && _fileStoreId == targetId) {
+              toast(context, 'Dịch phụ đề bị gián đoạn: $err');
+            }
+            return;
+          }
+          final fresh = await SubtitleStore.load(targetId);
+          if (!mounted ||
+              fresh == null ||
+              !_fileImported ||
+              _fileStoreId != targetId) {
+            return;
+          }
+          final adjusted = _fileOffset == 0
+              ? fresh.cues
+              : shiftCues(fresh.cues, _fileOffset);
+          setState(() {
+            _fileCues = adjusted;
+            _fileLanguage = fresh.language;
+          });
+          _sendAllCues(adjusted);
+          toast(context, 'Đã dịch xong phụ đề đã nhập');
+        },
+      );
+    } else if (imported.summarizeContextInBackground) {
+      enqueueImportedSubtitleContextOnly(
+        targetId,
+        onDone: (err) {
+          if (mounted && err == null && _fileStoreId == targetId) {
+            toast(context, 'Đã tạo xong bối cảnh cho phụ đề đã nhập');
+          }
+        },
+      );
+    }
+    toast(
+      context,
+      imported.translateInBackground
+          ? 'Đã nhập ${imported.cues.length} dòng — đang dịch ngầm sang tiếng Việt'
+          : 'Đã nhập ${imported.cues.length} dòng phụ đề',
+    );
   }
 
   void _showFileCues(
@@ -1800,30 +1884,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         }
         return;
       }
-      // An advert before the film is often what plays when CC is pressed.
-      if (video.duration > 0 && video.duration < 90) {
-        final go = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Có thể là quảng cáo'),
-            content: Text(
-              'Video đang chạy chỉ dài ${video.duration.round()} giây, nhiều '
-              'khả năng là quảng cáo trước phim. Đợi phim chính chạy rồi bấm '
-              'CC lại.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Vẫn làm'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Đợi phim'),
-              ),
-            ],
-          ),
-        );
-        if (go != true || !mounted) return;
+      if (!await confirmShortVideoIfNeeded(context, video.duration) || !mounted) {
+        return;
       }
       var cookies = '';
       try {
@@ -2016,9 +2078,48 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       videoId: id,
       filmContext: filmContext,
       language: _session?.language ?? _fileLanguage,
+      title: _titleNow,
       currentCues: () => _video?.src == video.src && _pageUrl == page
           ? List.of(_session?.cues ?? _fileCues ?? [])
           : [],
+      onContextChanged: (nextContext) async {
+        // Ngoại lệ E8: lưu thẳng bối cảnh đã sửa/tóm tắt vào SubtitleStore & phiên đang chạy.
+        _session?.updateFilmContextOnly(nextContext);
+        final latest = await SubtitleStore.load(id);
+        if (latest != null) {
+          await SubtitleStore.save(latest.withContext(nextContext));
+        }
+      },
+      onMetadataChanged: (meta) async {
+        _session?.applySummaryMetadata(meta);
+        final latest = await SubtitleStore.load(id);
+        if (latest != null) {
+          final nextTitle =
+              !latest.userTitled && meta.suggestedTitle.isNotEmpty
+              ? meta.suggestedTitle
+              : latest.title;
+          final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+          await SubtitleStore.save(
+            latest.withMetadata(
+              filmContext: meta.filmContext,
+              title: nextTitle,
+              tags: nextTags,
+              aiTitled: meta.suggestedTitle.isNotEmpty && !latest.userTitled
+                  ? true
+                  : latest.aiTitled,
+            ),
+          );
+          if (latest.page.startsWith('http') &&
+              ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
+                  meta.suggestedTags.isNotEmpty)) {
+            await Bookmarks.applyAiMetadata(
+              latest.page,
+              suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
+              suggestedTags: meta.suggestedTags,
+            );
+          }
+        }
+      },
       onApply: (next) async {
         if (!mounted || _video?.src != video.src || _pageUrl != page) {
           throw StateError('Bạn đã chuyển sang video khác');
@@ -2093,12 +2194,23 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final cues = List.of(session.cues);
     final whole = session.hasWholeVideo;
     final language = session.language;
+    final hasAudio = session.audioAvailability.seconds > 0 ||
+        (await RetainedAudioStore.instance.list(
+          videoId: session.videoId,
+        )).any((a) => a.bytes > 0);
     final (page, _) = await _pageInfo();
     if (!mounted || _session != session) return;
     AppLog.i('web', 'Dừng làm phụ đề (${cues.length} dòng)');
     await _stopSubtitles();
-    _showFileCues(cues, page, language, imported: false);
-    _canCarryOn = !whole && (_video?.playable ?? false);
+    _showFileCues(
+      cues,
+      page,
+      language,
+      imported: false,
+      storeId: session.videoId,
+    );
+    // Ngoại lệ E5: cho phép nút Làm tiếp khi máy còn âm thanh giữ sẵn kể cả khi nguồn web tạm không phát được.
+    _canCarryOn = !whole && ((_video?.playable ?? false) || hasAudio);
   }
 
   Future<void> _fetchMissingAudio(SubtitleSession session) async {

@@ -46,6 +46,13 @@ class AudioSource {
     }
   }
 
+  static Future<void> forget(String id) async {
+    if (id.isEmpty) return;
+    try {
+      await _secure.delete(key: _key(id));
+    } catch (_) {}
+  }
+
   static Future<AudioSource?> read(String id) async {
     try {
       final raw = await _secure.read(key: _key(id));

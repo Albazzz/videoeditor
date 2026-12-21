@@ -51,78 +51,127 @@ Future<(String, String)?> askBookmarkPlace(
   var folder = await Bookmarks.suggestedFolder(page, title);
   if (!context.mounted) return null;
   var picture = initialPicture;
-  var busy = false;
-  final name = TextEditingController(text: title);
   final result = await showDialog<(String, String)>(
     context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) => AlertDialog(
-        title: const Text('Lưu trang vào đâu?'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              PicturePicker(
-                initial: initialPicture,
-                capture: capture,
-                onChanged: (v) => picture = v,
-                onBusy: (v) => setState(() => busy = v),
-              ),
-              const SizedBox(height: 12),
-              ClearableField(controller: name, label: 'Tên trang'),
-              const SizedBox(height: 8),
-              RadioGroup<String>(
-                groupValue: folder,
-                onChanged: (v) => setState(() => folder = v ?? ''),
-                child: Column(
-                  children: [
-                    for (final f in ['', ...folders])
-                      RadioListTile<String>(
-                        contentPadding: EdgeInsets.zero,
-                        value: f,
-                        secondary: Icon(
-                          f.isEmpty ? Icons.star_outline : Icons.folder,
-                        ),
-                        title: Text(
-                          _folderName(f),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              TextButton.icon(
-                icon: const Icon(Icons.create_new_folder_outlined),
-                label: const Text('Thư mục mới…'),
-                onPressed: () async {
-                  final made = await _askName(ctx, 'Thư mục mới');
-                  if (made == null || made.isEmpty) return;
-                  await Bookmarks.createFolder(made);
-                  if (!folders.contains(made)) folders.add(made);
-                  setState(() => folder = made);
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: busy
-                ? null
-                : () => Navigator.pop(ctx, (name.text.trim(), folder)),
-            child: const Text('Lưu'),
-          ),
-        ],
-      ),
+    builder: (ctx) => _AskBookmarkPlaceDialog(
+      title: title,
+      initialFolder: folder,
+      folders: folders,
+      initialPicture: initialPicture,
+      capture: capture,
+      onPictureChanged: (v) => picture = v,
     ),
   );
   if (result != null) onPicture?.call(picture);
   return result;
+}
+
+class _AskBookmarkPlaceDialog extends StatefulWidget {
+  const _AskBookmarkPlaceDialog({
+    required this.title,
+    required this.initialFolder,
+    required this.folders,
+    required this.initialPicture,
+    required this.capture,
+    required this.onPictureChanged,
+  });
+
+  final String title;
+  final String initialFolder;
+  final List<String> folders;
+  final Uint8List? initialPicture;
+  final CapturePicture? capture;
+  final ValueChanged<Uint8List?> onPictureChanged;
+
+  @override
+  State<_AskBookmarkPlaceDialog> createState() =>
+      _AskBookmarkPlaceDialogState();
+}
+
+class _AskBookmarkPlaceDialogState extends State<_AskBookmarkPlaceDialog> {
+  late final TextEditingController _name;
+  late final List<String> _folders;
+  late String _folder;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.title);
+    _folders = List.of(widget.folders);
+    _folder = widget.initialFolder;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Lưu trang vào đâu?'),
+    content: SizedBox(
+      width: double.maxFinite,
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          PicturePicker(
+            initial: widget.initialPicture,
+            capture: widget.capture,
+            onChanged: widget.onPictureChanged,
+            onBusy: (v) => setState(() => _busy = v),
+          ),
+          const SizedBox(height: 12),
+          ClearableField(controller: _name, label: 'Tên trang'),
+          const SizedBox(height: 8),
+          RadioGroup<String>(
+            groupValue: _folder,
+            onChanged: (v) => setState(() => _folder = v ?? ''),
+            child: Column(
+              children: [
+                for (final f in ['', ..._folders])
+                  RadioListTile<String>(
+                    contentPadding: EdgeInsets.zero,
+                    value: f,
+                    secondary: Icon(
+                      f.isEmpty ? Icons.star_outline : Icons.folder,
+                    ),
+                    title: Text(
+                      _folderName(f),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.create_new_folder_outlined),
+            label: const Text('Thư mục mới…'),
+            onPressed: () async {
+              final made = await _askName(context, 'Thư mục mới');
+              if (made == null || made.isEmpty || !mounted) return;
+              await Bookmarks.createFolder(made);
+              if (!_folders.contains(made)) _folders.add(made);
+              setState(() => _folder = made);
+            },
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Huỷ'),
+      ),
+      FilledButton(
+        onPressed: _busy
+            ? null
+            : () => Navigator.pop(context, (_name.text.trim(), _folder)),
+        child: const Text('Lưu'),
+      ),
+    ],
+  );
 }
 
 String _folderName(String folder) => folder.isEmpty ? 'Ra ngoài cùng' : folder;
@@ -141,50 +190,93 @@ Future<void> editBookmark(
 }) async {
   final folders = await Bookmarks.folders();
   if (!context.mounted) return;
-  var folder = folders.contains(bookmark.folder) ? bookmark.folder : '';
-  final title = TextEditingController(text: bookmark.title);
-  final ok = await showDialog<bool>(
+  final initialFolder = folders.contains(bookmark.folder) ? bookmark.folder : '';
+  final edited = await showDialog<(String, String)>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(editName ? 'Sửa trang đã lưu' : 'Chuyển vào thư mục'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (editName) ClearableField(controller: title, label: 'Tên trang'),
-          DropdownButtonFormField<String>(
-            initialValue: folder,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Thư mục'),
-            items: [
-              for (final f in ['', ...folders])
-                DropdownMenuItem(
-                  value: f,
-                  child: Text(_folderName(f), overflow: TextOverflow.ellipsis),
-                ),
-            ],
-            onChanged: (v) => folder = v ?? '',
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Huỷ'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Lưu'),
+    builder: (_) => _EditBookmarkDialog(
+      bookmark: bookmark,
+      folders: folders,
+      initialFolder: initialFolder,
+      editName: editName,
+    ),
+  );
+  if (edited != null) {
+    await Bookmarks.update(
+      bookmark.url,
+      title: editName ? edited.$1 : null,
+      folder: edited.$2,
+    );
+  }
+}
+
+class _EditBookmarkDialog extends StatefulWidget {
+  const _EditBookmarkDialog({
+    required this.bookmark,
+    required this.folders,
+    required this.initialFolder,
+    required this.editName,
+  });
+
+  final Bookmark bookmark;
+  final List<String> folders;
+  final String initialFolder;
+  final bool editName;
+
+  @override
+  State<_EditBookmarkDialog> createState() => _EditBookmarkDialogState();
+}
+
+class _EditBookmarkDialogState extends State<_EditBookmarkDialog> {
+  late final TextEditingController _title;
+  late String _folder;
+
+  @override
+  void initState() {
+    super.initState();
+    _title = TextEditingController(text: widget.bookmark.title);
+    _folder = widget.initialFolder;
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.editName ? 'Sửa trang đã lưu' : 'Chuyển vào thư mục'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.editName)
+          ClearableField(controller: _title, label: 'Tên trang'),
+        DropdownButtonFormField<String>(
+          initialValue: _folder,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Thư mục'),
+          items: [
+            for (final f in ['', ...widget.folders])
+              DropdownMenuItem(
+                value: f,
+                child: Text(_folderName(f), overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (v) => _folder = v ?? '',
         ),
       ],
     ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Huỷ'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, (_title.text.trim(), _folder)),
+        child: const Text('Lưu'),
+      ),
+    ],
   );
-  if (ok == true) {
-    await Bookmarks.update(
-      bookmark.url,
-      title: editName ? title.text.trim() : null,
-      folder: folder,
-    );
-  }
 }
 
 /// Saved pages grouped by folder, with search and editing. Used in the

@@ -540,11 +540,11 @@ void main() {
       expect(pcQueue.phoneQueue.single.job.id, 'q2');
       expect(pcQueue.phoneQueue.single.job.headers['Cookie'], 'c=1');
 
-      // User on PC selects the queued video to take over from scratch.
+      // Ngoại lệ E3: mặc định giữ tiến độ (PcRunMode.make) khi PC kéo phim từ điện thoại.
       expect(await pcQueue.claimFromPhone(['q2']), 1);
       expect(pcQueue.phoneQueue, isEmpty);
       expect(pcQueue.items.single.job.id, 'q2');
-      expect(pcQueue.items.single.mode, PcRunMode.redo);
+      expect(pcQueue.items.single.mode, PcRunMode.make);
 
       // Next sync stops local phone job and tracks it in PcLink.sent.
       final claimed = await PcLink.instance.syncPhoneQueue();

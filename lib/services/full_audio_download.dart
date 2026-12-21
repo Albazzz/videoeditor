@@ -124,6 +124,17 @@ class FullAudioDownload {
   Future<void> _wait(Duration delay) =>
       Future.any([Future<void>.delayed(delay), _cancelled.future]);
 
+  static double _missingInRange(AudioAvailability audio, double start, double end) {
+    if (end <= start) return 0;
+    var covered = 0.0;
+    for (final r in audio.ranges) {
+      final a = r.$1 > start ? r.$1 : start;
+      final b = r.$2 < end ? r.$2 : end;
+      if (b > a) covered += b - a;
+    }
+    return (end - start) - covered;
+  }
+
   static (double, double?)? _nextGap(AudioAvailability audio) {
     if (audio.complete) return null;
     var at = 0.0;
@@ -223,7 +234,7 @@ class FullAudioDownload {
           final boundedGapDone =
               gap.$2 != null &&
               (duration() <= 0 || gap.$2! < duration() - 15) &&
-              after.seconds >= gap.$2! - 1;
+              _missingInRange(after, gap.$1, gap.$2!) < 1.0;
           if (after.complete || boundedGapDone) {
             failures = 0;
           } else if (after.seconds <= before + .001) {

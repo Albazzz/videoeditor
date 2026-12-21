@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+import 'package:http/http.dart' as http;
 
 import 'app_log.dart';
 import 'app_settings.dart';
@@ -88,6 +89,7 @@ abstract class Translator {
     String filmContext = '',
     List<(String, String)> contextBefore = const [],
     bool forPage = false,
+    http.Client? client,
   }) {
     if (!force && !appSettings.translate) return PassthroughTranslator();
     final cloud = appSettings.aiProvider;
@@ -100,6 +102,7 @@ abstract class Translator {
       final sumTarget = appSettings.resolveSummaryTarget();
       return OpenRouterTranslator(
         filmContext: filmContext,
+        client: client,
         review: !forPage && appSettings.aiReview,
         summaryModel: sumTarget?.model,
         summaryProvider: sumTarget?.provider,

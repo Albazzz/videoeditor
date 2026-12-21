@@ -98,9 +98,16 @@ class Bookmarks {
   static Directory? overrideThumbDir;
   static String subtitlePictureKey(String id) => 'subtitle:$id';
 
-  /// The same page with or without "#…" is one bookmark.
-  static String key(String url) =>
-      url.startsWith('vsub-cloud:') ? url : url.split('#').first;
+  /// The same page with or without "#…" is one bookmark, except SPA routes
+  /// ("#/...", "#!/...") which identify distinct views/episodes.
+  static String key(String url) {
+    if (url.startsWith('vsub-cloud:')) return url;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+    final f = uri.fragment;
+    if (f.startsWith('/') || f.startsWith('!')) return uri.toString();
+    return uri.removeFragment().toString();
+  }
 
   static String? _cachedBookmarksRaw;
   static List<Bookmark>? _cachedBookmarks;
@@ -184,7 +191,7 @@ class Bookmarks {
     final bRaw = prefs.getString(_key) ?? '[]';
     final sRaw = prefs.getString(_subtitleKey);
     if (_cachedFolders != null &&
-        identical(_cachedExtraFoldersRaw, extra) &&
+        listEquals(_cachedExtraFoldersRaw, extra) &&
         identical(_cachedBookmarksRaw, bRaw) &&
         identical(_cachedSubFoldersRaw, sRaw)) {
       return List.of(_cachedFolders!);

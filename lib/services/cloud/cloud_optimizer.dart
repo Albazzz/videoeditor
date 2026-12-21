@@ -243,6 +243,7 @@ class CloudOptimizer {
                 size: size,
                 info: info,
                 created: latest.created ?? DateTime.now(),
+                speed: latest.speed,
               ),
             ),
           ),
@@ -262,6 +263,8 @@ class CloudOptimizer {
           created: latest.created,
           info: info,
           hasThumb: latest.hasThumb,
+          metaEtag: latest.metaEtag,
+          speed: latest.speed,
         ),
       );
     } catch (_) {

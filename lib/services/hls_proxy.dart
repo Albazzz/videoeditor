@@ -143,6 +143,7 @@ class HlsProxy {
         return;
       }
       if (kind == 'p') {
+        lastError = '';
         _lastPlaylist = res.url ?? uri;
         _lastSegments.clear();
         req.response.headers.contentType = ContentType(
@@ -198,7 +199,7 @@ class HlsProxy {
   final _missSample = <(int, String), String>{};
   Uri? _lastPlaylist;
   int _consecutive404 = 0;
-  bool _playlistRefreshed = false;
+  DateTime? _lastPlaylistRefreshAt;
   Future<bool>? _refreshingPlaylist;
   DateTime _slowNoted = DateTime(0);
 
@@ -222,8 +223,14 @@ class HlsProxy {
       _doReloadPlaylist().whenComplete(() => _refreshingPlaylist = null);
 
   Future<bool> _doReloadPlaylist() async {
-    if (_playlistRefreshed || _closed) return false;
-    _playlistRefreshed = true;
+    final now = DateTime.now();
+    if (_closed ||
+        (_lastPlaylistRefreshAt != null &&
+            now.difference(_lastPlaylistRefreshAt!) <
+                const Duration(seconds: 10))) {
+      return false;
+    }
+    _lastPlaylistRefreshAt = now;
     final candidates = <Uri>[];
     if (_lastPlaylist != null) candidates.add(_lastPlaylist!);
     if (refreshPlaylist != null) {
@@ -376,7 +383,9 @@ class HlsProxy {
             final retried = await _fetchPiece(nextUri, nextHeaders);
             if (retried.status == 200 || retried.status == 206) {
               _consecutive404 = 0;
-              _playlistRefreshed = false;
+              _lastPlaylistRefreshAt = null;
+              lastError = '';
+              expired = false;
               return retried;
             }
           }
@@ -387,7 +396,9 @@ class HlsProxy {
       }
     } else if (res.status == 200 || res.status == 206) {
       _consecutive404 = 0;
-      _playlistRefreshed = false;
+      _lastPlaylistRefreshAt = null;
+      lastError = '';
+      expired = false;
     }
     return res;
   }

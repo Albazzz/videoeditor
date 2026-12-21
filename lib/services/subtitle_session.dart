@@ -159,14 +159,12 @@ class _Run {
   StreamSubscription<AsrEvent>? sub;
   Directory? dir;
   Timer? poll;
-  DateTime lastChunk = DateTime.now();
   int pending = 0, nextChunk = 0;
   bool lastSent = false;
   String phase = 'Đang chuẩn bị âm thanh';
 
   /// Queued for a recogniser (another film's stretch is more urgent).
   bool waitingSlot = false;
-  void Function()? releaseRecognition;
   void Function()? releaseModel;
   final cancelled = Completer<void>();
 }
@@ -218,7 +216,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(filmContext);
     }
-    _planning = appSettings.filmPlanning && filmContext.isEmpty && canSummarize;
+    _planning =
+        appSettings.filmPlanning &&
+        filmContext.isEmpty &&
+        canSummarize &&
+        _mode == SubtitleMode.whole;
     cues.addAll(saved?.cues ?? initialCues);
     _covered.addAll(saved?.covered ?? initialCovered);
   }
@@ -304,7 +306,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   bool awaitingApproval = false;
   bool get _holdTranslation =>
       (_planning && filmContext.isEmpty) || awaitingApproval;
-  bool get hasOpenRouterTranslator => _translator is OpenRouterTranslator;
   bool get canSummarize =>
       _translator is OpenRouterTranslator ||
       (_ownsTranslator &&
@@ -416,10 +417,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     _set('Đang dịch phụ đề…');
     _retranslate();
     notifyListeners();
-  }
-
-  void skipContextApproval() {
-    approveContext('');
   }
 
   ({
@@ -1042,6 +1039,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   set mode(SubtitleMode value) {
     if (_mode == value) return;
     _mode = value;
+    if (_mode == SubtitleMode.follow && _planning) {
+      _planning = false;
+      _retranslate();
+    }
     if (_root != null) unawaited(_replan());
   }
 
@@ -1092,7 +1093,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     _position = math.max(0, at);
     WidgetsBinding.instance.addObserver(this);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!finished || waitingTranslation > 0) notifyListeners();
+      if ((!finished && !paused) || waitingTranslation > 0) notifyListeners();
     });
     AppLog.i(
       'phụ đề',
@@ -1616,7 +1617,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     r.worker = worker;
     r.sub = worker.events.listen((e) => _onEvent(r, e));
     worker.reset(r.gen, r.base);
-    lastActivity = r.lastChunk = DateTime.now();
+    lastActivity = DateTime.now();
     r.poll = Timer.periodic(const Duration(milliseconds: 400), (_) => _pump(r));
     _pump(r);
     _set(
@@ -1690,8 +1691,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           unawaited(_replan());
         }
       case AsrProgress():
-        r.releaseRecognition?.call();
-        r.releaseRecognition = null;
         r.pending--;
         r.processedUntil = event.until;
         _planFilm();
@@ -1738,8 +1737,6 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (r.processedUntil > r.base) _covered.add((r.base, r.processedUntil));
     r.poll?.cancel();
     if (!r.cancelled.isCompleted) r.cancelled.complete();
-    r.releaseRecognition?.call();
-    r.releaseRecognition = null;
     r.sub?.cancel();
     final workerStopped = r.worker?.dispose();
     final stopping =
@@ -1780,6 +1777,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _pauseAt(double at) {
+    if (_planning) {
+      _planning = false;
+      _retranslate();
+    }
     paused = true;
     _resumeAt = at;
     _set('Đã có phụ đề trước chỗ đang xem, tạm nghỉ');

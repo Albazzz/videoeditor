@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
@@ -123,6 +124,15 @@ class Net {
     throw const HttpException('Quá nhiều lần chuyển hướng');
   }
 
+  static http.Client? _poolClient;
+  static http.Client get _sharedClient => _poolClient ??= http.Client();
+
+  @visibleForTesting
+  static void resetPool() {
+    _poolClient?.close();
+    _poolClient = null;
+  }
+
   static Future<NetResponse> _single(
     Uri url,
     Map<String, String> headers, {
@@ -157,30 +167,26 @@ class Net {
         throw HttpException(e.message ?? e.code, uri: url);
       }
     }
-    final c = client ?? http.Client();
-    try {
-      return await (() async {
-        final res = await c.send(
-          http.Request('GET', url)
-            ..followRedirects = false
-            ..headers.addAll(headers),
-        );
-        if (maxBytes != null && (res.contentLength ?? 0) > maxBytes) {
-          throw const HttpException('Máy chủ bỏ qua giới hạn tải từng phần');
+    final c = client ?? _sharedClient;
+    return await (() async {
+      final res = await c.send(
+        http.Request('GET', url)
+          ..followRedirects = false
+          ..headers.addAll(headers),
+      );
+      if (maxBytes != null && (res.contentLength ?? 0) > maxBytes) {
+        throw const HttpException('Máy chủ bỏ qua giới hạn tải từng phần');
+      }
+      final body = BytesBuilder(copy: false);
+      await for (final part in res.stream) {
+        if (maxBytes != null && body.length + part.length > maxBytes) {
+          throw const HttpException(
+            'Dữ liệu video vượt giới hạn tải từng phần',
+          );
         }
-        final body = BytesBuilder(copy: false);
-        await for (final part in res.stream) {
-          if (maxBytes != null && body.length + part.length > maxBytes) {
-            throw const HttpException(
-              'Dữ liệu video vượt giới hạn tải từng phần',
-            );
-          }
-          body.add(part);
-        }
-        return NetResponse(res.statusCode, body.takeBytes(), res.headers);
-      })().timeout(timeout);
-    } finally {
-      if (client == null) c.close();
-    }
+        body.add(part);
+      }
+      return NetResponse(res.statusCode, body.takeBytes(), res.headers);
+    })().timeout(timeout);
   }
 }

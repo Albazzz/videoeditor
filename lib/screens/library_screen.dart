@@ -178,6 +178,14 @@ class _LocalList extends StatefulWidget {
 
 class _LocalListState extends State<_LocalList> {
   List<VideoItem>? _items;
+  final _itemMetaCache = <String, Future<(MediaInfo?, FileStat, bool)>>{};
+
+  Future<(MediaInfo?, FileStat, bool)> _metaFor(VideoItem item) =>
+      _itemMetaCache[item.file.path] ??= (
+        LocalMediaCache.info(item.file),
+        item.file.stat(),
+        item.srtFile.exists(),
+      ).wait;
 
   @override
   void initState() {
@@ -188,7 +196,10 @@ class _LocalListState extends State<_LocalList> {
 
   Future<void> reload() async {
     final items = await VideoLibrary.list(hidden: widget.hidden);
-    if (mounted) setState(() => _items = items);
+    if (mounted) {
+      _itemMetaCache.clear();
+      setState(() => _items = items);
+    }
   }
 
   String _key(VideoItem item) => 'file:${item.file.absolute.path}';
@@ -228,8 +239,37 @@ class _LocalListState extends State<_LocalList> {
         imported.picture!,
       );
     }
+    if (imported.translateInBackground) {
+      enqueueImportedSubtitleTranslation(
+        _key(item),
+        onDone: (err) {
+          if (!mounted) return;
+          unawaited(reload());
+          toast(
+            context,
+            err == null
+                ? 'Đã dịch xong phụ đề ${item.name}'
+                : 'Dịch phụ đề bị gián đoạn: $err',
+          );
+        },
+      );
+    } else if (imported.summarizeContextInBackground) {
+      enqueueImportedSubtitleContextOnly(
+        _key(item),
+        onDone: (err) {
+          if (!mounted || err != null) return;
+          unawaited(reload());
+          toast(context, 'Đã tạo xong bối cảnh cho ${item.name}');
+        },
+      );
+    }
     if (mounted) {
-      toast(context, 'Đã gắn ${imported.cues.length} dòng phụ đề vào video');
+      toast(
+        context,
+        imported.translateInBackground
+            ? 'Đã gắn ${imported.cues.length} dòng — đang dịch ngầm sang tiếng Việt'
+            : 'Đã gắn ${imported.cues.length} dòng phụ đề vào video',
+      );
     }
     await reload();
   }
@@ -422,11 +462,7 @@ class _LocalListState extends State<_LocalList> {
             final job = CloudUploads.instance.jobFor(item.file.path);
             final send = PcWifi.instance.sends[item.file.path];
             return FutureBuilder(
-              future: (
-                LocalMediaCache.info(item.file),
-                item.file.stat(),
-                item.srtFile.exists(),
-              ).wait,
+              future: _metaFor(item),
               builder: (context, snap) {
                 final info = snap.data?.$1;
                 final size = snap.data?.$2.size ?? 0;

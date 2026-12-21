@@ -428,15 +428,18 @@ class AppSettings extends ChangeNotifier {
       await prefs.setBool('defaultModels2', true);
     }
     try {
-      openRouterKey = await _secure.read(key: 'openrouter_key') ?? '';
-      openRouterExtraKeys = parseKeyList(
-        await _secure.read(key: 'openrouter_extra_keys') ?? '',
-      );
-      vercelKey = await _secure.read(key: 'vercel_key') ?? '';
-      vercelExtraKeys = parseKeyList(
-        await _secure.read(key: 'vercel_extra_keys') ?? '',
-      );
-      summaryKey = await _secure.read(key: 'summary_key') ?? '';
+      final reads = await Future.wait([
+        _secure.read(key: 'openrouter_key'),
+        _secure.read(key: 'openrouter_extra_keys'),
+        _secure.read(key: 'vercel_key'),
+        _secure.read(key: 'vercel_extra_keys'),
+        _secure.read(key: 'summary_key'),
+      ]);
+      openRouterKey = reads[0] ?? '';
+      openRouterExtraKeys = parseKeyList(reads[1] ?? '');
+      vercelKey = reads[2] ?? '';
+      vercelExtraKeys = parseKeyList(reads[3] ?? '');
+      summaryKey = reads[4] ?? '';
     } catch (_) {}
     notifyListeners();
   }

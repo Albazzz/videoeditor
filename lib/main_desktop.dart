@@ -671,7 +671,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
               padding: EdgeInsets.symmetric(horizontal: 16),
               child: Text(
                 'Chọn video đang chờ hoặc đang tải trên điện thoại để máy tính '
-                'tải và làm từ đầu thay cho điện thoại.',
+                'tải và làm tiếp thay cho điện thoại.',
               ),
             ),
             const SizedBox(height: 4),
@@ -740,39 +740,70 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
-                  if (items.any(
-                    (q) =>
-                        _queue.statusOf(q).state != PcJobState.working &&
-                        _queue.statusOf(q).lines > 0,
-                  ))
-                    TextButton.icon(
-                      onPressed: _retitleAllReady,
-                      icon: const Icon(Icons.auto_awesome),
-                      label: const Text('AI làm tiêu đề & tag'),
+                  Flexible(
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        if (_queue.preloadingAudio)
+                          TextButton.icon(
+                            onPressed: _queue.cancelPreloadAudio,
+                            icon: const Icon(Icons.stop_circle_outlined),
+                            label: Text(
+                              'Dừng tải trước (${_queue.preloadDoneCount}/${_queue.preloadTotalCount})',
+                            ),
+                          )
+                        else if (items.any(
+                          (q) =>
+                              _queue.statusOf(q).state == PcJobState.queued &&
+                              q.job.source.startsWith('http') &&
+                              !_queue.hasAudio(q.job.id),
+                        ))
+                          // Yêu cầu F7 (chốt phương án B): chỉ tải trước âm thanh khi bấm nút.
+                          TextButton.icon(
+                            onPressed: () =>
+                                unawaited(_queue.preloadAllAudio()),
+                            icon: const Icon(Icons.downloading),
+                            label: const Text('Tải trước tất cả âm thanh'),
+                          ),
+                        if (items.any(
+                          (q) =>
+                              _queue.statusOf(q).state != PcJobState.working &&
+                              _queue.statusOf(q).lines > 0,
+                        ))
+                          TextButton.icon(
+                            onPressed: _retitleAllReady,
+                            icon: const Icon(Icons.auto_awesome),
+                            label: const Text('AI làm tiêu đề & tag'),
+                          ),
+                        if (items.any(
+                          (q) => _queue.statusOf(q).state == PcJobState.failed,
+                        ))
+                          TextButton.icon(
+                            onPressed: () async {
+                              for (final q in List.of(_queue.items)) {
+                                if (_queue.statusOf(q).state ==
+                                    PcJobState.failed) {
+                                  await _queue.again(q.job.id);
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.replay),
+                            label: const Text('Làm tiếp các phim lỗi'),
+                          ),
+                        TextButton.icon(
+                          onPressed: _openJobsFile,
+                          icon: const Icon(Icons.file_open_outlined),
+                          label: const Text('Mở file việc'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _saveResultsFile,
+                          icon: const Icon(Icons.save_alt),
+                          label: const Text('Lưu file phụ đề'),
+                        ),
+                      ],
                     ),
-                  if (items.any(
-                    (q) => _queue.statusOf(q).state == PcJobState.failed,
-                  ))
-                    TextButton.icon(
-                      onPressed: () async {
-                        for (final q in List.of(_queue.items)) {
-                          if (_queue.statusOf(q).state == PcJobState.failed) {
-                            await _queue.again(q.job.id);
-                          }
-                        }
-                      },
-                      icon: const Icon(Icons.replay),
-                      label: const Text('Làm tiếp các phim lỗi'),
-                    ),
-                  TextButton.icon(
-                    onPressed: _openJobsFile,
-                    icon: const Icon(Icons.file_open_outlined),
-                    label: const Text('Mở file việc'),
-                  ),
-                  TextButton.icon(
-                    onPressed: _saveResultsFile,
-                    icon: const Icon(Icons.save_alt),
-                    label: const Text('Lưu file phụ đề'),
                   ),
                 ],
               ),
@@ -801,7 +832,15 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                           maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (_queue.hasAudio(q.job.id) &&
+                        if (_queue.isPreloadingAudio(q.job.id))
+                          Text(
+                            'Đang tải trước âm thanh…',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: theme.colorScheme.secondary,
+                            ),
+                          )
+                        else if (_queue.hasAudio(q.job.id) &&
                             s.state != PcJobState.working)
                           Text(
                             'Còn âm thanh trên máy tính',
@@ -818,8 +857,10 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                           ),
                       ],
                     ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    trailing: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 2,
+                      runSpacing: 4,
                       children: [
                         if (q.session != null)
                           IconButton(

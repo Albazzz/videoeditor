@@ -17,6 +17,7 @@ import '../services/cloud/storage_quota.dart';
 import '../services/crash_trail.dart';
 import '../services/keep_awake.dart';
 import '../services/open_page.dart';
+import '../services/openrouter_translator.dart';
 import '../services/playback_trace.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
@@ -96,7 +97,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   double _speed = 1;
   String? _error;
   Timer? _hide;
-  Cue? _cue;
+  final _cueNotifier = ValueNotifier<Cue?>(null);
+  final _posNotifier = ValueNotifier<double>(0);
   double? _dragging;
   double? _seekTarget;
   Timer? _seekDebounce;
@@ -345,7 +347,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     final displayPos = _dragging ?? _seekTarget ?? t;
     final cue = _showSubs ? cueAt(_cues, displayPos) : null;
-    if (!identical(cue, _cue) || _showControls) setState(() => _cue = cue);
+    if (!identical(cue, _cueNotifier.value)) _cueNotifier.value = cue;
+    if (_showControls && (_posNotifier.value - t).abs() > 0.05) {
+      _posNotifier.value = t;
+    }
   }
 
   Future<void> _startSubtitles() async {
@@ -365,7 +370,17 @@ class _PlayerScreenState extends State<PlayerScreen>
             pageTitle: widget.title,
           );
     if (!mounted || _session != null) return;
-    if (page != null && saved != null) _storeId = saved.id;
+    if (page != null) {
+      if (!await confirmShortVideoIfNeeded(
+        context,
+        _duration,
+        webSource: true,
+      )) {
+        return;
+      }
+      if (!mounted || _session != null) return;
+      _storeId = saved?.id;
+    }
     if (saved != null && saved.imported) {
       setState(() {
         _fromFile = true;
@@ -375,7 +390,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       });
       return;
     }
-    if (!mounted || _session != null) return;
     final storedLanguage = widget.item == null
         ? ''
         : await VideoLibrary.subtitleLanguage(widget.item!);
@@ -541,7 +555,50 @@ class _PlayerScreenState extends State<PlayerScreen>
       videoId: id,
       filmContext: filmContext,
       language: language,
+      title: widget.title,
       currentCues: () => List.of(_session?.cues ?? _cues),
+      onContextChanged: (nextContext) async {
+        // Ngoại lệ E8: lưu thẳng bối cảnh đã sửa/tóm tắt vào SubtitleStore & phiên đang chạy.
+        _session?.updateFilmContextOnly(nextContext);
+        if (widget.item == null) {
+          final latest = await SubtitleStore.load(id);
+          if (latest != null) {
+            await SubtitleStore.save(latest.withContext(nextContext));
+          }
+        }
+      },
+      onMetadataChanged: (meta) async {
+        _session?.applySummaryMetadata(meta);
+        if (widget.item == null) {
+          final latest = await SubtitleStore.load(id);
+          if (latest != null) {
+            final nextTitle =
+                !latest.userTitled && meta.suggestedTitle.isNotEmpty
+                ? meta.suggestedTitle
+                : latest.title;
+            final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
+            await SubtitleStore.save(
+              latest.withMetadata(
+                filmContext: meta.filmContext,
+                title: nextTitle,
+                tags: nextTags,
+                aiTitled: meta.suggestedTitle.isNotEmpty && !latest.userTitled
+                    ? true
+                    : latest.aiTitled,
+              ),
+            );
+            if (latest.page.startsWith('http') &&
+                ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
+                    meta.suggestedTags.isNotEmpty)) {
+              await Bookmarks.applyAiMetadata(
+                latest.page,
+                suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
+                suggestedTags: meta.suggestedTags,
+              );
+            }
+          }
+        }
+      },
       onApply: (next) async {
         if (!mounted) return;
         if (_session case final SubtitleSession s) {
@@ -602,10 +659,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       0.0,
       _duration,
     );
-    setState(() {
-      _seekTarget = nextTarget;
-      _cue = _showSubs ? cueAt(_cues, nextTarget) : null;
-    });
+    _cueNotifier.value = _showSubs ? cueAt(_cues, nextTarget) : null;
+    _posNotifier.value = nextTarget;
+    setState(() => _seekTarget = nextTarget);
     _seekDebounce = Timer(const Duration(milliseconds: 300), () {
       _seekDebounce = null;
       unawaited(_applySeek());
@@ -635,10 +691,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!mounted) return;
       if (identical(measure, _seekClock)) {
         final landed = _position;
-        setState(() {
-          _seekTarget = null;
-          _cue = _showSubs ? cueAt(_cues, landed) : null;
-        });
+        _cueNotifier.value = _showSubs ? cueAt(_cues, landed) : null;
+        _posNotifier.value = landed;
+        setState(() => _seekTarget = null);
         _session?.updatePosition(landed, duration: _duration, seek: true);
         if (_player.value.isPlaying) {
           _seekLanded = landed;
@@ -669,6 +724,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _importFile() async {
     await _player.pause();
     if (!mounted) return;
+    if (_cues.isNotEmpty &&
+        !await confirmMany(
+          context,
+          'Thay thế phụ đề hiện có?',
+          'Thay ${_cues.length} dòng phụ đề hiện có bằng file phụ đề mới?',
+          action: 'Chọn file',
+        )) {
+      return;
+    }
+    if (!mounted) return;
     final imported = await importSubtitleFile(context);
     if (imported == null || !mounted) return;
     _session?.removeListener(_onSession);
@@ -683,24 +748,58 @@ class _PlayerScreenState extends State<PlayerScreen>
       _fromFile = true;
       _showSubs = true;
     });
-    await _keepCues(language: imported.language);
+    await _keepCues(language: imported.language, importedOverride: true);
+    final id = widget.item == null
+        ? _positionKey ?? SubtitleStore.idForVideo(widget.page!, _input)
+        : 'file:${widget.item!.file.absolute.path}';
     if (imported.picture != null) {
-      final id = widget.item == null
-          ? _positionKey ?? SubtitleStore.idForVideo(widget.page!, _input)
-          : 'file:${widget.item!.file.absolute.path}';
       await Bookmarks.saveThumb(
         Bookmarks.subtitlePictureKey(id),
         imported.picture!,
       );
     }
+    if (imported.translateInBackground) {
+      final item = widget.item;
+      enqueueImportedSubtitleTranslation(
+        id,
+        onDone: (err) async {
+          if (!mounted || !_fromFile) return;
+          if (err != null) {
+            toast(context, 'Dịch phụ đề bị gián đoạn: $err');
+            return;
+          }
+          final fresh = item != null
+              ? await VideoLibrary.loadCues(item)
+              : ((await SubtitleStore.load(id))?.cues ?? const <Cue>[]);
+          if (!mounted || !_fromFile || fresh.isEmpty) return;
+          setState(() => _cues = fresh);
+          toast(context, 'Đã dịch xong phụ đề đã nhập');
+        },
+      );
+    } else if (imported.summarizeContextInBackground) {
+      enqueueImportedSubtitleContextOnly(
+        id,
+        onDone: (err) {
+          if (mounted && err == null && _fromFile) {
+            toast(context, 'Đã tạo xong bối cảnh cho phụ đề đã nhập');
+          }
+        },
+      );
+    }
     if (mounted) {
-      toast(context, 'Đã nhập ${imported.cues.length} dòng phụ đề');
+      toast(
+        context,
+        imported.translateInBackground
+            ? 'Đã nhập ${imported.cues.length} dòng — đang dịch ngầm sang tiếng Việt'
+            : 'Đã nhập ${imported.cues.length} dòng phụ đề',
+      );
     }
     await _player.play();
   }
 
-  /// Stores the current lines with the video or the web page.
-  Future<void> _keepCues({String? language}) async {
+  /// Stores the current lines with the video or the web page, preserving
+  /// existing metadata unless importing a brand-new subtitle file.
+  Future<void> _keepCues({String? language, bool? importedOverride}) async {
     final item = widget.item;
     final page = widget.page;
     if (item != null) {
@@ -708,27 +807,52 @@ class _PlayerScreenState extends State<PlayerScreen>
         item,
         _cues,
         language: language ?? _session?.language ?? '',
-        complete: _fromFile ? true : null,
-        imported: _fromFile ? true : null,
+        complete: importedOverride == true || _fromFile ? true : null,
+        imported: importedOverride ?? (_fromFile ? true : null),
       );
     } else if (page != null) {
       final id = _positionKey ?? SubtitleStore.idForVideo(page, _input);
       final old = await SubtitleStore.load(id);
-      await SubtitleStore.save(
-        SavedSubs(
-          id: id,
-          title: old?.title ?? widget.title,
-          page: old?.page ?? page,
-          source: _input,
-          language: language ?? old?.language ?? '',
-          updated: DateTime.now(),
-          cues: _cues,
-          covered: const [],
-          duration: _duration,
-          complete: true,
-          imported: true,
-        ),
-      );
+      if (importedOverride == true) {
+        await SubtitleStore.save(
+          SavedSubs.forImport(
+            id: id,
+            title: widget.title,
+            page: page,
+            source: _input,
+            language: language ?? old?.language ?? '',
+            cues: _cues,
+            duration: _duration,
+            pageTitle: widget.title,
+            previous: old,
+            preserveContext: false,
+          ),
+        );
+      } else {
+        await SubtitleStore.save(
+          SavedSubs(
+            id: id,
+            title: old != null && old.title.isNotEmpty ? old.title : widget.title,
+            page: old != null && old.page.isNotEmpty ? old.page : page,
+            source: old != null && old.source.isNotEmpty ? old.source : _input,
+            language: language ?? old?.language ?? '',
+            updated: DateTime.now(),
+            cues: _cues,
+            covered: old?.covered ?? const [],
+            duration: _duration > 0 ? _duration : (old?.duration ?? 0),
+            filmContext: old?.filmContext ?? '',
+            complete: old?.complete ?? false,
+            pageTitle: old?.pageTitle ?? widget.title,
+            imported: old?.imported ?? false,
+            tags: old?.tags ?? const [],
+            userTitled: old?.userTitled ?? false,
+            aiTitled: old?.aiTitled ?? false,
+            replaceCues: old?.replaceCues ?? false,
+            replaceTags: old?.replaceTags ?? false,
+            speed: old?.speed ?? 1,
+          ),
+        );
+      }
     }
   }
 
@@ -802,6 +926,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     appSettings.removeListener(_onSettings);
     ActiveWork.all.removeListener(_onWorks);
     _savePosition(now: true);
+    _cueNotifier.dispose();
+    _posNotifier.dispose();
     _player.removeListener(_onTick);
     _player.dispose();
     _session?.removeListener(_onSession);
@@ -891,7 +1017,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       _error == null ? _position : _lastGood,
                     );
                   },
-                  child: Text(widget.switchStreamLabel!),
+                  child: Text(widget.switchStreamLabel ?? 'Đổi nguồn phát'),
                 ),
               TextButton(
                 onPressed: () => Navigator.pop(dialog),
@@ -988,7 +1114,12 @@ class _PlayerScreenState extends State<PlayerScreen>
               ),
               child: SafeArea(
                 top: false,
-                child: Center(child: SubtitleText(cue: _cue)),
+                child: Center(
+                  child: ValueListenableBuilder<Cue?>(
+                    valueListenable: _cueNotifier,
+                    builder: (_, cue, _) => SubtitleText(cue: cue),
+                  ),
+                ),
               ),
             ),
             if (_showControls) ...[
@@ -1175,10 +1306,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Widget _bottomBar() {
     final duration = _duration <= 0 ? 1.0 : _duration;
-    final position = (_dragging ?? _seekTarget ?? _position).clamp(
-      0.0,
-      duration,
-    );
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -1194,47 +1321,63 @@ class _PlayerScreenState extends State<PlayerScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Text(
-                    formatTime(position),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                  Expanded(
-                    child: Slider(
-                      value: position,
-                      max: duration,
-                      onChangeStart: (v) {
-                        _seekDebounce?.cancel();
-                        _seekDebounce = null;
-                        _seekClock = null;
-                        _seekLanded = null;
-                        setState(() {
-                          _seekTarget = null;
-                          _dragging = v;
-                        });
-                      },
-                      onChanged: (v) => setState(() {
-                        _dragging = v;
-                        _cue = _showSubs ? cueAt(_cues, v) : null;
-                      }),
-                      onChangeEnd: (v) {
-                        setState(() {
-                          _dragging = null;
-                          _seekTarget = v;
-                          _cue = _showSubs ? cueAt(_cues, v) : null;
-                        });
-                        _seekClock = Stopwatch()..start();
-                        unawaited(_applySeek());
-                        _scheduleHide();
-                      },
-                    ),
-                  ),
-                  Text(
-                    formatTime(duration),
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
-                ],
+              ValueListenableBuilder<double>(
+                valueListenable: _posNotifier,
+                builder: (_, livePos, _) {
+                  final position = (_dragging ?? _seekTarget ?? livePos).clamp(
+                    0.0,
+                    duration,
+                  );
+                  return Row(
+                    children: [
+                      Text(
+                        formatTime(position),
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: position,
+                          max: duration,
+                          onChangeStart: (v) {
+                            _seekDebounce?.cancel();
+                            _seekDebounce = null;
+                            _seekClock = null;
+                            _seekLanded = null;
+                            _posNotifier.value = v;
+                            setState(() {
+                              _seekTarget = null;
+                              _dragging = v;
+                            });
+                          },
+                          onChanged: (v) {
+                            _posNotifier.value = v;
+                            _dragging = v;
+                            final cue = _showSubs ? cueAt(_cues, v) : null;
+                            if (!identical(cue, _cueNotifier.value)) {
+                              _cueNotifier.value = cue;
+                            }
+                          },
+                          onChangeEnd: (v) {
+                            _cueNotifier.value =
+                                _showSubs ? cueAt(_cues, v) : null;
+                            _posNotifier.value = v;
+                            setState(() {
+                              _dragging = null;
+                              _seekTarget = v;
+                            });
+                            _seekClock = Stopwatch()..start();
+                            unawaited(_applySeek());
+                            _scheduleHide();
+                          },
+                        ),
+                      ),
+                      Text(
+                        formatTime(duration),
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                    ],
+                  );
+                },
               ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,

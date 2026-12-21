@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -16,6 +17,7 @@ import 'keep_awake.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 import 'translator.dart';
+import 'video_library.dart';
 
 Map<String, Object?> _cueToJson(Cue c) => {
   's': c.start,
@@ -584,6 +586,8 @@ class SubtitleRevisionManager extends ChangeNotifier {
       return;
     }
 
+    final sharedClient =
+        identical(createTranslator, _defaultTranslator) ? http.Client() : null;
     var baseDone = job.translatedCount;
     try {
       for (var start = 0; start < pendingIndices.length; start += step) {
@@ -601,12 +605,21 @@ class SubtitleRevisionManager extends ChangeNotifier {
                 job.translated[k]?.text ?? job.before[k].text,
               ),
         ];
-        final translator = createTranslator(
-          videoId: job.videoId,
-          instruction: job.instruction,
-          filmContext: job.filmContext,
-          contextBefore: ctx,
-        );
+        final translator = sharedClient != null
+            ? Translator.create(
+                force: true,
+                videoId: job.videoId,
+                additionalInstruction: job.instruction,
+                filmContext: job.filmContext,
+                contextBefore: ctx,
+                client: sharedClient,
+              )
+            : createTranslator(
+                videoId: job.videoId,
+                instruction: job.instruction,
+                filmContext: job.filmContext,
+                contextBefore: ctx,
+              );
         job._translator = translator;
         try {
           await translator.prepare(job.language);
@@ -678,7 +691,14 @@ class SubtitleRevisionManager extends ChangeNotifier {
         job.updated = DateTime.now();
         BackgroundSubtitles.instance.cancel(job);
         KeepAwake.hold(job, false);
-        unawaited(_saveJob(job));
+        if (identical(_jobs[job.videoId], job)) {
+          if (job.draft == null) {
+            _jobs.remove(job.videoId);
+            await _deleteJobFile(job.videoId);
+          } else {
+            await _saveJob(job);
+          }
+        }
         notifyListeners();
         return;
       }
@@ -717,8 +737,17 @@ class SubtitleRevisionManager extends ChangeNotifier {
       }
       job.updated = DateTime.now();
       KeepAwake.hold(job, false);
-      unawaited(_saveJob(job));
+      if (identical(_jobs[job.videoId], job)) {
+        if (job.cancelled && job.draft == null) {
+          _jobs.remove(job.videoId);
+          await _deleteJobFile(job.videoId);
+        } else {
+          await _saveJob(job);
+        }
+      }
       notifyListeners();
+    } finally {
+      sharedClient?.close();
     }
   }
 
@@ -750,18 +779,37 @@ class SubtitleRevisionManager extends ChangeNotifier {
   Future<void> _autoApply(SubtitleRevisionJob job) async {
     try {
       final draft = job.draft;
-      final saved = await SubtitleStore.load(job.videoId);
-      if (draft == null || saved == null) return;
+      if (draft == null) return;
       final live = ActiveWork.find(job.videoId)?.session;
-      final result = draft.applyFlexible(
-        job.videoId,
-        List.of(live?.cues ?? saved.cues),
-      );
-      final latest = await SubtitleStore.load(job.videoId) ?? saved;
-      await SubtitleStore.save(latest.withCues(result.cues));
-      live?.applyCues(result.cues);
-      job.applied = true;
-      job.appliedMask = result.appliedMask;
+      final saved = await SubtitleStore.load(job.videoId);
+      if (saved != null) {
+        final result = draft.applyFlexible(
+          job.videoId,
+          List.of(live?.cues ?? saved.cues),
+        );
+        final latest = await SubtitleStore.load(job.videoId) ?? saved;
+        await SubtitleStore.save(latest.withCues(result.cues));
+        live?.applyCues(result.cues);
+        job.applied = true;
+        job.appliedMask = result.appliedMask;
+        return;
+      }
+      if (job.videoId.startsWith('file:')) {
+        final item = VideoItem(File(job.videoId.substring(5)), false);
+        final current = await VideoLibrary.loadCues(item);
+        if (current.isEmpty) return;
+        final result = draft.applyFlexible(job.videoId, current);
+        await VideoLibrary.saveCues(
+          item,
+          result.cues,
+          language: job.language,
+          complete: true,
+          imported: true,
+        );
+        live?.applyCues(result.cues);
+        job.applied = true;
+        job.appliedMask = result.appliedMask;
+      }
     } catch (e) {
       job.error = 'Chưa tự áp dụng được bản dịch mới: $e';
       AppLog.e('dịch lại', 'Chưa tự áp dụng bản dịch mới: $e');

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
@@ -10,6 +12,7 @@ import 'openrouter_translator.dart';
 import 'subtitle_revision.dart';
 import 'subtitle_store.dart';
 import 'translator.dart';
+import 'video_library.dart';
 
 /// Makes a summarizer for one film, or null when none is set up.
 typedef BatchSummarizerFactory = OpenRouterTranslator? Function(String videoId);
@@ -25,7 +28,7 @@ class BatchRetranslate {
   /// Films still waiting or being worked on, for screens.
   static final pending = ValueNotifier<int>(0);
   static bool get running => pending.value > 0;
-  static final _queued = <String>{};
+  static final _queued = <String, int>{};
   static Future<void> _chain = Future.value();
 
   /// Whether a summarizer is configured (needed for films with no summary).
@@ -39,21 +42,31 @@ class BatchRetranslate {
       );
 
   /// Queues [ids]. Films already queued, or with a re-translation still
-  /// running, are left alone. Returns how many were added.
+  /// running, are left alone unless [replaceExisting] is true (used when
+  /// replacing an imported subtitle file). Returns how many were added.
   static int enqueue(
     List<String> ids, {
     bool resummarize = false,
     bool metadataOnly = false,
+    bool requireSummary = true,
+    bool replaceExisting = false,
     bool replaceTags = false,
     bool overwriteUserTitle = false,
     BatchSummarizerFactory? createSummarizer,
     RevisionTranslatorFactory? createTranslator,
     void Function(String videoId, String? error)? onFilmDone,
   }) {
-    final fresh = [
-      for (final id in ids)
-        if (_queued.add(id)) id,
-    ];
+    final fresh = <String>[];
+    for (final id in ids) {
+      if (replaceExisting) {
+        unawaited(SubtitleRevisionManager.instance.cancel(id));
+        _queued[id] = (_queued[id] ?? 0) + 1;
+        fresh.add(id);
+      } else if (!_queued.containsKey(id)) {
+        _queued[id] = 1;
+        fresh.add(id);
+      }
+    }
     if (fresh.isEmpty) return 0;
     pending.value = _queued.length;
     for (final id in fresh) {
@@ -64,6 +77,8 @@ class BatchRetranslate {
             id,
             resummarize: resummarize || metadataOnly,
             metadataOnly: metadataOnly,
+            requireSummary: requireSummary,
+            replaceExisting: replaceExisting,
             replaceTags: replaceTags,
             overwriteUserTitle: overwriteUserTitle,
             createSummarizer: createSummarizer ?? _defaultSummarizer,
@@ -72,7 +87,12 @@ class BatchRetranslate {
         } catch (e) {
           error = '$e';
         } finally {
-          _queued.remove(id);
+          final left = (_queued[id] ?? 1) - 1;
+          if (left <= 0) {
+            _queued.remove(id);
+          } else {
+            _queued[id] = left;
+          }
           pending.value = _queued.length;
         }
         if (error != null) AppLog.e('dịch lại', 'Bỏ qua $id: $error');
@@ -107,19 +127,52 @@ class BatchRetranslate {
     String id, {
     required bool resummarize,
     required bool metadataOnly,
+    required bool requireSummary,
+    bool replaceExisting = false,
     required bool replaceTags,
     required bool overwriteUserTitle,
     required BatchSummarizerFactory createSummarizer,
     RevisionTranslatorFactory? createTranslator,
   }) async {
     final manager = SubtitleRevisionManager.instance;
+    if (replaceExisting && manager.jobFor(id) != null) {
+      await manager.dismiss(id);
+    }
     if (!metadataOnly && (manager.jobFor(id)?.running ?? false)) {
       return 'đang dịch lại';
     }
-    final saved = await SubtitleStore.load(id);
+    var saved = await SubtitleStore.load(id);
+    var isStoreEntry = saved != null;
+    if (saved == null && id.startsWith('file:')) {
+      final item = VideoItem(File(id.substring(5)), false);
+      saved = await VideoLibrary.loadSubtitleState(item);
+      if (saved == null) {
+        final fileCues = await VideoLibrary.loadCues(item);
+        if (fileCues.isNotEmpty) {
+          saved = SavedSubs(
+            id: id,
+            title: item.name,
+            page: item.file.uri.toString(),
+            source: item.file.path,
+            language: 'auto',
+            updated: DateTime.now(),
+            cues: fileCues,
+            covered: const [],
+            duration: fileCues.last.end,
+          );
+        }
+      }
+    }
     if (saved == null) return 'không còn phụ đề';
     final live = ActiveWork.find(id)?.session;
-    final cues = List.of(live?.cues ?? saved.cues);
+    final rawCues = List.of(live?.cues ?? saved.cues);
+    // Ensure imported cues have source populated if loaded from plain .srt.
+    final cues = [
+      for (final c in rawCues)
+        c.source.trim().isNotEmpty
+            ? c
+            : Cue(start: c.start, end: c.end, text: c.text, source: c.text),
+    ];
     final indices = [
       for (var i = 0; i < cues.length; i++)
         if (cues[i].source.trim().isNotEmpty) i,
@@ -129,62 +182,85 @@ class BatchRetranslate {
     var context = saved.filmContext.trim();
     if (context.isEmpty || resummarize) {
       final summarizer = createSummarizer(id);
-      if (summarizer == null) return 'chưa chọn nguồn tóm tắt';
-      try {
-        final text = (await summarizer.summarize(
-          saved.title,
-          '',
-          [for (final i in indices) cues[i].source.trim()],
-          promptOverride: appSettings.summaryPrompt,
-          fresh: true,
-        )).trim();
-        if (text.isNotEmpty) {
-          final meta = parseFilmSummaryMetadata(
-            text,
-            fallbackTitle: saved.title,
-          );
-          context = meta.filmContext;
-          final latest = await SubtitleStore.load(id) ?? saved;
-          final canSetTitle =
-              meta.suggestedTitle.isNotEmpty &&
-              (!latest.userTitled || overwriteUserTitle);
-          final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
-          final nextTags =
-              replaceTags && meta.suggestedTags.isNotEmpty
+      if (summarizer == null) {
+        if (requireSummary || metadataOnly) return 'chưa chọn nguồn tóm tắt';
+      } else {
+        try {
+          final text = (await summarizer.summarize(
+            saved.title,
+            '',
+            [for (final i in indices) cues[i].source.trim()],
+            promptOverride: appSettings.summaryPrompt,
+            fresh: true,
+          )).trim();
+          if (text.isNotEmpty) {
+            final meta = parseFilmSummaryMetadata(
+              text,
+              fallbackTitle: saved.title,
+            );
+            context = meta.filmContext;
+            if (isStoreEntry) {
+              final latest = await SubtitleStore.load(id) ?? saved;
+              final canSetTitle =
+                  meta.suggestedTitle.isNotEmpty &&
+                  (!latest.userTitled || overwriteUserTitle);
+              final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
+              final nextTags =
+                  replaceTags && meta.suggestedTags.isNotEmpty
                   ? meta.suggestedTags
                   : mergeFilmTags(latest.tags, meta.suggestedTags);
-          final nextUserTitled = canSetTitle && overwriteUserTitle
-              ? false
-              : latest.userTitled;
-          await SubtitleStore.save(
-            latest.withMetadata(
-              filmContext: meta.filmContext,
-              title: nextTitle,
-              tags: nextTags,
-              userTitled: nextUserTitled,
-              aiTitled: canSetTitle ? true : latest.aiTitled,
-            ),
-          );
-          live?.applySummaryMetadata(meta);
-          if (latest.page.startsWith('http') &&
-              (canSetTitle || nextTags.isNotEmpty)) {
-            try {
-              await Bookmarks.applyAiMetadata(
-                latest.page,
-                suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
-                suggestedTags: nextTags,
-                replaceTags: replaceTags,
-                overwriteUserTitle: overwriteUserTitle,
+              final nextUserTitled = canSetTitle && overwriteUserTitle
+                  ? false
+                  : latest.userTitled;
+              await SubtitleStore.save(
+                latest.withMetadata(
+                  filmContext: meta.filmContext,
+                  title: nextTitle,
+                  tags: nextTags,
+                  userTitled: nextUserTitled,
+                  aiTitled: canSetTitle ? true : latest.aiTitled,
+                ),
               );
-            } catch (_) {
-              // Unit tests without widget binding don't initialize SharedPreferences.
+              if (latest.page.startsWith('http') &&
+                  (canSetTitle || nextTags.isNotEmpty)) {
+                try {
+                  await Bookmarks.applyAiMetadata(
+                    latest.page,
+                    suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
+                    suggestedTags: nextTags,
+                    replaceTags: replaceTags,
+                    overwriteUserTitle: overwriteUserTitle,
+                  );
+                } catch (_) {
+                  // Unit tests without widget binding don't initialize SharedPreferences.
+                }
+              }
+            } else if (id.startsWith('file:')) {
+              final item = VideoItem(File(id.substring(5)), false);
+              final mergedTags =
+                  replaceTags && meta.suggestedTags.isNotEmpty
+                  ? meta.suggestedTags
+                  : mergeFilmTags(saved.tags, meta.suggestedTags);
+              await VideoLibrary.saveCues(
+                item,
+                cues,
+                language: saved.language,
+                filmContext: meta.filmContext,
+                tags: mergedTags,
+              );
             }
+            live?.applySummaryMetadata(meta);
           }
+        } catch (e) {
+          if (requireSummary || metadataOnly) rethrow;
+          AppLog.e('dịch lại', 'Bỏ qua bước tóm tắt $id: $e');
+        } finally {
+          await summarizer.dispose();
         }
-      } finally {
-        await summarizer.dispose();
       }
-      if (context.isEmpty && !metadataOnly) return 'tóm tắt trống';
+      if (context.isEmpty && (requireSummary || metadataOnly)) {
+        return 'tóm tắt trống';
+      }
     }
 
     if (metadataOnly) return null;

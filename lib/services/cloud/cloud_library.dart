@@ -426,6 +426,7 @@ class CloudLibrary extends ChangeNotifier {
             info: old.info,
             hasThumb: thumb,
             metaEtag: meta.etag,
+            speed: old.speed,
           ),
         );
         continue;

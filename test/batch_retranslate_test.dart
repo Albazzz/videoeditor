@@ -10,6 +10,7 @@ import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/subtitle_revision.dart';
 import 'package:video/services/subtitle_store.dart';
 import 'package:video/services/translator.dart';
+import 'package:video/services/video_library.dart';
 
 /// Translates every line to "VI:<source>".
 class _FakeTranslator implements Translator {
@@ -144,5 +145,82 @@ void main() {
     expect(done['c'], isNotNull);
     final c = (await SubtitleStore.load('c'))!;
     expect(c.cues.first.text, 'Chào');
+  });
+
+  test('translates imported cues without summary when requireSummary is false', () async {
+    await SubtitleStore.save(
+      SavedSubs(
+        id: 'imported_srt',
+        title: 'movie.srt',
+        page: '',
+        source: '',
+        language: 'en',
+        updated: DateTime(2026),
+        cues: const [
+          Cue(start: 0, end: 1, source: 'Hello world', text: 'Hello world'),
+          Cue(start: 2, end: 3, source: 'Goodbye', text: 'Goodbye'),
+        ],
+        covered: const [],
+        duration: 3,
+        complete: true,
+        imported: true,
+      ),
+    );
+    final done = <String, String?>{};
+    BatchRetranslate.enqueue(
+      ['imported_srt'],
+      requireSummary: false,
+      replaceExisting: true,
+      createSummarizer: (_) => null,
+      createTranslator:
+          ({
+            required videoId,
+            required instruction,
+            required filmContext,
+            required contextBefore,
+          }) => _FakeTranslator(),
+      onFilmDone: (id, error) => done[id] = error,
+    );
+    await BatchRetranslate.idle();
+    expect(done, {'imported_srt': null});
+    final updated = (await SubtitleStore.load('imported_srt'))!;
+    expect([for (final c in updated.cues) c.text], ['VI:Hello world', 'VI:Goodbye']);
+    expect([for (final c in updated.cues) c.source], ['Hello world', 'Goodbye']);
+  });
+
+  test('translates local VideoItem imported subtitles in background and saves sidecar', () async {
+    final videoFile = File('${dir.path}${Platform.pathSeparator}demo.mp4');
+    await videoFile.writeAsBytes(const [0, 1, 2]);
+    final item = VideoItem(videoFile, false);
+    await VideoLibrary.saveCues(
+      item,
+      const [
+        Cue(start: 0, end: 1, source: 'Good morning', text: 'Good morning'),
+      ],
+      language: 'en',
+      complete: true,
+      imported: true,
+    );
+    final videoId = 'file:${item.file.absolute.path}';
+    final done = <String, String?>{};
+    BatchRetranslate.enqueue(
+      [videoId],
+      requireSummary: false,
+      createSummarizer: (_) => null,
+      createTranslator:
+          ({
+            required videoId,
+            required instruction,
+            required filmContext,
+            required contextBefore,
+          }) => _FakeTranslator(),
+      onFilmDone: (id, error) => done[id] = error,
+    );
+    await BatchRetranslate.idle();
+    expect(done, {videoId: null});
+    final savedCues = await VideoLibrary.loadCues(item);
+    expect([for (final c in savedCues) c.text], ['VI:Good morning']);
+    expect([for (final c in savedCues) c.source], ['Good morning']);
+    expect(await item.srtFile.readAsString(), contains('VI:Good morning'));
   });
 }

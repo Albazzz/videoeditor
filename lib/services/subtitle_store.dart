@@ -12,6 +12,7 @@ import 'openrouter_translator.dart';
 import 'subtitle_session.dart';
 import 'app_log.dart';
 import 'open_page.dart';
+import 'serial_queue.dart';
 
 /// Joins overlapping or touching ranges and sorts them.
 List<(double, double)> mergeRanges(
@@ -559,6 +560,76 @@ class SavedSubs implements SubsHeader {
     speed: speed,
   );
 
+  /// Resets cues and coverage to re-recognize from kept audio while preserving
+  /// title, tags, context, AI flags, and playback speed.
+  SavedSubs forRelisten() => SavedSubs(
+    id: id,
+    title: title,
+    page: page,
+    source: source,
+    language: language,
+    updated: DateTime.now(),
+    cues: const [],
+    covered: const [],
+    duration: duration,
+    complete: false,
+    imported: false,
+    pageTitle: pageTitle,
+    filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: false,
+    replaceTags: replaceTags,
+    speed: speed,
+  );
+
+  /// Unified builder when saving an imported subtitle file, preserving existing
+  /// user/AI metadata and speed unless overwritten explicitly.
+  static SavedSubs forImport({
+    required String id,
+    required String title,
+    required String page,
+    required String source,
+    required String language,
+    required List<Cue> cues,
+    double duration = 0,
+    String pageTitle = '',
+    String filmContext = '',
+    SavedSubs? previous,
+    bool preserveContext = true,
+  }) => SavedSubs(
+    id: id,
+    title: previous != null && previous.title.isNotEmpty
+        ? previous.title
+        : title,
+    page: previous != null && previous.page.isNotEmpty ? previous.page : page,
+    source: previous != null && previous.source.isNotEmpty
+        ? previous.source
+        : source,
+    language: language,
+    updated: DateTime.now(),
+    cues: cues,
+    covered: const [],
+    duration: (previous?.duration ?? 0) > 0
+        ? previous!.duration
+        : (duration > 0 ? duration : (cues.isEmpty ? 0 : cues.last.end)),
+    complete: true,
+    imported: true,
+    pageTitle: previous != null && previous.pageTitle.isNotEmpty
+        ? previous.pageTitle
+        : pageTitle,
+    filmContext: filmContext.isNotEmpty
+        ? filmContext
+        : (preserveContext ? (previous?.filmContext ?? '') : ''),
+    tags: previous?.tags ?? const [],
+    userTitled: previous?.userTitled ?? false,
+    aiTitled: previous?.aiTitled ?? false,
+    replaceCues: previous?.replaceCues ?? false,
+    replaceTags: previous?.replaceTags ?? false,
+    speed: previous?.speed ?? 1,
+  );
+
   /// Lines still in the original language (translation failed or was
   /// off when they were made).
   int get untranslated =>
@@ -979,7 +1050,7 @@ class SubtitleStore {
   /// Writes to one entry go one after another, so overlapping saves
   /// (autosave, rename, edit, delete) neither share a temporary file nor
   /// land out of order.
-  static final _queues = <String, Future<void>>{};
+  static final _queues = KeyedSerialQueue();
 
   /// Bumped when an entry is deleted; a session's autosave that started
   /// before must not bring it back.
@@ -988,15 +1059,8 @@ class SubtitleStore {
 
   static int epochOf(String id) => _epochs[id] ?? 0;
 
-  static Future<T> _serial<T>(String id, Future<T> Function() body) {
-    final result = (_queues[id] ?? Future<void>.value()).then((_) => body());
-    final done = result.then<void>((_) {}, onError: (_) {});
-    _queues[id] = done;
-    done.whenComplete(() {
-      if (identical(_queues[id], done)) _queues.remove(id);
-    });
-    return result;
-  }
+  static Future<T> _serial<T>(String id, Future<T> Function() body) =>
+      _queues.run(id, body);
 
   /// [ifEpoch]: skip the write if the entry was deleted since (autosave).
   static Future<void> save(SavedSubs subs, {int? ifEpoch}) =>
@@ -1048,11 +1112,49 @@ class SubtitleStore {
     }
   }
 
-  /// Every entry without its lines, newest first: what lists show. Reads
-  /// the small summary next to each entry (made from the entry once when
-  /// missing or out of date) and keeps them in memory.
+  static List<SubsInfo>? _cachedSummaries;
+  static int _cachedSummariesAt = -1;
+  static String _cachedSummariesDir = '';
+
+  static Future<SubsInfo?> _readSummaryEntry(String id, File data) async {
+    final int stamp;
+    try {
+      stamp = (await data.stat()).modified.microsecondsSinceEpoch;
+    } catch (_) {
+      return null;
+    }
+    final cached = _infos[id];
+    if (cached != null && cached.$1 == stamp) return cached.$2;
+    SubsInfo? info;
+    try {
+      final meta = _infoFile(data, id);
+      if (await meta.exists()) {
+        final j = jsonDecode(await meta.readAsString());
+        if (j is Map<String, Object?> && j['stamp'] == stamp) {
+          info = SubsInfo.fromJson(j);
+        }
+      }
+    } catch (_) {}
+    if (info == null) {
+      final full = await load(id);
+      if (full == null) return null;
+      info = SubsInfo.of(full);
+      await _writeInfo(data, info);
+    }
+    _infos[id] = (stamp, info);
+    return info;
+  }
+
+  /// Every entry without its lines, newest first: what lists show. Keeps
+  /// parsed summaries cached in RAM while store version and dir stay unchanged.
   static Future<List<SubsInfo>> summaries() async {
     final dir = await _dir();
+    final at = changes.value;
+    if (_cachedSummaries != null &&
+        _cachedSummariesAt == at &&
+        _cachedSummariesDir == dir.path) {
+      return List.of(_cachedSummaries!);
+    }
     final files = <String, File>{};
     await for (final e in dir.list()) {
       if (e is! File) continue;
@@ -1064,39 +1166,24 @@ class SubtitleStore {
       }
     }
     _infos.removeWhere((id, _) => !files.containsKey(id));
+    final entries = files.entries.toList();
     final out = <SubsInfo>[];
-    for (final MapEntry(key: id, value: data) in files.entries) {
-      final int stamp;
-      try {
-        stamp = (await data.stat()).modified.microsecondsSinceEpoch;
-      } catch (_) {
-        continue;
+    for (var i = 0; i < entries.length; i += 24) {
+      final end = i + 24 < entries.length ? i + 24 : entries.length;
+      final chunk = await Future.wait([
+        for (var j = i; j < end; j++)
+          _readSummaryEntry(entries[j].key, entries[j].value),
+      ]);
+      for (final info in chunk) {
+        if (info != null) out.add(info);
       }
-      final cached = _infos[id];
-      if (cached != null && cached.$1 == stamp) {
-        out.add(cached.$2);
-        continue;
-      }
-      SubsInfo? info;
-      try {
-        final meta = _infoFile(data, id);
-        if (await meta.exists()) {
-          final j = jsonDecode(await meta.readAsString());
-          if (j is Map<String, Object?> && j['stamp'] == stamp) {
-            info = SubsInfo.fromJson(j);
-          }
-        }
-      } catch (_) {}
-      if (info == null) {
-        final full = await load(id);
-        if (full == null) continue;
-        info = SubsInfo.of(full);
-        await _writeInfo(data, info);
-      }
-      _infos[id] = (stamp, info);
-      out.add(info);
     }
     out.sort((a, b) => b.updated.compareTo(a.updated));
+    if (changes.value == at) {
+      _cachedSummariesAt = at;
+      _cachedSummariesDir = dir.path;
+      _cachedSummaries = List.unmodifiable(out);
+    }
     return out;
   }
 
@@ -1164,6 +1251,20 @@ class SubtitleStore {
     for (final file in [data, await _oldFile(id), _infoFile(data, id)]) {
       if (await file.exists()) await file.delete();
     }
+    try {
+      final linksDir = Directory(p.join((await _dir()).path, 'video_links'));
+      if (await linksDir.exists()) {
+        await for (final entry in linksDir.list(followLinks: false)) {
+          if (entry is! File || !entry.path.endsWith('.json')) continue;
+          try {
+            final parsed = jsonDecode(await entry.readAsString());
+            if (parsed is Map && parsed['id'] == id) {
+              await entry.delete();
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
     _infos.remove(id);
     changes.value++;
   });
@@ -1334,6 +1435,7 @@ class SessionSaver {
           aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),
           replaceCues: previous?.replaceCues ?? false,
           replaceTags: previous?.replaceTags ?? false,
+          speed: previous?.speed ?? 1,
         ),
       );
     } catch (e) {

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'audio_availability.dart';
+import 'serial_queue.dart';
 
 class RetainedAudio {
   RetainedAudio({
@@ -136,7 +137,7 @@ class RetainedAudioStore {
   static final changes = ValueNotifier<int>(0);
   final Future<Directory> Function() _baseDirectory;
   Future<Directory>? _root;
-  static final _queues = <String, Future<void>>{};
+  static final _queues = KeyedSerialQueue();
   static final _active = <String, int>{};
 
   static void _release(String path) {
@@ -377,19 +378,8 @@ class RetainedAudioStore {
   Future<Directory> _videoDirectory(String videoId) async =>
       Directory(p.join((await _directory()).path, _key(videoId)));
 
-  static Future<T> _serial<T>(String path, Future<T> Function() action) {
-    final future = (_queues[path] ?? Future<void>.value()).then(
-      (_) => action(),
-    );
-    final tail = future.then<void>((_) {}, onError: (_) {});
-    _queues[path] = tail;
-    unawaited(
-      tail.then((_) {
-        if (identical(_queues[path], tail)) _queues.remove(path);
-      }),
-    );
-    return future;
-  }
+  static Future<T> _serial<T>(String path, Future<T> Function() action) =>
+      _queues.run(path, action);
 
   Future<AudioArchive> create(
     String videoId, {
