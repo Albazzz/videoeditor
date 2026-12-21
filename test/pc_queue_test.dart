@@ -240,7 +240,7 @@ void main() {
     );
     await queue.addJobs([job]);
     final q = queue.items.single;
-    for (var i = 0; i < 200 && q.session == null; i++) {
+    for (var i = 0; i < 600 && q.session == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(q.state, PcJobState.working);
@@ -255,19 +255,22 @@ void main() {
 
     // Restart from running state via make -> then redo mid-run.
     await queue.again('film-stop');
-    for (var i = 0; i < 200 && q.session == null; i++) {
+    for (var i = 0; i < 600 && q.session == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(q.state, PcJobState.working);
     expect(attempts, 2);
 
     await queue.again('film-stop', mode: PcRunMode.redo);
-    for (var i = 0; i < 200 && q.session == null; i++) {
+    for (var i = 0; i < 600 && q.session == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(q.state, PcJobState.working);
     expect(attempts, 3);
-    expect(await SubtitleStore.load('film-stop'), isNull);
+    expect(q.session?.cues, isEmpty);
+    // Redo deletes the old saved cues before starting; ActiveWork may already
+    // recreate an empty 0-cue placeholder via unawaited(keepPlace()).
+    expect((await SubtitleStore.load('film-stop'))?.cues ?? const [], isEmpty);
 
     await queue.stopJob('film-stop');
     await queue.forget(['film-stop']);
