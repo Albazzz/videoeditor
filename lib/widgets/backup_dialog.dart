@@ -28,6 +28,7 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
   bool _includeAudio = false;
   bool _includeSecrets = true;
   bool _busy = false;
+  double? _progress;
   String? _status;
   File? _lastBackup;
 
@@ -49,16 +50,25 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _status = 'Đang tạo file sao lưu (.zip)…';
+      _progress = null;
+      _status = 'Đang chuẩn bị danh sách file…';
     });
     try {
       final res = await AppBackup.instance.createBackup(
         includeMedia: _includeMedia,
         includeAudio: _includeAudio,
         includeSecrets: _includeSecrets,
+        onProgress: (done, total, label) {
+          if (!mounted) return;
+          setState(() {
+            _progress = total > 0 ? (done / total).clamp(0.0, 1.0) : null;
+            _status = 'Đang sao lưu ($done/$total): $label';
+          });
+        },
       );
       if (!mounted) return;
       setState(() {
+        _progress = null;
         _lastBackup = res.file;
         _status =
             'Đã sao lưu ${res.fileCount} mục (${formatBytes(res.bytes)}) vào '
@@ -66,10 +76,18 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _status = 'Lỗi khi sao lưu: $e');
+      setState(() {
+        _progress = null;
+        _status = 'Lỗi khi sao lưu: $e';
+      });
       toastError(context, 'Không sao lưu được: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -77,6 +95,19 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
     final file = _lastBackup;
     if (file == null || _busy) return;
     try {
+      final len = await file.length();
+      // iOS FilePicker.saveFile requires passing full bytes in memory; large
+      // archives (>150 MB) are already visible in Files -> Video Sub -> backups
+      // and can be copied/moved from there without triggering OOM jetsam.
+      if (len > 150 * 1024 * 1024) {
+        if (!mounted) return;
+        toast(
+          context,
+          'File sao lưu nặng ${formatBytes(len)} — hãy mở app Tệp → Video Sub → backups để copy/chia sẻ (tránh tràn RAM)',
+          important: true,
+        );
+        return;
+      }
       final saved = await FilePicker.saveFile(
         dialogTitle: 'Lưu bản sao lưu ra ngoài / iCloud',
         fileName: p.basename(file.path),
@@ -107,12 +138,20 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
 
     setState(() {
       _busy = true;
+      _progress = null;
       _status = 'Đang khôi phục từ ${p.basename(path)}…';
     });
     try {
       final res = await AppBackup.instance.restoreFromFile(
         File(path),
         restoreSecrets: _includeSecrets,
+        onProgress: (done, total, label) {
+          if (!mounted) return;
+          setState(() {
+            _progress = total > 0 ? (done / total).clamp(0.0, 1.0) : null;
+            _status = 'Đang khôi phục ($done/$total): $label';
+          });
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -190,7 +229,7 @@ class _BackupRestoreDialogState extends State<_BackupRestoreDialog> {
               ),
               if (_busy) ...[
                 const SizedBox(height: 8),
-                const LinearProgressIndicator(),
+                LinearProgressIndicator(value: _progress),
               ],
               if (_status != null) ...[
                 const SizedBox(height: 10),

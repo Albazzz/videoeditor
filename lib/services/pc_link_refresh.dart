@@ -13,6 +13,13 @@ import 'app_settings.dart';
 import 'web_navigation.dart';
 import 'web_video.dart';
 
+/// Matches Phone BrowserScreen User-Agent so sites serve the same mobile
+/// player and layout on Windows PC instead of heavy desktop overlay wrappers.
+const String kPhoneSafariUserAgent =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '
+    'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+    'Version/18.0 Mobile/15E148 Safari/604.1';
+
 /// A film's address found again by opening its page.
 class FreshVideo {
   const FreshVideo(this.src, this.headers, this.duration);
@@ -141,6 +148,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
   double _loading = 0;
   bool _canGoBack = false;
   bool _canGoForward = false;
+  bool _mobileUserAgent = true;
   bool _closing = false;
   final _seen = <String, (WebVideo, DateTime)>{};
   final _frameM3u8 = <String, String>{};
@@ -286,6 +294,26 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     } catch (_) {
       /* WebView may be closing. */
     }
+  }
+
+  void _toggleUserAgent() {
+    _mobileUserAgent = !_mobileUserAgent;
+    final reloadUrl = _pageUrl.startsWith('http')
+        ? _pageUrl
+        : (_lastHttpUrl.isNotEmpty ? _lastHttpUrl : widget.page);
+    _armExactLoad(reloadUrl, followRedirects: true);
+    _seen.clear();
+    _frameM3u8.clear();
+    _networkStreams.clear();
+    _networkStreamHeaders.clear();
+    _selectedVideoKey = '';
+    setState(() {
+      _video = null;
+      _web = null;
+      _webViewKey = UniqueKey();
+      _webView = KeyedSubtree(key: _webViewKey, child: _buildWebView(reloadUrl));
+      _blockedNoticeUrl = null;
+    });
   }
 
   void _toggleProtection() {
@@ -790,6 +818,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
         regexToCancelSubFramesLoading: kExternalAppFramePattern,
         disableLongPressContextMenuOnLinks: true,
         allowsLinkPreview: false,
+        userAgent: _mobileUserAgent ? kPhoneSafariUserAgent : '',
         contentBlockers: useContentBlockers ? adBlockRules() : [],
       ),
       initialUserScripts: UnmodifiableListView(_userScripts()),
@@ -894,7 +923,8 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           // which shouldOverrideUrlLoading (and about:blank recovery) cancels.
           return false;
         }
-        if (!Platform.isWindows) {
+        if (targetUrl.startsWith('http')) {
+          _armExactLoad(targetUrl, followRedirects: true);
           unawaited(controller.loadUrl(urlRequest: action.request));
         }
         return false;
@@ -1121,6 +1151,15 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
             },
           ),
           IconButton(
+            tooltip: _mobileUserAgent
+                ? 'Đang giả lập trình duyệt điện thoại (bấm để chuyển PC)'
+                : 'Đang dùng trình duyệt máy tính (bấm để chuyển iPhone)',
+            icon: Icon(
+              _mobileUserAgent ? Icons.smartphone : Icons.desktop_windows,
+            ),
+            onPressed: _toggleUserAgent,
+          ),
+          IconButton(
             tooltip: shieldOn
                 ? 'Đang bật chặn quảng cáo & chuyển trang'
                 : 'Đang tắt chặn quảng cáo & chuyển trang',
@@ -1240,6 +1279,7 @@ Future<FreshVideo?> findFreshVideo(
   Duration within = const Duration(seconds: 50),
 }) async {
   final seen = <String, WebVideo>{};
+  final frameM3u8 = <String, String>{};
   HeadlessInAppWebView? web;
   try {
     web = HeadlessInAppWebView(
@@ -1248,25 +1288,98 @@ Future<FreshVideo?> findFreshVideo(
         mediaPlaybackRequiresUserGesture: false,
         allowsInlineMediaPlayback: true,
         javaScriptCanOpenWindowsAutomatically: false,
+        useShouldOverrideUrlLoading: true,
+        userAgent: kPhoneSafariUserAgent,
       ),
       initialUserScripts: UnmodifiableListView([
+        UserScript(
+          source: _kDesktopHlsHelperScript,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+          forMainFrameOnly: false,
+        ),
+        UserScript(
+          source: kKeepNavigationInAppScript,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+          forMainFrameOnly: false,
+        ),
         UserScript(
           source: kPageScript,
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
           forMainFrameOnly: false,
         ),
+        if (appSettings.adBlock)
+          UserScript(
+            source: kAdBlockScript,
+            injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+            forMainFrameOnly: false,
+          ),
+        if (appSettings.blockRedirects)
+          UserScript(
+            source: kRedirectBlockScript,
+            injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+            forMainFrameOnly: false,
+          ),
       ]),
+      shouldOverrideUrlLoading: (_, action) async {
+        final target = action.request.url;
+        if (!isInAppNavigation(target)) return NavigationActionPolicy.CANCEL;
+        if (target != null &&
+            target.host.isNotEmpty &&
+            appSettings.adBlock &&
+            isAdHost(target.host)) {
+          return NavigationActionPolicy.CANCEL;
+        }
+        return NavigationActionPolicy.ALLOW;
+      },
+      onCreateWindow: (_, _) async => false,
       onWebViewCreated: (c) {
+        c.addJavaScriptHandler(
+          handlerName: 'vsubHls',
+          callback: (args) {
+            final raw = args.isEmpty ? null : args.first;
+            if (raw is! Map) return;
+            final frameUrl = '${raw['page'] ?? ''}';
+            final m3u8 = '${raw['m3u8'] ?? ''}';
+            if (frameUrl.isNotEmpty && m3u8.startsWith('http')) {
+              frameM3u8[frameUrl] = m3u8;
+            }
+          },
+        );
         c.addJavaScriptHandler(
           handlerName: 'vsub',
           callback: (args) {
-            final v = WebVideo.fromMessage(args.isEmpty ? null : args.first);
-            if (v != null && v.playable && v.src.startsWith('http')) {
+            final parsed = WebVideo.fromMessage(args.isEmpty ? null : args.first);
+            if (parsed == null) return;
+            var v = parsed;
+            if (!v.playable) {
+              final m3u8 =
+                  frameM3u8[v.page] ??
+                  (frameM3u8.length == 1 ? frameM3u8.values.first : null);
+              if (m3u8 != null && m3u8.isNotEmpty) {
+                v = WebVideo(
+                  src: m3u8,
+                  time: v.time,
+                  paused: v.paused,
+                  duration: v.duration,
+                  page: v.page,
+                  userAgent: v.userAgent,
+                  cueCount: v.cueCount,
+                  area: v.area,
+                  muted: v.muted,
+                  elementId: v.elementId,
+                  description: v.description,
+                  gen: v.gen,
+                );
+              }
+            }
+            if (v.playable && v.src.startsWith('http')) {
               seen[v.reportKey] = v;
             }
           },
         );
         c.addJavaScriptHandler(handlerName: 'vsubPopup', callback: (_) {});
+        c.addJavaScriptHandler(handlerName: 'vsubRedirect', callback: (_) {});
+        c.addJavaScriptHandler(handlerName: 'vsubTap', callback: (_) {});
       },
       onLoadStop: (c, _) async {
         // Players often load the stream only once playing starts.

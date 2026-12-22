@@ -1245,11 +1245,23 @@ class SubtitleStore {
     return total;
   }
 
+  static Future<void> _deleteWithRetry(File file) async {
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        if (await file.exists()) await file.delete();
+        return;
+      } on PathAccessException {
+        if (attempt == 3) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
+    }
+  }
+
   static Future<void> delete(String id) => _serial(id, () async {
     _epochs[id] = epochOf(id) + 1;
     final data = await _file(id);
     for (final file in [data, await _oldFile(id), _infoFile(data, id)]) {
-      if (await file.exists()) await file.delete();
+      await _deleteWithRetry(file);
     }
     try {
       final linksDir = Directory(p.join((await _dir()).path, 'video_links'));

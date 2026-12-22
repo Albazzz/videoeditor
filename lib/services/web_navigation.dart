@@ -215,6 +215,7 @@ const String kRedirectBlockScript = r'''
       ev.preventDefault();
       if (ev.stopPropagation) ev.stopPropagation();
       if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+      if (a.style) a.style.pointerEvents = 'none';
       call('vsubRedirect', String(a.href));
       return;
     }

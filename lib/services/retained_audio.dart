@@ -530,7 +530,15 @@ class RetainedAudioStore {
           FileSystemEntityType.link) {
         throw StateError('Đường dẫn âm thanh không hợp lệ');
       }
-      if (await video.exists()) await video.delete(recursive: true);
+      for (var attempt = 0; attempt < 5; attempt++) {
+        try {
+          if (await video.exists()) await video.delete(recursive: true);
+          break;
+        } on PathAccessException {
+          if (attempt == 4) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+      }
       changes.value++;
     });
   }

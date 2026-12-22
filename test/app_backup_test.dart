@@ -186,19 +186,47 @@ void main() {
     await badZip.writeAsBytes([1, 2, 3, 4]);
     await expectLater(backup.restoreFromFile(badZip), throwsFormatException);
 
-    final traversalZip = File(p.join(root.path, 'traversal.zip'));
-    await traversalZip.writeAsBytes(
-      encodeZipForTest({
+    final traversalZip = await writeZipFileForTest(
+      File(p.join(root.path, 'traversal.zip')),
+      {
         'manifest.json': Uint8List.fromList(
           utf8.encode('{"version":1,"app":"video_sub"}'),
         ),
         'support/../../escaped.txt': Uint8List.fromList(utf8.encode('pwn')),
         'C:/evil.txt': Uint8List.fromList(utf8.encode('pwn')),
-      }),
+      },
     );
     final res = await backup.restoreFromFile(traversalZip);
     expect(res.restoredFiles, 0);
     expect(await File(p.join(root.path, 'escaped.txt')).exists(), isFalse);
+  });
+
+  test('streams large >2MB media files cleanly without loading whole zip into RAM', () async {
+    final bigVideo = File(p.join(docsDir.path, 'videos', 'phim_lon.mp4'));
+    await bigVideo.parent.create(recursive: true);
+    final pattern = Uint8List.fromList(List.generate(1024 * 1024, (i) => i & 0xff));
+    final raf = await bigVideo.open(mode: FileMode.write);
+    for (var i = 0; i < 5; i++) {
+      await raf.writeFrom(pattern); // 5 MB (> 2 MB stream threshold)
+    }
+    await raf.close();
+
+    final zipOut = File(p.join(root.path, 'streamed_large.zip'));
+    final res = await backup.createBackup(
+      includeMedia: true,
+      outputFile: zipOut,
+    );
+    expect(res.bytes, greaterThan(5 * 1024 * 1024));
+
+    await bigVideo.delete();
+    expect(await bigVideo.exists(), isFalse);
+
+    final restore = await backup.restoreFromFile(zipOut);
+    expect(restore.restoredFiles, greaterThanOrEqualTo(1));
+    expect(await bigVideo.length(), equals(5 * 1024 * 1024));
+    final check = await bigVideo.open(mode: FileMode.read);
+    expect(await check.read(16), equals(pattern.sublist(0, 16)));
+    await check.close();
   });
 
   testWidgets('SettingsScreen includes Sao lưu & Khôi phục dữ liệu dialog', (
