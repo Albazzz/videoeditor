@@ -808,6 +808,7 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
     userTitled: mine.userTitled,
     aiTitled: mine.userTitled ? false : (theirs.aiTitled || mine.aiTitled),
     speed: mine.speed,
+    rating: mine.rating > 0 ? mine.rating : theirs.rating,
   );
 }
 

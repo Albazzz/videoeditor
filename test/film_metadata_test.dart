@@ -54,7 +54,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     expect(meta.suggestedTitle, 'ABC-121 - Nữ nhân viên mới - Yuna');
     expect(
       meta.suggestedTags,
-      ['ABC-121', 'Yuna', 'Công sở', 'Lãng mạn'],
+      ['ABC', 'Yuna', 'Công sở', 'Lãng mạn'],
     );
     expect(meta.filmContext, isNot(contains('Tiêu đề:')));
     expect(meta.filmContext, isNot(contains('Tags:')));
@@ -74,10 +74,14 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
       fallbackTitle: '[HD] ssis001 Tên phim ví dụ',
     );
     expect(meta.suggestedTitle, isEmpty);
-    expect(meta.suggestedTags, ['SSIS-001']);
+    expect(meta.suggestedTags, ['SSIS']);
     expect(meta.filmContext, raw.trim());
     expect(
-      extractMovieCodes('Phim 1080p h264 mp4 không mã'),
+      extractMovieCodes('[Reducing Mosaic] adcm-231 Tiêu đề ví dụ'),
+      ['ADCM'],
+    );
+    expect(
+      extractMovieCodes('Phim 1080p h264 mp4 HD1080 không mã'),
       isEmpty,
     );
   });
@@ -100,19 +104,25 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     });
     expect(legacySub.tags, isEmpty);
     expect(legacySub.userTitled, isFalse);
+    expect(legacySub.rating, 0);
 
     final modern = legacySub.withMetadata(
       title: 'Tên đặt tay',
       userTitled: true,
       tags: ['ABC-121', 'Hành động'],
+      rating: 4,
     );
+    expect(modern.withRating(9).rating, 5);
+    expect(modern.withTags(['Tag mới']).rating, 4);
     await SubtitleStore.save(modern);
     final loaded = await SubtitleStore.load('legacy-1');
     final summaries = await SubtitleStore.summaries();
     expect(loaded!.userTitled, isTrue);
     expect(loaded.tags, ['ABC-121', 'Hành động']);
+    expect(loaded.rating, 4);
     expect(summaries.single.userTitled, isTrue);
     expect(summaries.single.tags, ['ABC-121', 'Hành động']);
+    expect(summaries.single.rating, 4);
 
     final bm = Bookmark.fromJson({
       'url': 'https://example.com/1',
@@ -122,6 +132,11 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     })!;
     expect(bm.tags, isEmpty);
     expect(bm.userTitled, isFalse);
+    expect(bm.rating, 0);
+    final ratedBm = Bookmark.fromJson({
+      ...bm.copyWith(rating: 5).toJson(),
+    })!;
+    expect(ratedBm.rating, 5);
   });
 
   test('BatchRetranslate updates title when userTitled is false, protects userTitled true, and merges tags', () async {
@@ -230,13 +245,13 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
 
     final autoSub = (await SubtitleStore.load('auto-1'))!;
     expect(autoSub.title, 'ABC-121 - Phim chuẩn - Ana');
-    expect(autoSub.tags, ['TagTay', 'ABC-121', 'Ana', 'Tình cảm']);
+    expect(autoSub.tags, ['TagTay', 'ABC', 'Ana', 'Tình cảm']);
     expect(autoSub.filmContext, isNot(contains('Tiêu đề:')));
 
     final manualSub = (await SubtitleStore.load('manual-1'))!;
     expect(manualSub.title, 'Tên tôi thích');
     expect(manualSub.userTitled, isTrue);
-    expect(manualSub.tags, ['TagRieng', 'ABC-121', 'Ana', 'Tình cảm']);
+    expect(manualSub.tags, ['TagRieng', 'ABC', 'Ana', 'Tình cảm']);
 
     final bms = await Bookmarks.load();
     final autoBm = bms.firstWhere((b) => b.url == 'https://phim.example/auto');
@@ -249,6 +264,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
       subtitles: [SubsInfo.of(autoSub)],
       folder: '',
     );
+    expect(entryAuto.matches('abc'), isTrue);
     expect(entryAuto.matches('abc121'), isTrue);
     expect(entryAuto.matches('ABC-121'), isTrue);
     expect(entryAuto.matches('tình cảm'), isTrue);

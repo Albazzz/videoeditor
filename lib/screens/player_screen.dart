@@ -850,6 +850,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             replaceCues: old?.replaceCues ?? false,
             replaceTags: old?.replaceTags ?? false,
             speed: old?.speed ?? 1,
+            rating: old?.rating ?? 0,
           ),
         );
       }

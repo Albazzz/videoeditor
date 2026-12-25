@@ -586,6 +586,7 @@ class CloudUploads extends ChangeNotifier {
           tags: src.tags,
           userTitled: true,
           speed: factor,
+          rating: src.rating,
         ),
       );
       AppLog.i(

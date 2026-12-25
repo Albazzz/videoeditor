@@ -424,6 +424,7 @@ class PcQueue extends ChangeNotifier
             tags: job.tags.isNotEmpty ? job.tags : (existing?.tags ?? const []),
             userTitled: job.userTitled || (existing?.userTitled ?? false),
             aiTitled: existing?.aiTitled ?? false,
+            rating: existing?.rating ?? 0,
           ),
         );
         _lines[job.id] = job.cues.length;

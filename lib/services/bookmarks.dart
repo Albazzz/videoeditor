@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,6 +22,7 @@ class Bookmark {
     this.thumb = '',
     this.tags = const [],
     this.userTitled = false,
+    this.rating = 0,
   });
 
   final String url;
@@ -29,6 +31,7 @@ class Bookmark {
   final String folder;
   final List<String> tags;
   final bool userTitled;
+  final int rating;
 
   /// File name of a small picture of the page (in [Bookmarks.thumbDir]),
   /// or empty.
@@ -41,6 +44,7 @@ class Bookmark {
     String? thumb,
     List<String>? tags,
     bool? userTitled,
+    int? rating,
   }) => Bookmark(
     url: url ?? this.url,
     title: title ?? this.title,
@@ -48,6 +52,7 @@ class Bookmark {
     thumb: thumb ?? this.thumb,
     tags: tags ?? this.tags,
     userTitled: userTitled ?? this.userTitled,
+    rating: normalizeFilmRating(rating ?? this.rating),
     added: added,
   );
 
@@ -72,6 +77,7 @@ class Bookmark {
     if (thumb.isNotEmpty) 'thumb': thumb,
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
+    if (rating > 0) 'rating': rating,
   };
 
   static Bookmark? fromJson(Object? j) {
@@ -85,6 +91,7 @@ class Bookmark {
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
       userTitled: j['userTitled'] == true,
+      rating: normalizeFilmRating((j['rating'] as num?)?.toInt()),
       added: DateTime.fromMillisecondsSinceEpoch((j['added'] as int?) ?? 0),
     );
   }
@@ -127,6 +134,13 @@ class Bookmarks {
     pictureChanges.value++;
   }
 
+  /// Clears cached bookmarks and pending chain when a test resets mock stores.
+  @visibleForTesting
+  static void resetForTest() {
+    _pending = null;
+    invalidateCache();
+  }
+
   static Future<List<Bookmark>> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key) ?? '[]';
@@ -162,11 +176,12 @@ class Bookmarks {
     Future<T> run() async => action(await SharedPreferences.getInstance());
     final previous = _pending;
     final work = previous == null ? run() : previous.then((_) => run());
-    final finished = work.then<void>((_) {}, onError: (Object _) {});
-    _pending = finished;
-    return work.whenComplete(() {
+    late final Future<void> finished;
+    finished = work.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
       if (identical(_pending, finished)) _pending = null;
     });
+    _pending = finished;
+    return work;
   }
 
   static Future<String> suggestedFolder(String page, String title) async {
@@ -412,6 +427,7 @@ class Bookmarks {
     String? folder,
     String? thumb,
     List<String>? tags,
+    int? rating,
   }) => _change((prefs) async {
     final all = await load();
     final i = all.indexWhere((b) => key(b.url) == key(url));
@@ -427,6 +443,7 @@ class Bookmarks {
       folder: folder,
       thumb: thumb,
       tags: tags == null ? null : normalizeFilmTags(tags),
+      rating: rating == null ? null : normalizeFilmRating(rating),
     );
     await _write(all);
     if (folder != null) await prefs.setString('lastBookmarkFolder', folder);
@@ -490,6 +507,26 @@ class Bookmarks {
     if (touched) await _write(all);
   });
 
+  /// Updates star [rating] (`0..5`) across bookmarks matching [urls].
+  static Future<void> updateRatingMany(
+    Iterable<String> urls,
+    int rating,
+  ) => _change((_) async {
+    final target = urls.map(key).toSet();
+    if (target.isEmpty) return;
+    final clean = normalizeFilmRating(rating);
+    final all = await load();
+    var touched = false;
+    for (var i = 0; i < all.length; i++) {
+      if (!target.contains(key(all[i].url))) continue;
+      if (all[i].rating != clean) {
+        all[i] = all[i].copyWith(rating: clean);
+        touched = true;
+      }
+    }
+    if (touched) await _write(all);
+  });
+
   static Future<String?> _migrateThumbFile(
     String oldUrl,
     String newUrl,
@@ -506,8 +543,8 @@ class Bookmarks {
     final bytes = await oldFile.readAsBytes();
     await newFile.writeAsBytes(bytes, flush: true);
     await oldFile.delete();
-    await FileImage(oldFile).evict();
-    await FileImage(newFile).evict();
+    unawaited(FileImage(oldFile).evict().catchError((_) => false));
+    unawaited(FileImage(newFile).evict().catchError((_) => false));
     pictureChanges.value++;
     return newName;
   }

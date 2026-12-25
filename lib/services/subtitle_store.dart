@@ -236,6 +236,7 @@ class SubsInfo implements SubsHeader {
     this.tags = const [],
     this.userTitled = false,
     this.speed = 1,
+    this.rating = 0,
   });
 
   factory SubsInfo.of(SavedSubs s) => SubsInfo(
@@ -255,6 +256,7 @@ class SubsInfo implements SubsHeader {
     tags: s.tags,
     userTitled: s.userTitled,
     speed: s.speed,
+    rating: s.rating,
   );
 
   /// The page's own title when the subtitles were made (not renamed).
@@ -262,6 +264,7 @@ class SubsInfo implements SubsHeader {
   final List<String> tags;
   final bool userTitled;
   final double speed;
+  final int rating;
 
   @override
   final String id, title, page;
@@ -308,6 +311,7 @@ class SubsInfo implements SubsHeader {
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
     if (speed != 1) 'speed': speed,
+    if (rating > 0) 'rating': rating,
   };
 
   static SubsInfo fromJson(Map<String, Object?> j) {
@@ -334,6 +338,7 @@ class SubsInfo implements SubsHeader {
       ]),
       userTitled: j['userTitled'] == true,
       speed: (j['speed'] as num?)?.toDouble() ?? 1,
+      rating: normalizeFilmRating((j['rating'] as num?)?.toInt()),
     );
   }
 }
@@ -403,7 +408,9 @@ class SavedSubs implements SubsHeader {
     this.replaceCues = false,
     this.replaceTags = false,
     this.speed = 1,
-  }) : tags = normalizeFilmTags(tags);
+    int rating = 0,
+  }) : tags = normalizeFilmTags(tags),
+       rating = normalizeFilmRating(rating);
 
   /// The page's own title when the subtitles were made: [title] may be
   /// renamed, this tells episodes on one page apart.
@@ -414,6 +421,7 @@ class SavedSubs implements SubsHeader {
   final bool replaceCues;
   final bool replaceTags;
   final double speed;
+  final int rating;
 
   @override
   final String id;
@@ -463,6 +471,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
   SavedSubs withTitle(String newTitle, {bool? userTitled}) => SavedSubs(
     id: id,
@@ -484,6 +493,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   SavedSubs withTags(List<String> newTags) => SavedSubs(
@@ -506,6 +516,30 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
+  );
+
+  SavedSubs withRating(int value) => SavedSubs(
+    id: id,
+    title: title,
+    page: page,
+    source: source,
+    language: language,
+    updated: updated,
+    cues: cues,
+    covered: covered,
+    duration: duration,
+    complete: complete,
+    imported: imported,
+    pageTitle: pageTitle,
+    filmContext: filmContext,
+    tags: tags,
+    userTitled: userTitled,
+    aiTitled: aiTitled,
+    replaceCues: replaceCues,
+    replaceTags: replaceTags,
+    speed: speed,
+    rating: value,
   );
 
   SavedSubs withMetadata({
@@ -516,6 +550,7 @@ class SavedSubs implements SubsHeader {
     String? filmContext,
     bool? replaceCues,
     bool? replaceTags,
+    int? rating,
   }) => SavedSubs(
     id: id,
     title: title ?? this.title,
@@ -536,6 +571,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues ?? this.replaceCues,
     replaceTags: replaceTags ?? this.replaceTags,
     speed: speed,
+    rating: rating ?? this.rating,
   );
 
   SavedSubs withLink({required String page, String? source}) => SavedSubs(
@@ -558,6 +594,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   /// Resets cues and coverage to re-recognize from kept audio while preserving
@@ -582,6 +619,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: false,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   /// Unified builder when saving an imported subtitle file, preserving existing
@@ -628,6 +666,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: previous?.replaceCues ?? false,
     replaceTags: previous?.replaceTags ?? false,
     speed: previous?.speed ?? 1,
+    rating: previous?.rating ?? 0,
   );
 
   /// Lines still in the original language (translation failed or was
@@ -655,6 +694,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   bool get canResume => !imported && (!isWholeVideo || untranslated > 0);
@@ -679,6 +719,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   /// A temporary playback connection; the subtitle/audio identity stays fixed.
@@ -702,6 +743,7 @@ class SavedSubs implements SubsHeader {
     replaceCues: replaceCues,
     replaceTags: replaceTags,
     speed: speed,
+    rating: rating,
   );
 
   bool get isWholeVideo =>
@@ -739,6 +781,7 @@ class SavedSubs implements SubsHeader {
     if (replaceCues) 'replaceCues': true,
     if (replaceTags) 'replaceTags': true,
     if (speed != 1) 'speed': speed,
+    if (rating > 0) 'rating': rating,
     'covered': [
       for (final r in covered) [_ms(r.$1), _ms(r.$2)],
     ],
@@ -780,6 +823,7 @@ class SavedSubs implements SubsHeader {
       replaceCues: j['replaceCues'] == true,
       replaceTags: j['replaceTags'] == true,
       speed: (j['speed'] as num?)?.toDouble() ?? 1,
+      rating: normalizeFilmRating((j['rating'] as num?)?.toInt()),
       covered: [
         for (final r in (j['covered'] as List? ?? const []))
           (d((r as List)[0]), d(r[1])),
@@ -1448,6 +1492,7 @@ class SessionSaver {
           replaceCues: previous?.replaceCues ?? false,
           replaceTags: previous?.replaceTags ?? false,
           speed: previous?.speed ?? 1,
+          rating: previous?.rating ?? 0,
         ),
       );
     } catch (e) {

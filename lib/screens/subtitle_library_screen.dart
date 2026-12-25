@@ -107,6 +107,7 @@ class SubtitleLibrarySource {
     this.loadVideoCues = VideoLibrary.loadCues,
     this.loadThumbDir = Bookmarks.thumbDir,
     this.deleteAudio,
+    this.deleteCloudVideos,
   });
 
   final Future<List<SubsInfo>> Function() loadSummaries;
@@ -119,6 +120,7 @@ class SubtitleLibrarySource {
   final Future<List<Cue>> Function(VideoItem) loadVideoCues;
   final Future<Directory?> Function()? loadThumbDir;
   final Future<void> Function(String id)? deleteAudio;
+  final Future<void> Function(List<String> pages)? deleteCloudVideos;
 }
 
 /// Every subtitle the app has made: for web videos and for library videos.
@@ -179,6 +181,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   final _searchFocus = FocusNode();
   bool _showSuggestions = false;
   String _filter = 'all';
+  String _ratingFilter = 'all';
+  String _sort = 'recent';
   final _selectedTags = <String>{};
   List<({String key, String label, int count})> _cachedTagStats = const [];
   Map<String, String> _tagLabelByKey = const {};
@@ -340,6 +344,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     _recomputeVisibleEntries();
   }
 
+  bool _matchesRating(int rating) => switch (_ratingFilter) {
+    '5' || '4' || '3' || '2' || '1' => rating == int.parse(_ratingFilter),
+    'unrated' => rating == 0,
+    _ => true,
+  };
+
   void _recomputeVisibleEntries() {
     if (!widget.includeBookmarks) {
       _cachedVisibleEntries = const [];
@@ -361,6 +371,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _ => true,
       };
       if (!statusOk) continue;
+      if (!_matchesRating(e.rating)) continue;
       final indexed = _entryIndex[e.id];
       if (_selectedTags.isNotEmpty) {
         final keys = indexed?.tagKeys ?? const <String>{};
@@ -382,6 +393,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       }
       out.add(e);
+    }
+    if (_sort == 'rating_desc') {
+      out.sort((a, b) {
+        final byRating = b.rating.compareTo(a.rating);
+        return byRating != 0 ? byRating : b.updated.compareTo(a.updated);
+      });
     }
     _cachedVisibleEntries = out;
   }
@@ -804,6 +821,116 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       } catch (_) {}
     }
     await _deleteAudio(targetIds);
+  }
+
+  Future<void> _defaultDeleteCloudVideos(List<String> pages) async {
+    final lib = CloudLibrary.instance;
+    await lib.load();
+    if (!lib.configured) {
+      throw StateError('Chưa cấu hình Cloudflare R2');
+    }
+    var refreshed = false;
+    for (final page in pages) {
+      var video = lib.videos.where((v) => v.page == page).firstOrNull;
+      if (video == null && !refreshed) {
+        refreshed = true;
+        await lib.refresh(force: true);
+        video = lib.videos.where((v) => v.page == page).firstOrNull;
+      }
+      if (video != null) {
+        await lib.delete(video);
+      }
+      await Bookmarks.remove(page);
+    }
+  }
+
+  Future<void> _deleteCloudPages(
+    Iterable<String> rawPages, {
+    String? label,
+    List<String> subIds = const [],
+    List<String> audioIds = const [],
+    bool clearPickedOnSuccess = false,
+  }) async {
+    final pages = rawPages.where(isCloudPage).toSet().toList();
+    if (pages.isEmpty) return;
+    final cleanSubIds = subIds.toSet().toList();
+    final cleanAudioIds = audioIds.toSet().toList();
+    final hasLocalExtras = cleanSubIds.isNotEmpty || cleanAudioIds.isNotEmpty;
+    final heading = pages.length == 1
+        ? 'Xoá khỏi Cloud?'
+        : 'Xoá ${pages.length} video khỏi Cloud?';
+    final detail = pages.length == 1 && (label ?? '').trim().isNotEmpty
+        ? '"${label!.trim()}" sẽ bị xoá khỏi Cloudflare R2 và khỏi thư mục Cloud.'
+        : '${pages.length} video đã chọn sẽ bị xoá khỏi Cloudflare R2 và khỏi thư mục Cloud.';
+
+    bool? alsoDeleteLocal;
+    if (hasLocalExtras) {
+      var checked = false;
+      alsoDeleteLocal = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialog) => AlertDialog(
+            title: Text(heading),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(detail),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  value: checked,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  onChanged: (v) => setDialog(() => checked = v ?? false),
+                  title: const Text('Xoá luôn phụ đề và âm thanh trên máy'),
+                  subtitle: const Text(
+                    'Nếu bỏ chọn, phụ đề trên máy (nếu có) vẫn được giữ.',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Huỷ'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, checked),
+                child: const Text('Xoá khỏi Cloud'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (alsoDeleteLocal == null || !mounted) return;
+    } else {
+      final ok = await confirmMany(
+        context,
+        heading,
+        '$detail Bản đã tải về máy (nếu có) vẫn giữ.',
+      );
+      if (!ok || !mounted) return;
+      alsoDeleteLocal = false;
+    }
+
+    try {
+      final del = widget.source.deleteCloudVideos ?? _defaultDeleteCloudVideos;
+      await del(pages);
+      for (final page in pages) {
+        await Bookmarks.remove(page);
+      }
+    } catch (e) {
+      if (mounted) toast(context, 'Không xoá được khỏi Cloud: $e');
+      return;
+    }
+    if (alsoDeleteLocal) {
+      await _deleteSubtitlesAndAudio(cleanSubIds);
+      await _deleteAudio(cleanAudioIds);
+    }
+    if (!mounted) return;
+    if (clearPickedOnSuccess) setState(_picked.clear);
+    toast(context, 'Đã xoá khỏi Cloud');
+    await _reload(includeVideos: false);
   }
 
   Set<String> _entryAudioIds(SavedLibraryEntry e) => {
@@ -1881,6 +2008,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'tags':
         await _editBatchTags(chosen, saved);
         return;
+      case 'rating':
+        await _editBatchRating(chosen, saved);
+        return;
       case 'resume':
         final eligible = chosen
             .where((s) => s.canResume && ActiveWork.find(s.id) == null)
@@ -2001,6 +2131,35 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           return;
         }
         await _deleteSubtitlesAndAudio([for (final s in chosen) s.id]);
+      case 'delete_cloud':
+        final pages = {
+          for (final b in saved)
+            if (isCloudPage(b.url)) b.url,
+          for (final s in chosen)
+            if (isCloudPage(s.page)) s.page,
+        }.toList();
+        if (pages.isEmpty) return;
+        final cloudSubIds = [
+          for (final s in chosen)
+            if (isCloudPage(s.page)) s.id,
+        ];
+        final cloudAudioIds = widget.includeBookmarks
+            ? [
+                for (final e in _entries)
+                  if (_picked.contains(e.id) && isCloudPage(e.page))
+                    ..._entryAudioIds(e),
+              ]
+            : [
+                for (final s in chosen)
+                  if (isCloudPage(s.page) && _audio.containsKey(s.id)) s.id,
+              ];
+        await _deleteCloudPages(
+          pages,
+          subIds: cloudSubIds,
+          audioIds: cloudAudioIds,
+          clearPickedOnSuccess: true,
+        );
+        return;
       case 'remove':
         final removable = [
           for (final b in saved)
@@ -2143,6 +2302,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     String? title,
     String? folder,
     List<String>? tags,
+    int? rating,
   }) async {
     final b = entry?.bookmark;
     final subs = entry?.subtitles ?? [?sub];
@@ -2178,7 +2338,59 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await Bookmarks.update(b.url, tags: normalized);
       }
     }
+    if (rating != null) {
+      final normalizedRating = normalizeFilmRating(rating);
+      for (final s in subs) {
+        final latest = await SubtitleStore.load(s.id);
+        if (latest != null) {
+          await SubtitleStore.save(latest.withRating(normalizedRating));
+        }
+      }
+      if (b != null) {
+        await Bookmarks.update(b.url, rating: normalizedRating);
+      }
+    }
     if (mounted) await _reload(includeVideos: false);
+  }
+
+  Future<void> _editRatingFor({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+    required int currentRating,
+  }) async {
+    final title = entry?.title ?? (sub != null ? _name(sub) : '');
+    final picked = await _pickRatingDialog(
+      context,
+      title: title,
+      initialRating: currentRating,
+    );
+    if (picked == null || !mounted) return;
+    await _applyCardMetadata(entry: entry, sub: sub, rating: picked);
+  }
+
+  Future<void> _editBatchRating(
+    List<SubsInfo> chosen,
+    List<Bookmark> saved,
+  ) async {
+    final picked = await _pickRatingDialog(
+      context,
+      title: 'Chấm điểm ${_picked.length} mục đã chọn',
+      initialRating: 0,
+    );
+    if (picked == null || !mounted) return;
+    final clean = normalizeFilmRating(picked);
+    for (final s in chosen) {
+      final latest = await SubtitleStore.load(s.id);
+      if (latest == null) continue;
+      await SubtitleStore.save(latest.withRating(clean));
+    }
+    if (saved.isNotEmpty) {
+      await Bookmarks.updateRatingMany(saved.map((b) => b.url), clean);
+    }
+    if (mounted) {
+      setState(_picked.clear);
+      await _reload(includeVideos: false);
+    }
   }
 
   Future<void> _renameCard({
@@ -2197,16 +2409,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     required String currentTitle,
     required String currentFolder,
     required List<String> currentTags,
+    required int currentRating,
   }) async {
     final folders = await Bookmarks.folders();
     if (!mounted) return;
-    final res = await showDialog<({String title, String folder, List<String> tags})>(
+    final res = await showDialog<
+      ({String title, String folder, List<String> tags, int rating})
+    >(
       context: context,
       builder: (_) => _QuickInfoDialog(
         initialTitle: currentTitle,
         initialFolder: folders.contains(currentFolder) ? currentFolder : '',
         folders: folders,
         initialTags: currentTags,
+        initialRating: currentRating,
         suggestions: [for (final t in _cachedTagStats) t.label],
       ),
     );
@@ -2217,6 +2433,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       title: res.title.isEmpty ? null : res.title,
       folder: res.folder,
       tags: res.tags,
+      rating: res.rating,
     );
   }
 
@@ -2318,6 +2535,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         entry?.folder ??
         (primarySub != null ? (_folderOf[primarySub.id] ?? '') : '');
     final tags = entry?.tags ?? primarySub?.tags ?? const <String>[];
+    final rating = entry?.rating ?? primarySub?.rating ?? 0;
     final runningWorks = [
       for (final s in subs) ?ActiveWork.find(s.id),
     ];
@@ -2475,6 +2693,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             onTap: () => _entryAction(entry, 'page:remove'),
           ),
       ],
+      if (isCloudPage(page))
+        GroupedActionItem(
+          label: 'Xoá khỏi Cloud',
+          icon: Icons.cloud_off_outlined,
+          destructive: true,
+          onTap: () => _deleteCloudPages(
+            [page],
+            label: title,
+            subIds: [for (final s in subs) s.id],
+            audioIds: audioIds,
+          ),
+        ),
       if (subs.isNotEmpty)
         GroupedActionItem(
           label: 'Xoá phụ đề',
@@ -2516,6 +2746,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             currentTitle: title,
             currentFolder: folder,
             currentTags: tags,
+            currentRating: rating,
+          ),
+          secondaryAction: GroupedPrimaryAction(
+            label: rating > 0 ? '$rating/5' : 'Chấm điểm',
+            icon: rating > 0 ? Icons.star_rounded : Icons.star_outline_rounded,
+            active: rating > 0,
+            onTap: () => _editRatingFor(
+              entry: entry,
+              sub: primarySub,
+              currentRating: rating,
+            ),
           ),
           items: [
             GroupedActionItem(
@@ -2774,6 +3015,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             ),
             if (_entryOrphanAudio[e.id]?.isNotEmpty ?? false)
               const AssetMarks(translated: false, audio: true),
+            if (e.rating > 0)
+              _cardRatingRow(
+                e.rating,
+                onTap: () => _editRatingFor(entry: e, currentRating: e.rating),
+              ),
             _tagChips(e.tags),
           ],
         ),
@@ -2791,6 +3037,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final id = entry?.id ?? s.id;
     final picked = _picked.contains(id);
     final audio = _audio[s.id];
+    final rating = entry?.rating ?? s.rating;
     return SavedThumbnailCard(
       key: entry == null ? null : ValueKey(entry.id),
       move: (f) => _drop(f, entry, s),
@@ -2811,13 +3058,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           if (entry != null)
             Text(
               '${entry.subtitles.any((sub) => sub.lines > 0) ? 'Có phụ đề' : 'Chưa có dòng phụ đề'}'
-              '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}',
+              '${entry.subtitles.length > 1 ? ' · ${entry.subtitles.length} bộ' : ''}'
+              '${rating > 0 ? ' · ★ $rating/5' : ''}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             )
           else
             Text(
-              '${s.lines} dòng · ${kLanguages[s.language] ?? s.language}',
+              '${s.lines} dòng · ${kLanguages[s.language] ?? s.language}'
+              '${rating > 0 ? ' · ★ $rating/5' : ''}',
               maxLines: 1,
             ),
           ValueListenableBuilder(
@@ -2913,6 +3162,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               '${s.untranslated > 0 ? ' · ${s.untranslated} câu chưa dịch' : ''}'
               '${audio != null ? ' · chưa xoá âm thanh ${_size(audio)}' : ''}',
             ),
+            if (rating > 0)
+              _cardRatingRow(
+                rating,
+                onTap: () => _editRatingFor(
+                  entry: entry,
+                  sub: s,
+                  currentRating: rating,
+                ),
+              ),
             _tagChips(entry?.tags ?? s.tags),
             ValueListenableBuilder(
               valueListenable: ActiveWork.all,
@@ -3171,6 +3429,128 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelLarge,
               ),
+            ),
+            const SizedBox(width: 2),
+            const Icon(Icons.arrow_drop_down, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _cardRatingRow(int rating, {required VoidCallback onTap}) => Padding(
+    padding: const EdgeInsets.only(top: 3),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: _picking ? null : onTap,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 1; i <= 5; i++)
+            Icon(
+              i <= rating ? Icons.star_rounded : Icons.star_outline_rounded,
+              size: 16,
+              color: i <= rating
+                  ? Colors.amber
+                  : Theme.of(context).colorScheme.outlineVariant,
+            ),
+          const SizedBox(width: 4),
+          Text(
+            '$rating/5',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  String _ratingSortLabel() {
+    if (_ratingFilter == 'unrated') return 'Chưa chấm';
+    if (_ratingFilter != 'all') return '$_ratingFilter ★';
+    if (_sort == 'rating_desc') return 'Điểm ↓';
+    return 'Sao';
+  }
+
+  Widget _ratingSortButton() {
+    final active = _ratingFilter != 'all' || _sort != 'recent';
+    final colors = Theme.of(context).colorScheme;
+    return PopupMenuButton<String>(
+      tooltip: 'Lọc & sắp xếp theo điểm sao',
+      enabled: !_picking,
+      onSelected: (value) => setState(() {
+        if (value == 'reset') {
+          _ratingFilter = 'all';
+          _sort = 'recent';
+        } else if (value == 'sort:recent') {
+          _sort = 'recent';
+        } else if (value == 'sort:rating_desc') {
+          _sort = 'rating_desc';
+        } else if (value.startsWith('filter:')) {
+          _ratingFilter = value.substring('filter:'.length);
+        }
+        _recomputeVisibleEntries();
+      }),
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem<String>(
+          value: 'sort:recent',
+          checked: _sort == 'recent',
+          child: const Text('Sắp xếp: Mới nhất'),
+        ),
+        CheckedPopupMenuItem<String>(
+          value: 'sort:rating_desc',
+          checked: _sort == 'rating_desc',
+          child: const Text('Sắp xếp: Điểm cao → thấp'),
+        ),
+        const PopupMenuDivider(),
+        CheckedPopupMenuItem<String>(
+          value: 'filter:all',
+          checked: _ratingFilter == 'all',
+          child: const Text('Tất cả điểm'),
+        ),
+        for (var stars = 5; stars >= 1; stars--)
+          CheckedPopupMenuItem<String>(
+            value: 'filter:$stars',
+            checked: _ratingFilter == '$stars',
+            child: Text('$stars ★'),
+          ),
+        CheckedPopupMenuItem<String>(
+          value: 'filter:unrated',
+          checked: _ratingFilter == 'unrated',
+          child: const Text('Chưa chấm điểm'),
+        ),
+        if (active) ...[
+          const PopupMenuDivider(),
+          const PopupMenuItem<String>(
+            value: 'reset',
+            child: Text('Đặt lại mặc định'),
+          ),
+        ],
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: active ? colors.primary : colors.outlineVariant,
+          ),
+          color: active
+              ? colors.primaryContainer.withValues(alpha: 0.45)
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.star_rounded,
+              size: 16,
+              color: active ? Colors.amber : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              _ratingSortLabel(),
+              style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(width: 2),
             const Icon(Icons.arrow_drop_down, size: 18),
@@ -3590,6 +3970,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                     _statusDropdown(),
                     const SizedBox(width: 8),
                     _tagFilterButton(),
+                    const SizedBox(width: 8),
+                    _ratingSortButton(),
                     newFolderBtn,
                   ],
                 )
@@ -3606,6 +3988,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                     Flexible(child: _statusDropdown()),
                     const SizedBox(width: 8),
                     _tagFilterButton(),
+                    const SizedBox(width: 8),
+                    _ratingSortButton(),
                   ],
                 ),
               ],
@@ -3813,7 +4197,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       rows.add(
         () => ListTile(
           title: Text(
-            qLower.isNotEmpty || _selectedTags.isNotEmpty || _filter != 'all'
+            qLower.isNotEmpty ||
+                    _selectedTags.isNotEmpty ||
+                    _filter != 'all' ||
+                    _ratingFilter != 'all'
                 ? 'Không tìm thấy mục phù hợp'
                 : 'Chưa có trang hoặc phụ đề trong mục này',
           ),
@@ -3830,6 +4217,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         Flexible(child: _statusDropdown()),
         const SizedBox(width: 8),
         _tagFilterButton(),
+        const SizedBox(width: 8),
+        _ratingSortButton(),
       ],
     ),
   );
@@ -3840,6 +4229,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     web = web
         .where(
           (s) =>
+              _matchesRating(s.rating) &&
               (_selectedTags.isEmpty ||
                   _selectedTags.every(
                     s.tags.map((t) => t.trim().toLowerCase()).contains,
@@ -3851,6 +4241,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               },
         )
         .toList();
+    if (_sort == 'rating_desc') {
+      web.sort((a, b) {
+        final byRating = b.rating.compareTo(a.rating);
+        return byRating != 0 ? byRating : b.updated.compareTo(a.updated);
+      });
+    }
     final videos = _videos
         .where(
           (v) =>
@@ -3997,6 +4393,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 e.bookmark!,
           ]
         : const <Bookmark>[];
+    final cloudPages = {
+      for (final b in saved)
+        if (isCloudPage(b.url)) b.url,
+      for (final s in chosen)
+        if (isCloudPage(s.page)) s.page,
+    };
 
     await showGroupedActions(
       context,
@@ -4031,6 +4433,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               label: 'Gắn / sửa tag hàng loạt…',
               icon: Icons.label_outline,
               onTap: () => _manyAction('tags'),
+            ),
+            GroupedActionItem(
+              label: 'Chấm điểm hàng loạt…',
+              icon: Icons.star_outline_rounded,
+              onTap: () => _manyAction('rating'),
             ),
             GroupedActionItem(
               label: 'Chuyển vào thư mục…',
@@ -4083,6 +4490,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 label: 'Bỏ lưu các trang',
                 icon: Icons.bookmark_remove_outlined,
                 onTap: () => _manyAction('remove'),
+              ),
+            if (cloudPages.isNotEmpty)
+              GroupedActionItem(
+                label: cloudPages.length == 1
+                    ? 'Xoá khỏi Cloud'
+                    : 'Xoá khỏi Cloud (${cloudPages.length})',
+                icon: Icons.cloud_off_outlined,
+                destructive: true,
+                onTap: () => _manyAction('delete_cloud'),
               ),
             if (chosen.isNotEmpty)
               GroupedActionItem(
@@ -4446,6 +4862,22 @@ class _SubtitleViewState extends State<_SubtitleView> {
     // Ngoại lệ E9: đồng bộ tên hai chiều sang Bookmark của trang tương ứng.
     if (latest.page.isNotEmpty && await Bookmarks.contains(latest.page)) {
       await Bookmarks.rename(latest.page, name, userTitled: true);
+    }
+  }
+
+  Future<void> _rate() async {
+    final s = saved;
+    if (s == null) return;
+    final picked = await _pickRatingDialog(
+      context,
+      title: title,
+      initialRating: s.rating,
+    );
+    if (picked == null || !mounted) return;
+    final latest = await SubtitleStore.load(s.id) ?? s;
+    await _store(latest.withRating(picked));
+    if (latest.page.isNotEmpty && await Bookmarks.contains(latest.page)) {
+      await Bookmarks.update(latest.page, rating: picked);
     }
   }
 
@@ -5108,13 +5540,22 @@ class _SubtitleViewState extends State<_SubtitleView> {
                 GroupedActionSection(
                   title: 'Thông tin',
                   items: [
-                    if (s != null)
+                    if (s != null) ...[
                       GroupedActionItem(
                         label: 'Đổi tên',
                         icon: Icons.drive_file_rename_outline,
                         value: title,
                         onTap: _rename,
                       ),
+                      GroupedActionItem(
+                        label: 'Chấm điểm',
+                        icon: s.rating > 0
+                            ? Icons.star_rounded
+                            : Icons.star_outline_rounded,
+                        value: s.rating > 0 ? '${s.rating}/5 sao' : 'Chưa chấm',
+                        onTap: _rate,
+                      ),
+                    ],
                   ],
                 ),
                 GroupedActionSection(
@@ -6089,12 +6530,103 @@ class _TagFilterSheetState extends State<_TagFilterSheet> {
 }
 
 
+class _StarRatingRow extends StatelessWidget {
+  const _StarRatingRow({
+    required this.rating,
+    required this.onChanged,
+  });
+
+  final int rating;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var star = 1; star <= 5; star++)
+        IconButton(
+          tooltip: '$star sao',
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          onPressed: () => onChanged(rating == star ? 0 : star),
+          icon: Icon(
+            star <= rating ? Icons.star_rounded : Icons.star_outline_rounded,
+            size: 30,
+            color: star <= rating
+                ? Colors.amber
+                : Theme.of(context).colorScheme.outline,
+          ),
+        ),
+    ],
+  );
+}
+
+Future<int?> _pickRatingDialog(
+  BuildContext context, {
+  required String title,
+  required int initialRating,
+}) {
+  var value = normalizeFilmRating(initialRating);
+  return showDialog<int>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialog) => AlertDialog(
+        title: const Text('Chấm điểm phim'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (title.trim().isNotEmpty) ...[
+              Text(
+                title.trim(),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(ctx).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 12),
+            ],
+            Center(
+              child: _StarRatingRow(
+                rating: value,
+                onChanged: (next) => setDialog(() => value = next),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Center(
+              child: Text(
+                value > 0 ? '$value/5 sao' : 'Chưa chấm điểm',
+                style: Theme.of(ctx).textTheme.labelLarge,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (value > 0)
+            TextButton(
+              onPressed: () => setDialog(() => value = 0),
+              child: const Text('Bỏ chấm'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, value),
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _QuickInfoDialog extends StatefulWidget {
   const _QuickInfoDialog({
     required this.initialTitle,
     required this.initialFolder,
     required this.folders,
     required this.initialTags,
+    required this.initialRating,
     required this.suggestions,
   });
 
@@ -6102,6 +6634,7 @@ class _QuickInfoDialog extends StatefulWidget {
   final String initialFolder;
   final List<String> folders;
   final List<String> initialTags;
+  final int initialRating;
   final List<String> suggestions;
 
   @override
@@ -6112,6 +6645,7 @@ class _QuickInfoDialogState extends State<_QuickInfoDialog> {
   late final TextEditingController _titleCtrl;
   late final TextEditingController _tagsCtrl;
   late String _folder;
+  late int _rating;
 
   @override
   void initState() {
@@ -6119,6 +6653,7 @@ class _QuickInfoDialogState extends State<_QuickInfoDialog> {
     _titleCtrl = TextEditingController(text: widget.initialTitle);
     _tagsCtrl = TextEditingController(text: widget.initialTags.join(', '));
     _folder = widget.initialFolder;
+    _rating = normalizeFilmRating(widget.initialRating);
   }
 
   @override
@@ -6209,6 +6744,21 @@ class _QuickInfoDialogState extends State<_QuickInfoDialog> {
                   ],
                 ),
               ],
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Text('Điểm đánh giá:'),
+                  const Spacer(),
+                  Text(
+                    _rating > 0 ? '$_rating/5 sao' : 'Chưa chấm',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                ],
+              ),
+              _StarRatingRow(
+                rating: _rating,
+                onChanged: (next) => setState(() => _rating = next),
+              ),
             ],
           ),
         ),
@@ -6223,6 +6773,7 @@ class _QuickInfoDialogState extends State<_QuickInfoDialog> {
             title: _titleCtrl.text.trim(),
             folder: _folder,
             tags: _parseTags(_tagsCtrl.text),
+            rating: _rating,
           )),
           child: const Text('Lưu'),
         ),

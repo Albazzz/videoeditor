@@ -126,14 +126,14 @@ void main() {
       final updated = (await SubtitleStore.load('sub-retitle'))!;
       expect(updated.title, 'ABC-121 - Buổi sáng - Rei');
       expect(updated.aiTitled, isTrue);
-      expect(updated.tags, ['ABC-121', 'Rei', 'Đời thường']);
+      expect(updated.tags, ['ABC', 'Rei', 'Đời thường']);
       expect(updated.cues.single.text, 'Bản dịch giữ nguyên');
       expect(updated.filmContext, contains('Nhẹ nhàng'));
 
       final bms = await Bookmarks.load();
       final bm = bms.firstWhere((b) => b.url == 'https://phim.example/1');
       expect(bm.title, 'ABC-121 - Buổi sáng - Rei');
-      expect(bm.tags, ['ABC-121', 'Rei', 'Đời thường']);
+      expect(bm.tags, ['ABC', 'Rei', 'Đời thường']);
     },
   );
 
@@ -224,19 +224,19 @@ void main() {
       expect(pcResult.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
       expect(pcResult.aiTitled, isTrue);
       expect(pcResult.replaceTags, isTrue);
-      expect(pcResult.tags, ['XYZ-999', 'Hana', 'Tâm lý']);
+      expect(pcResult.tags, ['XYZ', 'Hana', 'Tâm lý']);
 
       // Switch back to phone store and import PC result.
       SubtitleStore.overrideDir = root;
       final imported = await PcLink.importResult(pcResult);
       expect(imported.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
-      expect(imported.tags, ['XYZ-999', 'Hana', 'Tâm lý']);
+      expect(imported.tags, ['XYZ', 'Hana', 'Tâm lý']);
       expect(imported.cues.single.text, 'Chào');
 
       final bms = await Bookmarks.load();
       final bm = bms.firstWhere((b) => b.url == 'https://phim.example/pc1');
       expect(bm.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
-      expect(bm.tags, ['XYZ-999', 'Hana', 'Tâm lý']);
+      expect(bm.tags, ['XYZ', 'Hana', 'Tâm lý']);
     },
   );
 

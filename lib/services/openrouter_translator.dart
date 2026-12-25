@@ -80,7 +80,7 @@ const kDefaultSummaryPrompt =
     '(2) Bỏ toàn bộ rác quảng cáo, tên website, domain, chữ [HD], [Vietsub], Free, Watch online…; '
     '(3) Nếu không rõ tựa đề hoặc chỉ có mã và diễn viên thì ghi "MÃ CODE - Tên diễn viên" hoặc "MÃ CODE - Tựa đề ngắn gọn"; '
     'nếu không có mã thì ghi "Tựa đề ngắn gọn - Tên diễn viên">\n'
-    'Tags: <Danh sách 3–8 tag ngắn gọn, phân tách bằng dấu phẩy, gồm: mã phim (nếu có), tên từng diễn viên (nếu biết), '
+    'Tags: <Danh sách 3–8 tag ngắn gọn, phân tách bằng dấu phẩy, gồm: phần đầu mã phim KHÔNG kèm số (ví dụ phim ABC-121 chỉ ghi tag ABC, ADCM-231 chỉ ghi tag ADCM), tên từng diễn viên (nếu biết), '
     'và các nhãn thể loại / bối cảnh chính của phim như Cổ trang, Tâm lý, Công sở, Gia đình, Hài, Lãng mạn, Hành động… Không dùng dấu #>\n'
     '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
     '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
@@ -116,7 +116,34 @@ const _ignoredCodePrefixes = {
   'HTTPS',
   'VP',
   'AV',
+  'HD',
+  'FHD',
+  'UHD',
+  'EP',
+  'CH',
 };
+
+final _movieCodePattern = RegExp(
+  r'(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_\s]?(\d{3,5})(?![A-Za-z0-9])',
+);
+final _exactMovieCodePattern = RegExp(r'^([A-Za-z]{2,6})[-_\s]?(\d{3,5})$');
+
+/// Normalizes a single summary tag token, stripping trailing episode/catalog
+/// digits from standalone movie codes (e.g. `adcm-231` -> `ADCM`).
+String _normalizeSummaryTagToken(String raw) {
+  final clean = _stripWrappingDecorations(raw)
+      .replaceAll(RegExp(r'^#+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  final exactCode = _exactMovieCodePattern.firstMatch(clean);
+  if (exactCode == null) return clean;
+  final prefix = exactCode.group(1)!.toUpperCase();
+  if (_ignoredCodePrefixes.contains(prefix)) return '';
+  return prefix;
+}
+
+/// Clamps a user film rating to `0..5` (`0` = unrated, `1..5` = stars).
+int normalizeFilmRating(int? value) => (value ?? 0).clamp(0, 5);
 
 /// Normalizes tag strings (trims, drops `#`, removes duplicates case-insensitively).
 List<String> normalizeFilmTags(Iterable<String> raw) {
@@ -145,19 +172,19 @@ List<String> normalizeFilmTags(Iterable<String> raw) {
 List<String> mergeFilmTags(Iterable<String> existing, Iterable<String> added) =>
     normalizeFilmTags([...existing, ...added]);
 
-/// Extracts probable uppercase movie/episode codes (e.g. `ABC-121`, `SSIS-001`)
-/// from [text] without altering the title itself.
+/// Extracts probable uppercase movie/episode code prefixes without digits
+/// (e.g. `ADCM` from `adcm-231`, `SSIS` from `SSIS-001`) from [text] so films
+/// with the same code prefix share one searchable tag, while preserving full
+/// codes inside titles.
 List<String> extractMovieCodes(String text) {
   final found = <String>[];
   final seen = <String>{};
-  final re = RegExp(r'(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_\s]?(\d{3,5})(?![A-Za-z0-9])');
-  for (final m in re.allMatches(text)) {
+  for (final m in _movieCodePattern.allMatches(text)) {
     final prefix = m.group(1)!.toUpperCase();
     final digits = m.group(2)!;
     if (_ignoredCodePrefixes.contains(prefix)) continue;
     if (RegExp(r'^\d+P$').hasMatch('$prefix$digits')) continue;
-    final code = '$prefix-$digits';
-    if (seen.add(code)) found.add(code);
+    if (seen.add(prefix)) found.add(prefix);
   }
   return List.unmodifiable(found);
 }
@@ -217,7 +244,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       final body = tagsMatch.group(1)!.trim();
       if (body.isNotEmpty) {
         parsedTags.addAll(
-          body.split(RegExp(r'[,;|•]+')).map(_stripWrappingDecorations),
+          body.split(RegExp(r'[,;|•]+')).map(_normalizeSummaryTagToken),
         );
       }
       continue;

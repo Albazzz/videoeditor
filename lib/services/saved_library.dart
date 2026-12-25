@@ -27,6 +27,12 @@ class SavedLibraryEntry {
     const [],
   );
 
+  /// User-selected star rating (`0..5`, where `0` is unrated).
+  late final int rating = [
+    bookmark?.rating ?? 0,
+    for (final s in subtitles) s.rating,
+  ].fold<int>(0, (best, value) => value > best ? value : best);
+
   String get title => bookmark?.title.isNotEmpty == true
       ? bookmark!.title
       : subtitles.isNotEmpty && subtitles.first.title.isNotEmpty
@@ -61,7 +67,9 @@ class SavedLibraryEntry {
   }
 
   static String subtitleId(SubsInfo s) =>
-      s.page.startsWith('https://') || s.page.startsWith('http://')
+      s.page.startsWith('https://') ||
+          s.page.startsWith('http://') ||
+          s.page.startsWith('vsub-cloud:')
       ? pageId(s.page)
       : 'subtitle:${s.id}';
   static String pageId(String page) => 'page:${SubtitleStore.pageKey(page)}';

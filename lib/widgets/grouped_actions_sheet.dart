@@ -54,12 +54,14 @@ class GroupedActionSection {
     required this.items,
     this.actionLabel,
     this.onAction,
+    this.secondaryAction,
   });
 
   final String title;
   final List<GroupedActionItem> items;
   final String? actionLabel;
   final FutureOr<void> Function()? onAction;
+  final GroupedPrimaryAction? secondaryAction;
 }
 
 bool _useDesktopDialog(BuildContext context) {
@@ -205,7 +207,7 @@ class _GroupedActionsBody extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
           ] else if (isDialog) ...[
             Align(
               alignment: Alignment.centerRight,
@@ -227,7 +229,7 @@ class _GroupedActionsBody extends StatelessWidget {
                 ],
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
           ],
           for (var g = 0; g < groups.length; g++) ...[
             if (g > 0) const SizedBox(height: 12),
@@ -244,6 +246,35 @@ class _GroupedActionsBody extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (groups[g].secondaryAction case final sec?) ...[
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => Navigator.pop(context, sec.onTap),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              sec.icon,
+                              size: 13,
+                              color: sec.active ? Colors.amber : colors.primary,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              sec.label,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: colors.primary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   if (groups[g].actionLabel != null &&
                       groups[g].onAction != null)
                     InkWell(

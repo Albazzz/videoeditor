@@ -68,6 +68,7 @@ void main() {
   });
 
   setUp(() async {
+    Bookmarks.resetForTest();
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     openPageRequest.value = null;
@@ -88,6 +89,7 @@ void main() {
       await ActiveWork.stop(w.session);
     }
     ActiveWork.stopped.value = const [];
+    Bookmarks.resetForTest();
     SubtitleStore.overrideDir = null;
     Bookmarks.overrideThumbDir = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -844,6 +846,307 @@ void main() {
       expect(find.widgetWithText(FilterChip, 'Tag1'), findsOneWidget);
       expect(find.text('VIP-001 Đặc Biệt'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'outer Trang lưu allows deleting Cloud videos from single card ⋯ and multi-select',
+    (tester) async {
+      setPhoneSize(tester);
+      const cloudOne = 'vsub-cloud:videos/cloud-1.mp4';
+      const cloudTwo = 'vsub-cloud:videos/cloud-2.mp4';
+      const cloudThree = 'vsub-cloud:videos/cloud-3.mp4';
+      final deletedCalls = <List<String>>[];
+
+      await tester.runAsync(() async {
+        await Bookmarks.add(cloudOne, 'Cloud Một', folder: 'Cloud');
+        await Bookmarks.add(cloudTwo, 'Cloud Có Sub', folder: 'Cloud');
+        await Bookmarks.add(cloudThree, 'Cloud Ba', folder: 'Cloud');
+        await SubtitleStore.save(
+          _makeSub(
+            id: 'cloud-sub-2',
+            title: 'Cloud Có Sub',
+            page: cloudTwo,
+            tags: const ['ADCM'],
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SubtitleLibraryScreen(
+            includeBookmarks: true,
+            source: SubtitleLibrarySource(
+              loadAudio: () async => const [],
+              loadVideos: ({required bool hidden}) async => const [],
+              loadThumbDir: () async => root,
+              deleteCloudVideos: (pages) async {
+                deletedCalls.add(pages);
+              },
+            ),
+          ),
+        ),
+      );
+      await waitFor(tester, find.text('Cloud Một'));
+
+      // Single Cloud card without subs -> grouped sheet has "Xoá khỏi Cloud" & no "Bỏ lưu trang".
+      final cardOne = find
+          .ancestor(
+            of: find.text('Cloud Một'),
+            matching: find.byType(SavedThumbnailCard),
+          )
+          .first;
+      await tester.tap(
+        find.descendant(of: cardOne, matching: find.byTooltip('Thêm')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Bỏ lưu trang'), findsNothing);
+      expect(find.text('Xoá khỏi Cloud'), findsOneWidget);
+      await tester.tap(find.text('Xoá khỏi Cloud'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Xoá khỏi Cloud?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Xoá'));
+      await settle(tester);
+
+      expect(deletedCalls.single, [cloudOne]);
+      expect(find.text('Cloud Một'), findsNothing);
+      final afterFirst = await tester.runAsync(Bookmarks.load);
+      expect(afterFirst!.any((b) => b.url == cloudOne), isFalse);
+
+      // Cloud card merged with local subs -> offers optional local subtitle deletion (kept unchecked by default).
+      final cardTwo = find
+          .ancestor(
+            of: find.text('Cloud Có Sub'),
+            matching: find.byType(SavedThumbnailCard),
+          )
+          .first;
+      await tester.tap(
+        find.descendant(of: cardTwo, matching: find.byTooltip('Thêm')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.tap(find.text('Xoá khỏi Cloud'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.text('Xoá luôn phụ đề và âm thanh trên máy'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Xoá luôn phụ đề và âm thanh trên máy'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.widgetWithText(FilledButton, 'Xoá khỏi Cloud'));
+      await settle(tester);
+
+      expect(deletedCalls[1], [cloudTwo]);
+      expect(
+        await tester.runAsync(() => SubtitleStore.load('cloud-sub-2')),
+        isNull,
+      );
+      for (
+        var i = 0;
+        i < 25 && find.text('Cloud Có Sub').evaluate().isNotEmpty;
+        i++
+      ) {
+        await settle(tester, ticks: 2);
+      }
+      expect(find.text('Cloud Có Sub'), findsNothing);
+
+      // Multi-select Cloud card -> selection action sheet has "Xoá khỏi Cloud".
+      final cardThree = find
+          .ancestor(
+            of: find.text('Cloud Ba'),
+            matching: find.byType(SavedThumbnailCard),
+          )
+          .first;
+      await tester.longPress(cardThree);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byTooltip('Thêm'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Xoá khỏi Cloud'), findsOneWidget);
+      await tester.tap(find.text('Xoá khỏi Cloud'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.widgetWithText(FilledButton, 'Xoá'));
+      for (
+        var i = 0;
+        i < 25 && find.text('Cloud Ba').evaluate().isNotEmpty;
+        i++
+      ) {
+        await settle(tester, ticks: 2);
+      }
+
+      expect(deletedCalls[2], [cloudThree]);
+      expect(find.text('Cloud Ba'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    '1-5 star rating works in card ⋯, quick edit, batch selection, filter & sort at 428pt',
+    (tester) async {
+      setPhoneSize(tester);
+
+      await tester.runAsync(() async {
+        await Bookmarks.add('https://phim.example/one', 'Phim Một');
+        await SubtitleStore.save(
+          _makeSub(
+            id: 'rate-1',
+            title: 'Phim Một',
+            page: 'https://phim.example/one',
+            updated: DateTime(2026, 12, 20),
+          ),
+        );
+        await Bookmarks.add('https://phim.example/two', 'Phim Hai');
+        await SubtitleStore.save(
+          _makeSub(
+            id: 'rate-2',
+            title: 'Phim Hai',
+            page: 'https://phim.example/two',
+            updated: DateTime(2026, 12, 21),
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SubtitleLibraryScreen(
+            includeBookmarks: true,
+            source: SubtitleLibrarySource(
+              loadAudio: () async => const [],
+              loadVideos: ({required bool hidden}) async => const [],
+              loadThumbDir: () async => root,
+            ),
+          ),
+        ),
+      );
+      await waitFor(tester, find.text('Phim Một'));
+
+      // 1) Vote 4 stars via card ⋯ -> Chấm điểm.
+      final cardOne = find
+          .ancestor(
+            of: find.text('Phim Một'),
+            matching: find.byType(SavedThumbnailCard),
+          )
+          .first;
+      await tester.tap(
+        find.descendant(of: cardOne, matching: find.byTooltip('Thêm')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Chấm điểm'), findsOneWidget);
+      await tester.tap(find.text('Chấm điểm'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.tap(find.byTooltip('4 sao'));
+      await tester.pump();
+      expect(find.text('4/5 sao'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Lưu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final cardFourFinder = find.descendant(
+        of: find.byType(SavedThumbnailCard),
+        matching: find.textContaining('4/5'),
+      );
+      for (var i = 0; i < 20 && cardFourFinder.evaluate().isEmpty; i++) {
+        await settle(tester, ticks: 2);
+      }
+      expect(cardFourFinder, findsOneWidget);
+      final savedOne = await tester.runAsync(() => SubtitleStore.load('rate-1'));
+      expect(savedOne!.rating, 4);
+      final bms1 = await tester.runAsync(Bookmarks.load);
+      expect(
+        bms1!.firstWhere((b) => b.url == 'https://phim.example/one').rating,
+        4,
+      );
+
+      // 2) Filter 4 ★ shows Phim Một and hides unrated Phim Hai.
+      await tester.tap(find.byTooltip('Lọc & sắp xếp theo điểm sao'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<String>, '4 ★'),
+        warnIfMissed: false,
+      );
+      await settle(tester);
+
+      expect(find.text('Phim Một'), findsOneWidget);
+      expect(find.text('Phim Hai'), findsNothing);
+
+      // Reset rating filter & sort high-to-low puts 4/5 Phim Một first (column 0 in 2-col grid).
+      await tester.tap(find.byTooltip('Lọc & sắp xếp theo điểm sao'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<String>, 'Tất cả điểm'),
+        warnIfMissed: false,
+      );
+      await settle(tester);
+
+      await tester.tap(find.byTooltip('Lọc & sắp xếp theo điểm sao'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(
+          CheckedPopupMenuItem<String>,
+          'Sắp xếp: Điểm cao → thấp',
+        ),
+        warnIfMissed: false,
+      );
+      await settle(tester);
+
+      final dxOne = tester.getTopLeft(find.text('Phim Một')).dx;
+      final dxTwo = tester.getTopLeft(find.text('Phim Hai')).dx;
+      expect(dxOne, lessThan(dxTwo));
+
+      // 3) Batch rate all entries 5 stars via selection bar.
+      await tester.tap(find.byTooltip('Chọn nhiều'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Chọn tất cả'));
+      await tester.pump();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byTooltip('Thêm'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      await tester.tap(find.text('Chấm điểm hàng loạt…'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byTooltip('5 sao'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Lưu'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final cardFiveFinder = find.descendant(
+        of: find.byType(SavedThumbnailCard),
+        matching: find.textContaining('5/5'),
+      );
+      for (var i = 0; i < 20 && cardFiveFinder.evaluate().length < 2; i++) {
+        await settle(tester, ticks: 2);
+      }
+      expect(cardFiveFinder, findsNWidgets(2));
+      expect(
+        (await tester.runAsync(() => SubtitleStore.load('rate-2')))!.rating,
+        5,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     },
   );
 }
