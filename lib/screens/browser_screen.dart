@@ -71,7 +71,7 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   final _tabs = BrowserTabs(homeUrl: kHomePage);
-  final _activatedTabs = <int>{};
+  final _live = LiveTabs();
   final _pages = <int, GlobalKey<_BrowserTabViewState>>{};
   bool _disposing = false;
   bool _restored = false;
@@ -112,6 +112,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
     unawaited(_restoreTabs());
     openPageRequest.addListener(_openRequested);
     openPagesRequest.addListener(_openManyRequested);
+    ActiveWork.all.addListener(_watchWorks);
+    _watchWorks();
   }
 
   void _openManyRequested() {
@@ -169,7 +171,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void _closeTab(int id) {
     if (_disposing) return;
     _tabs.close(id);
-    _activatedTabs.remove(id);
     _pages.remove(id);
   }
 
@@ -182,12 +183,43 @@ class _BrowserScreenState extends State<BrowserScreen> {
     );
   }
 
+  bool _hasWork(int id) => _pages[id]?.currentState?._session != null;
+
+  final _watched = <SubtitleSession>{};
+
+  void _watchWorks() {
+    final now = {for (final w in ActiveWork.all.value) w.session};
+    for (final s in _watched.difference(now)) {
+      s.removeListener(_updateWork);
+    }
+    for (final s in now.difference(_watched)) {
+      s.addListener(_updateWork);
+    }
+    _watched
+      ..clear()
+      ..addAll(now);
+    _updateWork();
+  }
+
   void _updateWork() {
     if (_disposing) return;
     KeepAwake.hold(
       this,
-      _pages.values.any((key) => KeepAwake.needed(key.currentState?._session)),
+      // Also the films whose tab sleeps or was closed.
+      _watched.any(KeepAwake.needed) ||
+          _pages.values.any(
+            (key) => KeepAwake.needed(key.currentState?._session),
+          ),
     );
+    // A film that has begun no longer needs its page: the next one waiting
+    // in the background may load.
+    if (_tabs.tabs.any((t) => !t.restored && !_live.isLive(t.id)) &&
+        _tabs.tabs.any(
+          (t) =>
+              t.id != _tabs.selected.id && _live.isLive(t.id) && _hasWork(t.id),
+        )) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _changed());
+    }
   }
 
   @override
@@ -196,6 +228,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _keepTabs?.cancel();
     openPageRequest.removeListener(_openRequested);
     openPagesRequest.removeListener(_openManyRequested);
+    ActiveWork.all.removeListener(_watchWorks);
+    for (final s in _watched) {
+      s.removeListener(_updateWork);
+    }
     _tabs.dispose();
     KeepAwake.hold(this, false);
     super.dispose();
@@ -204,12 +240,21 @@ class _BrowserScreenState extends State<BrowserScreen> {
   @override
   Widget build(BuildContext context) {
     final selectedId = _tabs.selected.id;
-    _activatedTabs.add(selectedId);
-    _activatedTabs.removeWhere((id) => !_tabs.tabs.any((t) => t.id == id));
-    bool shouldMount(BrowserTab tab) =>
-        _activatedTabs.contains(tab.id) ||
-        tab.windowId != null ||
-        !tab.restored;
+    final wasLive = {
+      for (final t in _tabs.tabs)
+        if (_live.isLive(t.id)) t.id,
+    };
+    _live.plan(
+      _tabs.tabs,
+      selectedId,
+      busyElsewhere: _hasWork,
+      waiting: (t) => resumeWaits(t.url) || resumeWaits(t.initialUrl),
+    );
+    // A tab that slept gets a new page when it is opened again.
+    for (final id in wasLive) {
+      if (!_live.isLive(id)) _pages.remove(id);
+    }
+    bool shouldMount(BrowserTab tab) => _live.isLive(tab.id);
     final mountedCount = _tabs.tabs.where(shouldMount).length;
     return PopScope(
       canPop: !_tabs.selected.canGoBack && _tabs.tabs.length == 1,
@@ -397,6 +442,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _armExactLoad(targetUrl, followRedirects: true);
     await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
   }
+
   DateTime _lastBackgroundPause = DateTime(0);
 
   WebVideo? _video;
@@ -408,6 +454,9 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   String _fileSource = '';
   String? _fileStoreId;
   final _sentCues = <(double, String), (double, String)>{};
+
+  /// The session and revision whose lines the page already has.
+  (SubtitleSession, int)? _sentRevision;
   String _notifiedLanguage = '';
 
   /// The page is playing a different video (an advert, the next
@@ -505,8 +554,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     };
     try {
       await _web?.evaluateJavascript(
-        source:
-            'window.__vsubSend && window.__vsubSend(${jsonEncode(msg)});',
+        source: 'window.__vsubSend && window.__vsubSend(${jsonEncode(msg)});',
       );
     } catch (_) {}
     final result = await waiter.future.timeout(
@@ -1581,6 +1629,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   /// Replaces every line the page holds; the page draws them itself.
   void _sendAllCues(List<Cue> cues) {
     _sentCues.clear();
+    _sentRevision = null;
     for (final cue in cues) {
       _sentCues[(cue.start, cue.source)] = (cue.end, cue.text);
     }
@@ -1711,12 +1760,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           'tiếng ${imported.language}'
           '${imported.translateInBackground ? ' (dịch ngầm)' : ''}',
     );
-    _showFileCues(
-      imported.cues,
-      page,
-      imported.language,
-      storeId: targetId,
-    );
+    _showFileCues(imported.cues, page, imported.language, storeId: targetId);
     if (imported.translateInBackground) {
       enqueueImportedSubtitleTranslation(
         targetId,
@@ -1884,7 +1928,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         }
         return;
       }
-      if (!await confirmShortVideoIfNeeded(context, video.duration) || !mounted) {
+      if (!await confirmShortVideoIfNeeded(context, video.duration) ||
+          !mounted) {
         return;
       }
       var cookies = '';
@@ -2011,6 +2056,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _otherVideo = false;
     _canCarryOn = false;
     _sentCues.clear();
+    _sentRevision = null;
     _notifiedLanguage = '';
     widget.onWork();
   }
@@ -2094,8 +2140,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         _session?.applySummaryMetadata(meta);
         final latest = await SubtitleStore.load(id);
         if (latest != null) {
-          final nextTitle =
-              !latest.userTitled && meta.suggestedTitle.isNotEmpty
+          final nextTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty
               ? meta.suggestedTitle
               : latest.title;
           final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
@@ -2194,7 +2239,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final cues = List.of(session.cues);
     final whole = session.hasWholeVideo;
     final language = session.language;
-    final hasAudio = session.audioAvailability.seconds > 0 ||
+    final hasAudio =
+        session.audioAvailability.seconds > 0 ||
         (await RetainedAudioStore.instance.list(
           videoId: session.videoId,
         )).any((a) => a.bytes > 0);
@@ -2265,7 +2311,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       return;
     }
     if (!mounted || session == null || _video?.src != _sessionSrc) return;
-    if (!_hidden) {
+    if (!_hidden && _sentRevision != (session, session.cueRevision)) {
+      _sentRevision = (session, session.cueRevision);
       for (final cue in session.cues) {
         final key = (cue.start, cue.source);
         if (_sentCues[key] != (cue.end, cue.text)) {
@@ -2283,7 +2330,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       toast(context, 'Đã nhận diện ${session.languageNotice}');
     }
     widget.onWork();
-    if (mounted) setState(() {});
+    // A tab behind another is drawn when it is opened.
+    if (mounted && widget.active) setState(() {});
   }
 
   Future<void> _stopSubtitles() async {
@@ -2459,7 +2507,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       final chainActive =
           _redirectChainActive && now.isBefore(_redirectChainUntil);
       final trusted =
-          exactMatch || (chainActive && (fromMain || action.isRedirect == true));
+          exactMatch ||
+          (chainActive && (fromMain || action.isRedirect == true));
       if (action.isForMainFrame && appSettings.blockRedirects) {
         final verdict = decideMainFrameNavigation(
           target: target,
@@ -2510,10 +2559,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
             pageHost.isNotEmpty &&
             siteOf(pageHost) == 'google.com' &&
             target.path == '/url';
-        _armExactLoad(
-          targetUrl,
-          followRedirects: crossSite || googleRedirect,
-        );
+        _armExactLoad(targetUrl, followRedirects: crossSite || googleRedirect);
         unawaited(
           Future<void>(() async {
             if (mounted) await controller.loadUrl(urlRequest: action.request);

@@ -440,6 +440,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   /// Work running elsewhere saves every few seconds: refresh a little
   /// later, not on every save.
   void _changedSoon() {
+    // Behind another tab: everything is read again when it is opened.
+    if (widget.deferHeavy) return;
     _soon ??= Timer(const Duration(seconds: 3), () {
       _soon = null;
       if (mounted) unawaited(_reload(includeVideos: false));
@@ -4854,9 +4856,14 @@ class _SubtitleViewState extends State<_SubtitleView> {
     super.dispose();
   }
 
+  late int _seenVersion = SubtitleStore.versionOf(widget.saved?.id ?? '');
+
   void _onStoreChanged() {
     final id = saved?.id;
     if (id == null) return;
+    final version = SubtitleStore.versionOf(id);
+    if (version == _seenVersion) return;
+    _seenVersion = version;
     unawaited(_refreshFromStore(id));
   }
 

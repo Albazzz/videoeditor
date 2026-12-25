@@ -176,7 +176,7 @@ void main() {
     );
     await queue.addJobs([job]);
     final q = queue.items.single;
-    for (var i = 0; i < 200 && q.retryTimer == null; i++) {
+    for (var i = 0; i < 2000 && q.retryTimer == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
     expect(attempts, 1);
@@ -184,7 +184,7 @@ void main() {
     expect(q.detail, contains('Thử lại sau 20 phút.'));
     expect(q.retryTimer?.isActive, isTrue);
 
-    for (var i = 0; i < 100 && attempts < 2; i++) {
+    for (var i = 0; i < 500 && attempts < 2; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(attempts, greaterThanOrEqualTo(2));

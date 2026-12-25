@@ -64,7 +64,8 @@ class _Worker implements AsrWorker {
     starts.add(at);
     final start = at;
     at += duration;
-    File(path).deleteSync();
+    // The kept audio is read where it lies, never deleted.
+    expect(RetainedAudioStore.holds(path), isTrue);
     if (!emitEvents) return;
     if (beforeEmit != null) {
       unawaited(() async {

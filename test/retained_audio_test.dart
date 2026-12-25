@@ -50,7 +50,8 @@ class _Worker implements AsrWorker {
   @override
   void feed(int gen, String wavPath, {bool last = false}) {
     paths.add(wavPath);
-    File(wavPath).deleteSync(); // Match native worker input ownership.
+    // Match native worker input ownership.
+    if (!RetainedAudioStore.holds(wavPath)) File(wavPath).deleteSync();
     scheduleMicrotask(
       () => controller.add(AsrProgress(gen, base + (last ? 8 : 3), last)),
     );
@@ -169,7 +170,7 @@ void main() {
   });
 
   test(
-    'pipeline gives ASR disposable copies and retains originals after stop',
+    'pipeline lets ASR read the kept audio in place and keeps it after stop',
     () async {
       final worker = _Worker();
       final session = SubtitleSession(
@@ -192,7 +193,8 @@ void main() {
       // Stop returns promptly; retained audio writers finish in the background.
       await session.closeAudio();
       await until(() => Directory('${temp.path}/vsub').listSync().isEmpty);
-      expect(worker.paths.every((path) => path.contains('vsub')), isTrue);
+      expect(worker.paths.every(RetainedAudioStore.holds), isTrue);
+      expect(worker.paths.every((path) => File(path).existsSync()), isTrue);
       final retained = (await store.list()).single;
       expect(retained.bytes, 8 * 32000 + 2 * 44);
       expect(retained.chunks, 2);

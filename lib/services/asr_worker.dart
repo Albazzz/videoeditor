@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import 'crash_trail.dart';
+import 'retained_audio.dart';
 
 const int kSampleRate = 16000;
 
@@ -157,11 +158,13 @@ class AsrWorker {
   void reset(int gen, double baseSec) =>
       _toWorker.send({'type': 'reset', 'gen': gen, 'base': baseSec});
 
-  /// Queues a 16 kHz mono 16-bit WAV chunk. The worker deletes the file.
+  /// Queues a 16 kHz mono 16-bit WAV chunk. The worker deletes the file,
+  /// except one of the kept audio, which it only reads.
   void feed(int gen, String wavPath, {bool last = false}) => _toWorker.send({
     'type': 'feed',
     'gen': gen,
     'path': wavPath,
+    'keep': RetainedAudioStore.holds(wavPath),
     'last': last,
   });
 
@@ -330,20 +333,23 @@ void _entry(List<Object?> args) {
     }
     final path = m['path'] as String;
     final file = File(path);
-    if (m['gen'] != gen) {
-      // A seek happened after this chunk was queued.
+    void done() {
+      if (m['keep'] == true) return;
       try {
         file.deleteSync();
       } catch (_) {}
+    }
+
+    if (m['gen'] != gen) {
+      // A seek happened after this chunk was queued.
+      done();
       return;
     }
     final last = m['last'] as bool;
     final working = begin('Nhận dạng giọng nói (sherpa-onnx)');
     try {
       final pcm = readPcm16Wav(file.readAsBytesSync());
-      try {
-        file.deleteSync();
-      } catch (_) {}
+      done();
       final samples = Float32List(carry.length + pcm.length)
         ..setAll(0, carry)
         ..setAll(carry.length, pcm);

@@ -38,6 +38,11 @@ String pageKeyOf(String page) {
 class _Asked {
   final _at = <String, DateTime>{};
   void add(String page) => _at[pageKeyOf(page)] = DateTime.now();
+  bool has(String page) {
+    final at = _at[pageKeyOf(page)];
+    return at != null && DateTime.now().difference(at) < askedPageLasts;
+  }
+
   bool take(String page) {
     final at = _at.remove(pageKeyOf(page));
     return at != null && DateTime.now().difference(at) < askedPageLasts;
@@ -58,6 +63,9 @@ void requestResume(String page) {
 
 /// True once for a page the user asked to carry on.
 bool takeResume(String page) => _resume.take(page);
+
+/// Whether [page] was asked to carry on and has not begun yet.
+bool resumeWaits(String page) => _resume.has(page);
 
 final _restart = _Asked();
 

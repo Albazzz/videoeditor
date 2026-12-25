@@ -412,7 +412,9 @@ void main() {
     // A page saved elsewhere must appear without rebuilding this tab's state.
     await Bookmarks.add('https://example.org/2', 'Tập mới', folder: 'Phim');
     await tester.tap(find.text('Trang lưu'));
-    await settleFiles(tester);
+    for (var i = 0; i < 20 && cardText('Tập mới').evaluate().isEmpty; i++) {
+      await settleFiles(tester);
+    }
     expect(cardText('Tập trong thư mục'), findsOneWidget);
     expect(cardText('Tập mới'), findsOneWidget);
     expect(

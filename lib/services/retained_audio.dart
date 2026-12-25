@@ -416,6 +416,47 @@ class RetainedAudioStore {
     });
   }
 
+  /// True for a file of the kept audio: whoever reads it must not delete it.
+  static bool holds(String path) =>
+      p.split(p.normalize(path)).any(_videoFolder.hasMatch);
+  static final _videoFolder = RegExp(r'^[a-f0-9]{64}$');
+
+  static final _runSizes =
+      <String, ({DateTime modified, int bytes, int chunks})>{};
+
+  /// How much one stretch holds. A film has hundreds of small files, so the
+  /// answer is kept while the folder does not change (adding or removing a
+  /// file does). A folder touched just now may still be written to.
+  static Future<({int bytes, int chunks})> _runSize(Directory run) async {
+    final modified = (await run.stat()).modified;
+    final known = _runSizes[run.path];
+    if (known != null && known.modified == modified) {
+      return (bytes: known.bytes, chunks: known.chunks);
+    }
+    final files = [
+      await for (final file in run.list(followLinks: false))
+        if (file is File && p.extension(file.path) == '.wav') file,
+    ];
+    var bytes = 0, chunks = 0;
+    for (var i = 0; i < files.length; i += 32) {
+      final sizes = await Future.wait([
+        for (final file in files.skip(i).take(32))
+          file.length().then<int?>((n) => n, onError: (Object _) => null),
+      ]);
+      for (final size in sizes) {
+        if (size == null) continue;
+        bytes += size;
+        chunks++;
+      }
+    }
+    if (DateTime.now().difference(modified) > const Duration(minutes: 2)) {
+      _runSizes[run.path] = (modified: modified, bytes: bytes, chunks: chunks);
+    } else {
+      _runSizes.remove(run.path);
+    }
+    return (bytes: bytes, chunks: chunks);
+  }
+
   Future<List<RetainedAudio>> list({
     bool includeHidden = false,
     String? videoId,
@@ -425,7 +466,8 @@ class RetainedAudioStore {
     final summaries = <String, RetainedAudio>{};
     await for (final video in root.list(followLinks: false)) {
       if (video is! Directory ||
-          !RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(video.path))) {
+          !_videoFolder.hasMatch(p.basename(video.path)) ||
+          (videoId != null && p.basename(video.path) != _key(videoId))) {
         continue;
       }
       List<FileSystemEntity> sessions;
@@ -457,18 +499,11 @@ class RetainedAudioStore {
         final hidden = info['hidden'] == true;
         var bytes = 0, chunks = 0;
         try {
-          await for (final file in session.list(
-            recursive: true,
-            followLinks: false,
-          )) {
-            if (file is File && p.extension(file.path) == '.wav') {
-              try {
-                bytes += await file.length();
-                chunks++;
-              } on FileSystemException {
-                /* A writer may be closing or file unreadable. */
-              }
-            }
+          await for (final run in session.list(followLinks: false)) {
+            if (run is! Directory) continue;
+            final size = await _runSize(run);
+            bytes += size.bytes;
+            chunks += size.chunks;
           }
         } on FileSystemException {
           continue;

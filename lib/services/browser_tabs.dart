@@ -5,8 +5,10 @@ class BrowserTab {
   BrowserTab(this.id, this.initialUrl, {this.windowId}) : url = initialUrl;
 
   final int id;
-  final String initialUrl;
-  final int? windowId;
+
+  /// Where its web view starts: the page it was on when it was put to sleep.
+  String initialUrl;
+  int? windowId;
   String url;
   String title = '';
   bool canGoBack = false;
@@ -14,7 +16,87 @@ class BrowserTab {
   /// Opened again from last time: its first load is not a new visit.
   bool restored = false;
 
+  /// Its web view is given up to save memory; the page loads again when
+  /// the tab is opened. One still [waiting] to begin its film loads by
+  /// itself once there is room.
+  void sleep({bool waiting = false}) {
+    initialUrl = url;
+    windowId = null;
+    canGoBack = false;
+    restored = !waiting;
+  }
+
   String get label => title.isNotEmpty ? title : Uri.tryParse(url)?.host ?? url;
+}
+
+/// Which tabs keep a live web view. Each one is a whole browser process on a
+/// phone; past [limit] the tab not looked at for longest sleeps, first those
+/// whose film is already being made (that work goes on without the page),
+/// last those opened to begin one.
+class LiveTabs {
+  LiveTabs({this.limit = 4});
+  final int limit;
+  final _recent = <int>[];
+  final _live = <int>{};
+
+  bool isLive(int id) => _live.contains(id);
+
+  /// Call for every build; [busyElsewhere] tells that a tab's page is no
+  /// longer needed by its film, [waiting] that the film has yet to begin.
+  void plan(
+    List<BrowserTab> tabs,
+    int selected, {
+    required bool Function(int id) busyElsewhere,
+    bool Function(BrowserTab tab)? waiting,
+  }) {
+    int rank(int id) => busyElsewhere(id)
+        ? 0
+        : waiting?.call(tabs.firstWhere((t) => t.id == id)) ?? false
+        ? 2
+        : 1;
+    final byId = {for (final t in tabs) t.id: t};
+    _recent.removeWhere((id) => !byId.containsKey(id));
+    _live.removeWhere((id) => !byId.containsKey(id));
+    _recent
+      ..remove(selected)
+      ..insert(0, selected);
+    _live.add(selected);
+    int age(int id) {
+      final at = _recent.indexOf(id);
+      return at < 0 ? _recent.length : at;
+    }
+
+    bool sleepOne({required bool onlyBusy}) {
+      final all =
+          [
+            for (final id in _live)
+              if (id != selected && (!onlyBusy || busyElsewhere(id))) id,
+          ]..sort((a, b) {
+            final byRank = rank(a).compareTo(rank(b));
+            return byRank != 0 ? byRank : age(b).compareTo(age(a));
+          });
+      if (all.isEmpty) return false;
+      final id = all.first;
+      final isWaiting = rank(id) == 2;
+      _live.remove(id);
+      byId[id]!.sleep(waiting: isWaiting);
+      return true;
+    }
+
+    // A window opened by a page exists already and cannot wait.
+    for (final t in tabs) {
+      if (t.windowId != null) _live.add(t.id);
+    }
+    while (_live.length > limit) {
+      if (!sleepOne(onlyBusy: false)) break;
+    }
+    // Pages opened in the background take the places that are free.
+    for (final t in tabs) {
+      if (_live.contains(t.id) || t.restored) continue;
+      if (_live.length >= limit && !sleepOne(onlyBusy: true)) break;
+      _live.add(t.id);
+    }
+  }
 }
 
 /// Each tab owns a WebView and therefore its own native back/forward stack.

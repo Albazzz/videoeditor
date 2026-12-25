@@ -589,9 +589,7 @@ class SavedSubs implements SubsHeader {
     updated: DateTime.now(),
     cues: cues,
     covered: const [],
-    duration: (previous?.duration ?? 0) > 0
-        ? previous!.duration
-        : duration,
+    duration: (previous?.duration ?? 0) > 0 ? previous!.duration : duration,
     complete: true,
     imported: true,
     pageTitle: previous != null && previous.pageTitle.isNotEmpty
@@ -1037,6 +1035,7 @@ class SubtitleStore {
   /// Tells the lists, and keeps the ready-made list current: an autosave
   /// changes one film, the others need not be looked at again.
   static void _changed({String? id, SubsInfo? info, String? dir}) {
+    if (id != null) _versions[id] = versionOf(id) + 1;
     final list = _cachedSummaries;
     final fresh =
         list != null &&
@@ -1057,6 +1056,12 @@ class SubtitleStore {
     if (fresh) _cachedSummariesAt = changes.value + 1;
     changes.value++;
   }
+
+  static final _versions = <String, int>{};
+
+  /// Grows each time this one entry is written or deleted, for a screen or
+  /// autosave that only cares about one film.
+  static int versionOf(String id) => _versions[id] ?? 0;
 
   static final _infos = <String, (int, SubsInfo)>{};
 
@@ -1290,7 +1295,10 @@ class SubtitleStore {
   /// [restoreBackup]). Title, tags, rating and folder stay. With [fromPage]
   /// the language and summary are found out anew too. Autosaves of work
   /// begun earlier can no longer write here. Null when there is no entry.
-  static Future<SavedSubs?> startOver(String id, {bool fromPage = false}) async {
+  static Future<SavedSubs?> startOver(
+    String id, {
+    bool fromPage = false,
+  }) async {
     final saved = await _serial(id, () async {
       final current = await load(id);
       if (current == null) return null;
@@ -1398,6 +1406,8 @@ class SessionSaver {
   int _savedRevision = -1;
   bool _savedFinished = false;
   double _savedCovered = 0;
+  SavedSubs? _written;
+  int _writtenVersion = -1;
   Timer? _timer;
   bool _closed = false;
 
@@ -1464,7 +1474,11 @@ class SessionSaver {
 
   Future<void> _save() async {
     if (session.cues.isEmpty && session.covered.isEmpty) return;
-    final previous = await SubtitleStore.load(id);
+    // Read and unpacked again only when someone else wrote to it since.
+    final previous =
+        _written != null && SubtitleStore.versionOf(id) == _writtenVersion
+        ? _written
+        : await SubtitleStore.load(id);
     // Snapshot after the disk lookup so a user revision accepted during that
     // lookup cannot be overwritten by an older background snapshot.
     final cues = List.of(session.cues);
@@ -1476,7 +1490,8 @@ class SessionSaver {
     _savedFinished = finished;
     _savedCovered = coveredSeconds(covered);
     final prevUserTitled = previous?.userTitled ?? false;
-    final aiGeneratedTitle = !prevUserTitled && session.suggestedTitle.isNotEmpty;
+    final aiGeneratedTitle =
+        !prevUserTitled && session.suggestedTitle.isNotEmpty;
     final resolvedTitle = aiGeneratedTitle
         ? session.suggestedTitle
         : (previous?.title.isNotEmpty == true ? previous!.title : title);
@@ -1485,35 +1500,35 @@ class SessionSaver {
       ...session.tags,
       ...extractMovieCodes(resolvedTitle),
     ], const []);
+    final next = SavedSubs(
+      id: id,
+      title: resolvedTitle,
+      page: page,
+      source: source,
+      language: language,
+      updated: DateTime.now(),
+      cues: cues,
+      covered: covered,
+      duration: length > 0 ? length : (previous?.duration ?? 0),
+      filmContext: session.filmContext.isNotEmpty
+          ? session.filmContext
+          : previous?.filmContext ?? '',
+      complete: session.hasWholeVideo || (previous?.complete ?? false),
+      pageTitle: pageTitle.isNotEmpty ? pageTitle : (previous?.pageTitle ?? ''),
+      tags: mergedTags,
+      userTitled: prevUserTitled,
+      aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),
+      replaceCues: previous?.replaceCues ?? false,
+      replaceTags: previous?.replaceTags ?? false,
+      speed: previous?.speed ?? 1,
+      rating: previous?.rating ?? 0,
+    );
     try {
-      await SubtitleStore.save(
-        ifEpoch: _epoch,
-        SavedSubs(
-          id: id,
-          title: resolvedTitle,
-          page: page,
-          source: source,
-          language: language,
-          updated: DateTime.now(),
-          cues: cues,
-          covered: covered,
-          duration: length > 0 ? length : (previous?.duration ?? 0),
-          filmContext: session.filmContext.isNotEmpty
-              ? session.filmContext
-              : previous?.filmContext ?? '',
-          complete: session.hasWholeVideo || (previous?.complete ?? false),
-          pageTitle: pageTitle.isNotEmpty
-              ? pageTitle
-              : (previous?.pageTitle ?? ''),
-          tags: mergedTags,
-          userTitled: prevUserTitled,
-          aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),
-          replaceCues: previous?.replaceCues ?? false,
-          replaceTags: previous?.replaceTags ?? false,
-          speed: previous?.speed ?? 1,
-          rating: previous?.rating ?? 0,
-        ),
-      );
+      final before = SubtitleStore.versionOf(id);
+      await SubtitleStore.save(ifEpoch: _epoch, next);
+      final after = SubtitleStore.versionOf(id);
+      _written = after == before + 1 ? next : null;
+      _writtenVersion = after;
     } catch (e) {
       AppLog.e('phụ đề', 'Chưa lưu được kết quả: $e');
       rethrow;

@@ -265,7 +265,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     String pageUrl, {
     String suggestedTitle,
     List<String> suggestedTags,
-  })? onAiMetadataApplied;
+  })?
+  onAiMetadataApplied;
 
   void seedTitleTags(String title) {
     final codes = extractMovieCodes(title);
@@ -288,11 +289,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       final hook = onAiMetadataApplied;
       if (hook != null) {
         unawaited(
-          hook(
-            audioPage,
-            suggestedTitle: suggestedTitle,
-            suggestedTags: tags,
-          ),
+          hook(audioPage, suggestedTitle: suggestedTitle, suggestedTags: tags),
         );
       }
     }
@@ -302,6 +299,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     final meta = parseFilmSummaryMetadata(raw, fallbackTitle: audioTitle);
     applySummaryMetadata(meta);
   }
+
   bool _planning = false, _writingContext = false;
   bool _summedEarly = false, _earlyFailed = false;
   bool awaitingApproval = false;
@@ -933,9 +931,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Everything is heard and summed up; only the user's "Duyệt" is missing.
   bool get waitingOnlyForUser =>
-      !_disposed &&
-      !stopped &&
-      activity == SessionActivity.awaitingApproval;
+      !_disposed && !stopped && activity == SessionActivity.awaitingApproval;
 
   bool get canFetchMissingAudio =>
       !_disposed &&
@@ -1666,23 +1662,23 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (r.pending > 0 || waitingTranslation >= 160) return;
     final chunks = r.retained!;
     if (r.nextChunk >= chunks.length) return;
-    final index = r.nextChunk++;
-    final chunk = chunks[index];
+    final chunk = chunks[r.nextChunk++];
     r.pending++;
     _chunksFed++;
     r.lastSent = r.nextChunk == chunks.length;
+    // Read where it lies: copying a whole film first wrote 230 MB for
+    // nothing. The lease keeps the file while this session lives.
     unawaited(() async {
-      try {
-        final working = await chunk.file.copy(
-          p.join(r.dir!.path, chunkName(index)),
+      final there = await chunk.file.exists().catchError((Object _) => false);
+      if (!_owns(r)) return;
+      if (there) {
+        r.worker!.feed(r.gen, chunk.file.path, last: r.lastSent);
+      } else {
+        needsAudioSource = true;
+        _fail(
+          'Không đọc được âm thanh đã lưu: thiếu ${p.basename(chunk.file.path)}',
+          StackTrace.current,
         );
-        if (!_owns(r)) return;
-        r.worker!.feed(r.gen, working.path, last: r.lastSent);
-      } catch (e, st) {
-        if (_owns(r)) {
-          needsAudioSource = true;
-          _fail('Không đọc được âm thanh đã lưu: $e', st);
-        }
       }
     }());
   }

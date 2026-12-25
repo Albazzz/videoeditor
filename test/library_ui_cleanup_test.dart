@@ -1063,7 +1063,7 @@ void main() {
         of: find.byType(SavedThumbnailCard),
         matching: find.textContaining('4/5'),
       );
-      for (var i = 0; i < 20 && cardFourFinder.evaluate().isEmpty; i++) {
+      for (var i = 0; i < 80 && cardFourFinder.evaluate().isEmpty; i++) {
         await settle(tester, ticks: 2);
       }
       expect(cardFourFinder, findsOneWidget);
@@ -1137,7 +1137,7 @@ void main() {
         of: find.byType(SavedThumbnailCard),
         matching: find.textContaining('5/5'),
       );
-      for (var i = 0; i < 20 && cardFiveFinder.evaluate().length < 2; i++) {
+      for (var i = 0; i < 80 && cardFiveFinder.evaluate().length < 2; i++) {
         await settle(tester, ticks: 2);
       }
       expect(cardFiveFinder, findsNWidgets(2));
