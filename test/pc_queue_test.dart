@@ -139,7 +139,7 @@ void main() {
 
     queue.atOnce = 0; // only the bookkeeping of starting over
     await queue.again('film-9', mode: PcRunMode.redo);
-    expect(await SubtitleStore.load('film-9'), isNull);
+    expect((await SubtitleStore.load('film-9'))!.cues, isEmpty);
     expect(q.mode, PcRunMode.redo);
     expect(q.state, PcJobState.queued);
   });

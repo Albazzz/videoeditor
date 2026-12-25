@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'subtitle_session.dart';
 import 'subtitle_store.dart';
 import 'keep_awake.dart';
+import 'open_page.dart';
 import 'app_log.dart';
 import 'background_subtitles.dart';
 import 'bookmarks.dart';
@@ -94,7 +95,7 @@ class ActiveWork {
       if (emptyNoAudio) {
         final onDisk = await SubtitleStore.load(id);
         if (onDisk == null || onDisk.cues.isEmpty) {
-          await SubtitleStore.delete(id);
+          await SubtitleStore.dropEmpty(id);
         }
       }
       // Ngoại lệ E4: giữ nguyên thư mục đã xếp khi hoàn tất thay vì tự xoá về gốc.
@@ -298,9 +299,17 @@ class ActiveWork {
 
   static final _unfinished = <String, StoppedWork>{};
 
+  /// Films that can be found again after the app was closed: on the web, in
+  /// the cloud, on the computer, or a file of the library. Hidden videos
+  /// are never written down.
+  bool get _canRemember =>
+      !hidden &&
+      (_page.startsWith('http') || isMediaPage(_page) || id.startsWith('file:'));
+  String get _page => saver?.page ?? '';
+
   static void _noteUnfinished(ActiveWork work) {
-    final page = work.saver?.page ?? '';
-    if (work.hidden || !page.startsWith('http')) return;
+    final page = work._page;
+    if (!work._canRemember) return;
     _unfinished[work.id] = StoppedWork(
       id: work.id,
       title: work.title,
@@ -398,9 +407,7 @@ class ActiveWork {
     );
     for (final work in works) {
       final session = work.session;
-      if (!work.hidden && (work.saver?.page ?? '').startsWith('http')) {
-        _noteUnfinished(work);
-      }
+      _noteUnfinished(work);
       session.requestStop();
       try {
         await (() async {
@@ -417,7 +424,7 @@ class ActiveWork {
       KeepAwake.hold(work, false);
       BackgroundSubtitles.instance.cancel(session);
       final page = work.saver?.page ?? '';
-      if (!work.hidden && page.startsWith('http')) {
+      if (work._canRemember) {
         _pausedForResume.add(work.id);
         stopped.value = List.unmodifiable([
           StoppedWork(
@@ -513,7 +520,7 @@ class ActiveWork {
             try {
               final onDisk = await SubtitleStore.load(work.id);
               if (onDisk == null || onDisk.cues.isEmpty) {
-                await SubtitleStore.delete(work.id);
+                await SubtitleStore.dropEmpty(work.id);
               }
             } catch (_) {
               // Headless unit tests without SubtitleStore path override may lack
@@ -541,7 +548,7 @@ class ActiveWork {
   /// Removes this session and shows another tab's work if any remains.
   static void _remember(ActiveWork work) {
     final page = work.saver?.page ?? '';
-    if (work.hidden || !page.startsWith('http')) return;
+    if (!work._canRemember) return;
     final s = work.session;
     final percent = s.duration > 0
         ? ' · ${(coveredSeconds(s.covered) / s.duration * 100).clamp(0, 100).round()}%'

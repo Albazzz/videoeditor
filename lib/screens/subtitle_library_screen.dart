@@ -66,8 +66,8 @@ Future<bool> restartSubtitles(
     builder: (ctx) => AlertDialog(
       title: const Text('Làm lại từ đầu?'),
       content: Text(
-        'Xoá $lines dòng phụ đề của "$name" rồi nghe và dịch lại '
-        'từ đầu khi phim chạy trên trang.\n\n'
+        'Nghe và dịch lại "$name" từ đầu khi phim chạy trên trang. '
+        '$lines dòng cũ được cất riêng, có thể khôi phục.\n\n'
         'Chỉ muốn dịch lại câu sai thì dùng "Dịch lại"; còn thiếu đoạn thì '
         'dùng "Làm tiếp".',
       ),
@@ -85,7 +85,7 @@ Future<bool> restartSubtitles(
   );
   if (ok != true) return false;
   await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-  await SubtitleStore.delete(s.id);
+  await SubtitleStore.startOver(s.id, fromPage: true);
   ActiveWork.forgetStopped(s.id);
   requestRestart(s.page);
   if (context.mounted) {
@@ -1232,17 +1232,50 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     )) {
       return;
     }
+    var kept = 0;
     for (final info in eligible) {
       await ActiveWork.stop(ActiveWork.find(info.id)?.session);
-      final latest = await SubtitleStore.load(info.id);
-      if (latest == null || !mounted) continue;
-      await SubtitleStore.save(latest.forRelisten());
-      if (mounted) await _resume(info);
+      if (!mounted) return;
+      if (!await _relistenOne(info)) kept++;
     }
     if (mounted) {
       setState(_picked.clear);
+      if (kept > 0) {
+        toast(context, '$kept phim chưa nghe lại được, giữ nguyên phụ đề cũ');
+      }
       await _reload(includeVideos: false);
     }
+  }
+
+  /// Hears one film again from its kept audio. When the work cannot begin
+  /// the old lines come back at once. True when it began.
+  Future<bool> _relistenOne(SubsInfo info) async {
+    if (await SubtitleStore.startOver(info.id) == null) return false;
+    SubtitleResumeResult? result;
+    if (mounted) {
+      result = await resumeStoredSubtitles(
+        context,
+        info.id,
+        openSource: false,
+      );
+    }
+    if (result == SubtitleResumeResult.started ||
+        result == SubtitleResumeResult.alreadyRunning) {
+      return true;
+    }
+    await SubtitleStore.restoreBackup(info.id);
+    return false;
+  }
+
+  Future<void> _restoreOldLines(String id) async {
+    await ActiveWork.stop(ActiveWork.find(id)?.session);
+    final done = await SubtitleStore.restoreBackup(id);
+    if (!mounted) return;
+    toast(
+      context,
+      done ? 'Đã khôi phục phụ đề cũ' : 'Không còn bản cũ để khôi phục',
+    );
+    await _reload(includeVideos: false);
   }
 
   Future<void> _openQuickRedoSheet(
@@ -1265,14 +1298,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }.toList();
     if (retranslateTargets.isEmpty &&
         relistenTargets.isEmpty &&
-        openUrls.isEmpty) {
-      toast(context, 'Không có mục nào phù hợp để làm lại');
+        openUrls.isEmpty &&
+        !(targets.length == 1 &&
+            await SubtitleStore.backupOf(targets.single.id) != null)) {
+      if (mounted) toast(context, 'Không có mục nào phù hợp để làm lại');
       return;
     }
     final relistenBytes = relistenTargets.fold<int>(
       0,
       (sum, s) => sum + (_audio[s.id] ?? 0),
     );
+    final backup = targets.length == 1
+        ? await SubtitleStore.backupOf(targets.single.id)
+        : null;
+    if (!mounted) return;
     final countLabel = targets.isNotEmpty
         ? '${targets.length} phụ đề'
         : '${saved.length} trang';
@@ -1346,6 +1385,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                     ? null
                     : () => Navigator.pop(ctx, 'fresh'),
               ),
+              if (backup != null)
+                ListTile(
+                  leading: const Icon(Icons.restore),
+                  title: const Text('Khôi phục phụ đề cũ'),
+                  subtitle: Text(
+                    '${backup.cues.length} câu trước lần làm lại gần nhất',
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'restore'),
+                ),
               const SizedBox(height: 8),
             ],
           ),
@@ -1366,6 +1414,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       case 'relisten':
         await _relistenMany(relistenTargets);
+      case 'restore':
+        await _restoreOldLines(targets.single.id);
       case 'fresh':
         if (targets.length == 1 && _canOpen(targets.single.page)) {
           if (await restartSubtitles(
@@ -1384,13 +1434,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             final ok = await confirmMany(
               context,
               'Làm lại từ đầu ${resetTargets.length} phim?',
-              'Xoá phụ đề đã lưu của các phim đã chọn và mở trang để làm lại từ đầu?',
+              'Mở trang của các phim đã chọn để làm lại từ đầu. Phụ đề cũ được cất riêng, có thể khôi phục.',
               action: 'Làm lại',
             );
             if (ok != true || !mounted) return;
             for (final s in resetTargets) {
               await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-              await SubtitleStore.delete(s.id);
+              await SubtitleStore.startOver(s.id, fromPage: true);
               ActiveWork.forgetStopped(s.id);
             }
           }
@@ -1410,17 +1460,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       uiContext,
       'Nhận dạng lại từ âm thanh đã lưu?',
       'Giữ nguyên ${_size(_audio[info.id] ?? 0)} âm thanh đã lưu của "${_name(info)}" '
-          'và nghe nhận dạng lại từ đầu, không tải lại âm thanh từ web.',
+          'và nghe nhận dạng lại từ đầu, không tải lại âm thanh từ web. '
+          'Phụ đề cũ được cất riêng, có thể khôi phục.',
     )) {
       return false;
     }
     await ActiveWork.stop(ActiveWork.find(info.id)?.session);
-    final latest = await SubtitleStore.load(info.id);
-    if (latest == null || !mounted) return false;
-    await SubtitleStore.save(latest.forRelisten());
-    if (mounted) await _resume(info);
-    if (mounted) await _reload(includeVideos: false);
-    return true;
+    final started = await _relistenOne(info);
+    if (!mounted) return started;
+    if (!started) toast(context, 'Chưa nghe lại được, giữ nguyên phụ đề cũ');
+    await _reload(includeVideos: false);
+    return started;
   }
 
   Future<void> _webAction(SubsInfo s, String action) async {
@@ -2019,27 +2069,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           toast(context, 'Các phụ đề đã chọn không còn gì để làm tiếp');
           return;
         }
-        final pages = <String>[];
-        for (final s in eligible) {
-          if (!mounted) return;
-          final result = await resumeStoredSubtitles(
-            context,
-            s.id,
-            openSource: false,
-          );
-          if (result == SubtitleResumeResult.needsSource && _canOpen(s.page)) {
-            pages.add(s.page);
-          }
-        }
-        if (pages.isNotEmpty) {
-          requestResumeAll(pages);
-          if (mounted) {
-            toast(
-              context,
-              '${pages.length} trang còn thiếu âm thanh; các video có dữ liệu được làm tiếp trong app',
-            );
-          }
-        }
+        await resumeManySubtitles(context, [
+          for (final s in eligible) (id: s.id, page: s.page),
+        ]);
       case 'stop':
         final running = [
           for (final s in chosen) ?ActiveWork.find(s.id)?.session,
@@ -2477,7 +2509,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       source: '',
       language: imported.language,
       cues: imported.cues,
-      duration: imported.cues.isEmpty ? 0 : imported.cues.last.end,
       pageTitle: entry?.title ?? '',
       previous: existing,
       preserveContext: false,
@@ -4891,10 +4922,21 @@ class _SubtitleViewState extends State<_SubtitleView> {
       lines: 2,
     );
     if (text == null || text.isEmpty || text == c.text) return;
+    // The film may still be made: lines arrived while the box was open.
+    final at = i < cues.length && _sameLine(cues[i], c)
+        ? i
+        : cues.indexWhere((x) => _sameLine(x, c));
+    if (at < 0) {
+      if (mounted) toast(context, 'Dòng này vừa thay đổi, hãy mở lại để sửa');
+      return;
+    }
     final next = List.of(cues)
-      ..[i] = Cue(start: c.start, end: c.end, text: text, source: c.source);
+      ..[at] = Cue(start: c.start, end: c.end, text: text, source: c.source);
     await _storeCues(next);
   }
+
+  static bool _sameLine(Cue a, Cue b) =>
+      a.start == b.start && a.end == b.end && a.source == b.source;
 
   Future<void> _storeCues(List<Cue> next) async {
     if (saved case final SavedSubs s) {
@@ -5844,21 +5886,11 @@ class _StoppedCards extends StatelessWidget {
                     TextButton.icon(
                       icon: const Icon(Icons.play_arrow),
                       label: const Text('Làm tiếp tất cả'),
-                      onPressed: () {
-                        final pages = [
-                          for (final w in works)
-                            if (w.page.startsWith('http')) w.page,
-                        ];
-                        for (final w in List.of(works)) {
-                          ActiveWork.forgetStopped(w.id);
-                        }
-                        requestResumeAll(pages);
-                        toast(
-                          context,
-                          'Mở ${pages.length} trang, mỗi phim làm tiếp khi chạy '
-                          'trong tab của nó',
-                        );
-                      },
+                      onPressed: () => unawaited(
+                        resumeManySubtitles(context, [
+                          for (final w in works) (id: w.id, page: w.page),
+                        ]),
+                      ),
                     ),
                   ],
                 ),

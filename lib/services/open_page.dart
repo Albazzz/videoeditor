@@ -22,33 +22,54 @@ void requestOpenPage(String url) {
   openPageRequest.value = url;
 }
 
-final _resume = <String>{};
+/// A page's address without the part after # ("#t=30"), except a
+/// route ("#/tap-2", "#!/ep/2"), which names another video.
+String pageKeyOf(String page) {
+  if (isMediaPage(page)) return page;
+  final uri = Uri.tryParse(page);
+  if (uri == null) return page;
+  final f = uri.fragment;
+  if (f.startsWith('/') || f.startsWith('!')) return uri.toString();
+  return uri.removeFragment().toString();
+}
 
-String _resumeKey(String page) => isMediaPage(page)
-    ? page
-    : Uri.tryParse(page)?.removeFragment().toString() ?? page;
+/// What the user asked for a page, until its video plays. Forgotten after a
+/// while: a page opened much later is only being watched.
+class _Asked {
+  final _at = <String, DateTime>{};
+  void add(String page) => _at[pageKeyOf(page)] = DateTime.now();
+  bool take(String page) {
+    final at = _at.remove(pageKeyOf(page));
+    return at != null && DateTime.now().difference(at) < askedPageLasts;
+  }
+}
+
+@visibleForTesting
+Duration askedPageLasts = const Duration(hours: 2);
+
+final _resume = _Asked();
 
 /// "Làm tiếp" from the subtitle store: open the page and carry on making
 /// subtitles once its video plays (the browser asks [takeResume]).
 void requestResume(String page) {
-  _resume.add(_resumeKey(page));
+  _resume.add(page);
   requestOpenPage(page);
 }
 
 /// True once for a page the user asked to carry on.
-bool takeResume(String page) => _resume.remove(_resumeKey(page));
+bool takeResume(String page) => _resume.take(page);
 
-final _restart = <String>{};
+final _restart = _Asked();
 
 /// "Làm lại từ đầu": like [requestResume], after the old subtitles were
-/// deleted; the page also stops showing the old lines it may still have.
+/// put aside; the page also stops showing the old lines it may still have.
 void requestRestart(String page) {
-  _restart.add(_resumeKey(page));
+  _restart.add(page);
   requestResume(page);
 }
 
 /// True once for a page whose subtitles start over.
-bool takeRestart(String page) => _restart.remove(_resumeKey(page));
+bool takeRestart(String page) => _restart.take(page);
 
 /// Several pages at once (picked in a list): the first opens in front,
 /// the others in background tabs.
@@ -68,7 +89,7 @@ void requestOpenPages(List<String> urls) {
 /// carries on once its film plays there.
 void requestResumeAll(List<String> pages) {
   for (final page in pages) {
-    _resume.add(_resumeKey(page));
+    _resume.add(page);
   }
   requestOpenPages(pages);
 }

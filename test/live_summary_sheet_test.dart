@@ -178,7 +178,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Initially waiting (< 5 min: 150s = 2.5 minutes).
-    expect(find.text('Đang chờ đủ lời thoại (2.5/5 phút)'), findsOneWidget);
+    expect(find.text('Tóm tắt khi nghe hết phim · đã nghe 2.5 phút'), findsOneWidget);
     expect(find.text('Tóm tắt ngay'), findsOneWidget);
 
     // Tapping Tóm tắt ngay updates the sheet in-place without closing it.

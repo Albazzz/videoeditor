@@ -303,6 +303,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     applySummaryMetadata(meta);
   }
   bool _planning = false, _writingContext = false;
+  bool _summedEarly = false, _earlyFailed = false;
   bool awaitingApproval = false;
   bool get _holdTranslation =>
       (_planning && filmContext.isEmpty) || awaitingApproval;
@@ -375,7 +376,14 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       if (text.trim().isEmpty) throw StateError('Trống');
       _applySummaryOutput(text);
       summaryModelUsed = exec.model;
-      _planning = false;
+      if (_planning && _requireApproval) {
+        // Asked for before the film was heard to the end: still approved
+        // first, and replaced by the whole film's summary if it is not.
+        _summedEarly = true;
+        awaitingApproval = true;
+      } else {
+        _planning = false;
+      }
       cueRevision++;
     } catch (e) {
       if (_disposed || stopped) return;
@@ -414,7 +422,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       }
       cueRevision++;
     }
-    _set('Đang dịch phụ đề…');
+    // Lines are queued before anyone is told: with nothing waiting the work
+    // would look done for a moment, and the computer would close it.
+    status = 'Đang dịch phụ đề…';
     _retranslate();
     notifyListeners();
   }
@@ -575,17 +585,23 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Minutes heard before an early summary (see [AppSettings.earlySummary]).
+  static const earlySummaryMinutes = 5.0;
+
   void _planFilm({bool finalPass = false}) {
-    if (!_planning ||
-        _writingContext ||
+    if (!_planning || _writingContext || stopped || _disposed) return;
+    // Normally the whole film is fetched and heard first, then summed up
+    // once. With an early summary the first minutes are summed up for
+    // approval while the rest is still being heard; when nobody has approved
+    // it by the end, the whole film's summary takes its place.
+    if (finalPass) {
+      if (awaitingApproval && !_summedEarly) return;
+    } else if (!appSettings.earlySummary ||
         awaitingApproval ||
-        stopped ||
-        _disposed) {
+        _earlyFailed ||
+        recognizedSpeechMinutes < earlySummaryMinutes) {
       return;
     }
-    // Wait until audio download and full speech recognition have completed
-    // before summarizing and translating.
-    if (!finalPass) return;
     if (cues.isEmpty) {
       _planning = false;
       return;
@@ -620,7 +636,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         _applySummaryOutput(text);
         summaryModelUsed = exec.model;
         cueRevision++;
-        _planning = false;
+        _summedEarly = !finalPass && _requireApproval;
+        _planning = _summedEarly;
         if (_requireApproval) {
           awaitingApproval = true;
           _elapsed.stop();
@@ -630,6 +647,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         }
       } catch (e) {
         if (!_planning || _disposed || stopped) return;
+        // Too little to go on yet: the whole film is summed up at the end.
+        if (!finalPass) {
+          _earlyFailed = true;
+          return;
+        }
         _planning = false;
         if (_requireApproval) {
           awaitingApproval = true;
@@ -878,7 +900,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_writingContext || _audioTask != null) {
       return SessionActivity.working;
     }
-    if (awaitingApproval) return SessionActivity.awaitingApproval;
+    if (awaitingApproval && _runs.isEmpty) {
+      return SessionActivity.awaitingApproval;
+    }
     if ((finished || needsAudioSource) &&
         waitingTranslation == 0 &&
         (_prepareError != null || _failedTranslations.isNotEmpty)) {
@@ -906,6 +930,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         ? SessionActivity.stuck
         : SessionActivity.working;
   }
+
+  /// Everything is heard and summed up; only the user's "Duyệt" is missing.
+  bool get waitingOnlyForUser =>
+      !_disposed &&
+      !stopped &&
+      activity == SessionActivity.awaitingApproval;
 
   bool get canFetchMissingAudio =>
       !_disposed &&
@@ -2192,7 +2222,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
             : awaitingApproval
             ? 'Đã tóm tắt xong — chờ bạn duyệt bối cảnh để dịch'
             : _holdTranslation
-            ? 'Đợi tải và nhận dạng hết mới tóm tắt và dịch'
+            ? appSettings.earlySummary && !_earlyFailed
+                  ? 'Đợi nghe đủ ${earlySummaryMinutes.round()} phút để tóm tắt và dịch'
+                  : 'Đợi tải và nhận dạng hết mới tóm tắt và dịch'
             : translationDetail,
       ),
     ];

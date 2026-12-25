@@ -394,8 +394,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
           SwitchListTile(
             title: const Text('Tóm tắt phim trước khi dịch'),
             subtitle: const Text(
-              'Đợi tải hết âm thanh và nhận dạng xong toàn bộ lời thoại, '
-              'tóm tắt bối cảnh & nội dung phim rồi mới dịch.',
+              'Tóm tắt bối cảnh, nội dung và xưng hô của phim từ lời thoại '
+              'rồi mới dịch.',
             ),
             value: appSettings.filmPlanning,
             onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
@@ -409,6 +409,16 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
               ),
               value: appSettings.contextApproval,
               onChanged: (v) => appSettings.setAiOption('contextApproval', v),
+            ),
+            SwitchListTile(
+              title: const Text('Tóm tắt sớm sau 5 phút lời thoại'),
+              subtitle: const Text(
+                'Có câu dịch sớm hơn vì không đợi nghe hết phim, nhưng tóm '
+                'tắt chỉ biết đoạn đầu. Nghe xong mà bạn chưa duyệt thì tóm '
+                'tắt lại theo cả phim.',
+              ),
+              value: appSettings.earlySummary,
+              onChanged: (v) => appSettings.setAiOption('earlySummary', v),
             ),
             ListTile(
               leading: const Icon(Icons.auto_awesome_outlined),

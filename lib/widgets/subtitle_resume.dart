@@ -23,6 +23,7 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
   SubtitleResume? service,
   bool hidden = false,
   Future<void> Function(SubtitleSession)? onSave,
+  bool quiet = false,
 }) async {
   try {
     unawaited(BackgroundSubtitles.instance.requestNativeTask());
@@ -32,7 +33,7 @@ Future<SubtitleResumeResult?> resumeSavedSubtitles(
       hidden: hidden,
       onSave: onSave,
     );
-    if (!context.mounted) return result;
+    if (!context.mounted || quiet) return result;
     switch (result) {
       case SubtitleResumeResult.started:
         final notice = ActiveWork.find(saved.id)?.session.linkNotice ?? '';
@@ -99,6 +100,7 @@ Future<SubtitleResumeResult?> resumeStoredSubtitles(
   bool openSource = true,
   RetainedAudioStore? audioStore,
   bool includeHidden = false,
+  bool quiet = false,
 }) async {
   try {
     await ActiveWork.waitForAudio(id);
@@ -152,6 +154,7 @@ Future<SubtitleResumeResult?> resumeStoredSubtitles(
       context,
       saved,
       openSource: openSource,
+      quiet: quiet,
       service: audioStore == null ? null : SubtitleResume(audio: audioStore),
       hidden: hidden,
       onSave: item == null
@@ -170,4 +173,46 @@ Future<SubtitleResumeResult?> resumeStoredSubtitles(
     if (context.mounted) toast(context, 'Chưa đọc được dữ liệu đã lưu: $e');
     return null;
   }
+}
+
+/// "Làm tiếp" for several films: each carries on inside the app from what is
+/// kept, and only those still missing audio open their page. Cards of
+/// films that could not start stay where they are.
+Future<void> resumeManySubtitles(
+  BuildContext context,
+  Iterable<({String id, String page})> films, {
+  RetainedAudioStore? audioStore,
+}) async {
+  var started = 0, waiting = 0;
+  final pages = <String>[];
+  for (final film in films.toList()) {
+    if (!context.mounted) return;
+    final result = await resumeStoredSubtitles(
+      context,
+      film.id,
+      openSource: false,
+      quiet: true,
+      audioStore: audioStore,
+    );
+    if (result == SubtitleResumeResult.started) started++;
+    if (result != SubtitleResumeResult.needsSource) continue;
+    final media = isMediaPage(film.page);
+    // The player shows one cloud or computer video at a time.
+    if (film.page.startsWith('http') || (media && !pages.any(isMediaPage))) {
+      pages.add(film.page);
+    } else {
+      waiting++;
+    }
+  }
+  if (pages.isNotEmpty) requestResumeAll(pages);
+  if (!context.mounted) return;
+  toast(
+    context,
+    [
+      if (started > 0) '$started phim làm tiếp trong app',
+      if (pages.isNotEmpty) 'mở ${pages.length} trang còn thiếu âm thanh',
+      if (waiting > 0) '$waiting phim còn chờ',
+      if (started + pages.length + waiting == 0) 'Không còn gì để làm tiếp',
+    ].join(' · '),
+  );
 }

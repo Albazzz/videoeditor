@@ -251,7 +251,8 @@ class PcQueue extends ChangeNotifier
 
   Future<void> _checkAudio() async {
     try {
-      final all = await (audioStore ?? RetainedAudioStore.instance).list();
+      final all = await (audioStore ?? RetainedAudioStore.instance)
+          .list(withAvailability: false);
       _withAudio = {
         for (final a in all)
           if (a.bytes > 0) a.videoId,
@@ -259,11 +260,20 @@ class PcQueue extends ChangeNotifier
     } catch (_) {}
   }
 
-  Future<void> _save() async {
+  Future<void> _saving = Future.value();
+
+  /// One write at a time: they share the temporary file.
+  Future<void> _save() => _saving = _saving.then((_) => _writeQueue());
+
+  Future<void> _writeQueue() async {
     try {
       final f = await _file();
       await f.parent.create(recursive: true);
-      await f.writeAsString(
+      // The old list stays whole until the new one is: a computer switched
+      // off while writing must not lose the queue.
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(
+        flush: true,
         jsonEncode({
           'encrypted': base64Encode(
             await (await _cipher()).seal({
@@ -278,6 +288,15 @@ class PcQueue extends ChangeNotifier
           ),
         }),
       );
+      for (var attempt = 0; ; attempt++) {
+        try {
+          await tmp.rename(f.path);
+          break;
+        } on FileSystemException {
+          if (attempt >= 5) rethrow;
+          await Future<void>.delayed(Duration(milliseconds: 20 << attempt));
+        }
+      }
     } catch (e) {
       AppLog.e('máy tính', 'Không lưu được hàng chờ: $e');
     }
@@ -335,25 +354,19 @@ class PcQueue extends ChangeNotifier
     if (picked.isEmpty) return 0;
     final jobs = [
       for (final item in picked)
-        PcJob(
-          id: item.job.id,
-          page: item.job.page,
-          source: item.job.source,
-          title: item.job.title,
-          pageTitle: item.job.pageTitle,
-          filmContext: mode == 'redo' ? '' : item.job.filmContext,
-          headers: item.job.headers,
-          duration: item.job.duration,
-          language: item.job.language,
-          covered: mode == 'redo' ? const [] : item.job.covered,
-          mode: mode,
-          tags: item.job.tags,
-          userTitled: item.job.userTitled,
-          resummarize: mode == 'redo',
-          replaceTags: mode == 'redo',
-          folder: item.job.folder,
-          thumbnailBase64: item.job.thumbnailBase64,
-        ),
+        mode == 'redo'
+            ? item.job.copyWith(
+                mode: mode,
+                filmContext: '',
+                covered: const [],
+                resummarize: true,
+                replaceTags: true,
+              )
+            : item.job.copyWith(
+                mode: mode,
+                resummarize: false,
+                replaceTags: false,
+              ),
     ];
     _claimedPhoneIds.addAll(picked.map((e) => e.job.id));
     _phoneQueue = _phoneQueue
@@ -368,28 +381,17 @@ class PcQueue extends ChangeNotifier
     for (final rawJob in jobs) {
       final mode = _modeOf(rawJob.mode);
       final job = mode == PcRunMode.redo
-          ? PcJob(
-              id: rawJob.id,
-              page: rawJob.page,
-              source: rawJob.source,
-              title: rawJob.title,
-              pageTitle: rawJob.pageTitle,
+          ? rawJob.copyWith(
               filmContext: '',
-              headers: rawJob.headers,
-              duration: rawJob.duration,
-              language: rawJob.language,
-              mode: rawJob.mode,
-              tags: rawJob.tags,
-              userTitled: rawJob.userTitled,
-              resummarize: rawJob.resummarize,
-              replaceTags: rawJob.replaceTags,
+              covered: const [],
+              cues: const [],
             )
           : rawJob;
       final old = _items[job.id];
       old?.retryTimer?.cancel();
       if (old?.session != null) await _stop(old!);
       if (mode == PcRunMode.redo) {
-        await SubtitleStore.delete(job.id);
+        await SubtitleStore.startOver(job.id, fromPage: true);
         _lines.remove(job.id);
       } else if (job.cues.isNotEmpty) {
         final existing = await SubtitleStore.load(job.id);
@@ -425,6 +427,7 @@ class PcQueue extends ChangeNotifier
             userTitled: job.userTitled || (existing?.userTitled ?? false),
             aiTitled: existing?.aiTitled ?? false,
             rating: existing?.rating ?? 0,
+            speed: existing?.speed ?? 1,
           ),
         );
         _lines[job.id] = job.cues.length;
@@ -584,7 +587,14 @@ class PcQueue extends ChangeNotifier
     if (_items[id] != q) return;
     final saved = await SubtitleStore.load(id);
     if (_items[id] != q) return;
-    if (saved != null) _lines[id] = saved.cues.length;
+    if (saved != null && saved.cues.isEmpty) {
+      if (await SubtitleStore.restoreBackup(id)) {
+        _lines[id] = (await SubtitleStore.load(id))?.cues.length ?? 0;
+      }
+      if (_items[id] != q) return;
+    } else if (saved != null) {
+      _lines[id] = saved.cues.length;
+    }
     q
       ..state = PcJobState.failed
       ..detail = 'Đã dừng (bấm Làm tiếp hoặc Làm lại từ đầu)';
@@ -608,20 +618,15 @@ class PcQueue extends ChangeNotifier
     if (q.session != null) await _stop(q);
     if (_items[id] != q) return;
     if (mode == PcRunMode.redo) {
-      await SubtitleStore.delete(id);
+      await SubtitleStore.startOver(id, fromPage: true);
       _lines.remove(id);
-      q.job = PcJob(
-        id: q.job.id,
-        page: q.job.page,
-        source: q.job.source,
-        title: q.job.title,
-        pageTitle: q.job.pageTitle,
+      q.job = q.job.copyWith(
         filmContext: '',
-        headers: q.job.headers,
-        duration: q.job.duration,
-        language: q.job.language,
-        tags: q.job.tags,
-        userTitled: q.job.userTitled,
+        covered: const [],
+        cues: const [],
+        mode: 'make',
+        resummarize: false,
+        replaceTags: false,
       );
     }
     q
@@ -644,9 +649,8 @@ class PcQueue extends ChangeNotifier
     await _preloadDownloads.remove(q.job.id)?.close();
     if (q.session != null) await _stop(q);
     if (_items[q.job.id] != q) return;
-    q.job = _withSource(
-      q.job,
-      source: link.src,
+    q.job = q.job.copyWith(
+source: link.src,
       headers: link.headers,
       duration: link.duration > 0 ? link.duration : q.job.duration,
     );
@@ -742,9 +746,8 @@ class PcQueue extends ChangeNotifier
                       cur.refreshed = true;
                       final fresh = await refreshLink(cur.job);
                       if (fresh != null && _items[q.job.id] == cur) {
-                        cur.job = _withSource(
-                          cur.job,
-                          source: fresh.src,
+                        cur.job = cur.job.copyWith(
+source: fresh.src,
                           headers: fresh.headers,
                           duration: fresh.duration > 0
                               ? fresh.duration
@@ -812,8 +815,14 @@ class PcQueue extends ChangeNotifier
   }
 
   void _pump() {
+    // A film whose summary waits to be approved uses nothing: the next one
+    // goes on meanwhile, so a night's queue is not held up by one question.
     final running = _items.values
-        .where((q) => q.state == PcJobState.working)
+        .where(
+          (q) =>
+              q.state == PcJobState.working &&
+              !(q.session?.waitingOnlyForUser ?? false),
+        )
         .length;
     var free = atOnce - running;
     for (final q in _items.values) {
@@ -866,31 +875,22 @@ class PcQueue extends ChangeNotifier
       );
       final latest = await SubtitleStore.load(q.job.id) ?? saved;
       final canSetTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty;
-      final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
-      final nextTags = replaceTags && meta.suggestedTags.isNotEmpty
-          ? meta.suggestedTags
-          : mergeFilmTags(latest.tags, meta.suggestedTags);
-      final updated = latest.withMetadata(
-        filmContext: meta.filmContext,
-        title: nextTitle,
-        tags: nextTags,
-        aiTitled: canSetTitle ? true : latest.aiTitled,
-        replaceTags: replaceTags,
-      );
+      final updated = latest
+          .withSummary(meta, replaceTags: replaceTags)
+          .copyWith(replaceTags: replaceTags);
       await SubtitleStore.save(updated);
-      q.job = _withSource(
-        q.job,
-        title: nextTitle,
+      q.job = q.job.copyWith(
+title: updated.title,
         filmContext: meta.filmContext,
-        tags: nextTags,
+        tags: updated.tags,
       );
       if (updated.page.startsWith('http') &&
-          (canSetTitle || nextTags.isNotEmpty)) {
+          (canSetTitle || updated.tags.isNotEmpty)) {
         try {
           await Bookmarks.applyAiMetadata(
             updated.page,
             suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
-            suggestedTags: nextTags,
+            suggestedTags: updated.tags,
             replaceTags: replaceTags,
           );
         } catch (_) {}
@@ -1095,9 +1095,8 @@ class PcQueue extends ChangeNotifier
           await _finishRun(q);
           return;
         }
-        job = q.job = _withSource(
-          job,
-          source: fresh.src,
+        job = q.job = job.copyWith(
+source: fresh.src,
           headers: fresh.headers,
         );
       } else if (state == LinkState.live) {
@@ -1110,7 +1109,7 @@ class PcQueue extends ChangeNotifier
       notifyListeners();
       final length = await measure(job);
       if (_isStale(q, epoch)) return;
-      if (length > 0) job = q.job = _withSource(job, duration: length);
+      if (length > 0) job = q.job = job.copyWith(duration: length);
     }
     // Carrying on: what the computer already made is kept (the audio is
     // reused by the session itself; only gaps are fetched).
@@ -1155,11 +1154,16 @@ class PcQueue extends ChangeNotifier
       duration: () => session.duration,
     );
     final finished = q.finished = Completer<void>();
+    var waiting = false;
     void changed() {
       final a = session.activity;
       if (!finished.isCompleted &&
           (a == SessionActivity.done || a == SessionActivity.failed)) {
         finished.complete();
+      }
+      if (session.waitingOnlyForUser != waiting) {
+        waiting = !waiting;
+        if (waiting) scheduleMicrotask(_pump);
       }
       notifyListeners();
     }
@@ -1193,9 +1197,8 @@ class PcQueue extends ChangeNotifier
         }
       }
       if (!job.userTitled && session.suggestedTitle.isNotEmpty) {
-        q.job = _withSource(
-          q.job,
-          title: session.suggestedTitle,
+        q.job = q.job.copyWith(
+title: session.suggestedTitle,
           filmContext: session.filmContext,
           tags: mergeFilmTags(q.job.tags, session.tags),
         );
@@ -1291,9 +1294,8 @@ class PcQueue extends ChangeNotifier
       final fresh = await refreshLink(job);
       if (_isStale(q, epoch)) return;
       if (fresh != null && _items[job.id] == q) {
-        q.job = _withSource(
-          job,
-          source: fresh.src,
+        q.job = job.copyWith(
+source: fresh.src,
           headers: fresh.headers,
           duration: job.duration > 0 ? job.duration : fresh.duration,
         );
@@ -1308,7 +1310,16 @@ class PcQueue extends ChangeNotifier
         ..detail =
             'Link hết hạn hoặc trang cần xác thực. Bấm "Mở trang lấy link" trên máy tính (tự mở không thấy phim).';
     }
-    if (q.mode == PcRunMode.redo) q.mode = PcRunMode.make;
+    if (q.mode == PcRunMode.redo) {
+      q.mode = PcRunMode.make;
+      // Made again without a single line: the old ones come back.
+      if (q.state == PcJobState.failed && (_lines[job.id] ?? 0) == 0) {
+        if (await SubtitleStore.restoreBackup(job.id)) {
+          _lines[job.id] =
+              (await SubtitleStore.load(job.id))?.cues.length ?? 0;
+        }
+      }
+    }
     q.resummarize = false;
     q.replaceTags = false;
     await _finishRun(q);
@@ -1333,31 +1344,4 @@ class PcQueue extends ChangeNotifier
     }
     super.dispose();
   }
-
-  static PcJob _withSource(
-    PcJob job, {
-    String? source,
-    Map<String, String>? headers,
-    double? duration,
-    String? title,
-    String? filmContext,
-    List<String>? tags,
-  }) => PcJob(
-    id: job.id,
-    page: job.page,
-    source: source ?? job.source,
-    title: title ?? job.title,
-    pageTitle: job.pageTitle,
-    filmContext: filmContext ?? job.filmContext,
-    headers: headers ?? job.headers,
-    duration: duration ?? job.duration,
-    language: job.language,
-    covered: job.covered,
-    mode: job.mode,
-    cues: job.cues,
-    tags: tags ?? job.tags,
-    userTitled: job.userTitled,
-    resummarize: job.resummarize,
-    replaceTags: job.replaceTags,
-  );
 }

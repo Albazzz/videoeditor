@@ -451,96 +451,64 @@ class SavedSubs implements SubsHeader {
   /// Read from a subtitle file instead of made from the audio.
   final bool imported;
 
-  SavedSubs withContext(String value) => SavedSubs(
+  /// The one place that copies an entry: a field added later is only added
+  /// here. [updated] stays as it is unless given.
+  SavedSubs copyWith({
+    String? title,
+    String? page,
+    String? source,
+    String? language,
+    DateTime? updated,
+    List<Cue>? cues,
+    List<(double, double)>? covered,
+    double? duration,
+    bool? complete,
+    bool? imported,
+    String? pageTitle,
+    String? filmContext,
+    List<String>? tags,
+    bool? userTitled,
+    bool? aiTitled,
+    bool? replaceCues,
+    bool? replaceTags,
+    double? speed,
+    int? rating,
+  }) => SavedSubs(
     id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: language,
-    updated: DateTime.now(),
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: value,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
-  );
-  SavedSubs withTitle(String newTitle, {bool? userTitled}) => SavedSubs(
-    id: id,
-    title: newTitle,
-    page: page,
-    source: source,
-    language: language,
-    updated: updated,
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
+    title: title ?? this.title,
+    page: page ?? this.page,
+    source: source ?? this.source,
+    language: language ?? this.language,
+    updated: updated ?? this.updated,
+    cues: cues ?? this.cues,
+    covered: covered ?? this.covered,
+    duration: duration ?? this.duration,
+    complete: complete ?? this.complete,
+    imported: imported ?? this.imported,
+    pageTitle: pageTitle ?? this.pageTitle,
+    filmContext: filmContext ?? this.filmContext,
+    tags: tags ?? this.tags,
     userTitled: userTitled ?? this.userTitled,
+    aiTitled: aiTitled ?? this.aiTitled,
+    replaceCues: replaceCues ?? this.replaceCues,
+    replaceTags: replaceTags ?? this.replaceTags,
+    speed: speed ?? this.speed,
+    rating: rating ?? this.rating,
+  );
+
+  SavedSubs withContext(String value) =>
+      copyWith(filmContext: value, updated: DateTime.now());
+
+  SavedSubs withTitle(String newTitle, {bool? userTitled}) => copyWith(
+    title: newTitle,
+    userTitled: userTitled,
     aiTitled: (userTitled ?? this.userTitled) ? false : aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
   );
 
-  SavedSubs withTags(List<String> newTags) => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: language,
-    updated: DateTime.now(),
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: newTags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
-  );
+  SavedSubs withTags(List<String> newTags) =>
+      copyWith(tags: newTags, updated: DateTime.now());
 
-  SavedSubs withRating(int value) => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: language,
-    updated: updated,
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: value,
-  );
+  SavedSubs withRating(int value) => copyWith(rating: value);
 
   SavedSubs withMetadata({
     String? title,
@@ -551,75 +519,45 @@ class SavedSubs implements SubsHeader {
     bool? replaceCues,
     bool? replaceTags,
     int? rating,
-  }) => SavedSubs(
-    id: id,
-    title: title ?? this.title,
-    page: page,
-    source: source,
-    language: language,
-    updated: DateTime.now(),
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext ?? this.filmContext,
-    tags: tags ?? this.tags,
-    userTitled: userTitled ?? this.userTitled,
-    aiTitled: aiTitled ?? this.aiTitled,
-    replaceCues: replaceCues ?? this.replaceCues,
-    replaceTags: replaceTags ?? this.replaceTags,
-    speed: speed,
-    rating: rating ?? this.rating,
-  );
-
-  SavedSubs withLink({required String page, String? source}) => SavedSubs(
-    id: id,
+  }) => copyWith(
     title: title,
-    page: page,
-    source: source ?? this.source,
-    language: language,
-    updated: DateTime.now(),
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
     userTitled: userTitled,
     aiTitled: aiTitled,
+    tags: tags,
+    filmContext: filmContext,
     replaceCues: replaceCues,
     replaceTags: replaceTags,
-    speed: speed,
     rating: rating,
+    updated: DateTime.now(),
   );
+
+  /// What an AI summary changes: context, title (never one the user typed)
+  /// and tags, added to the present ones or, with [replaceTags], instead.
+  SavedSubs withSummary(FilmSummaryMetadata meta, {bool replaceTags = false}) {
+    final retitle = !userTitled && meta.suggestedTitle.isNotEmpty;
+    return copyWith(
+      filmContext: meta.filmContext,
+      title: retitle ? meta.suggestedTitle : null,
+      aiTitled: retitle ? true : null,
+      tags: replaceTags && meta.suggestedTags.isNotEmpty
+          ? meta.suggestedTags
+          : mergeFilmTags(tags, meta.suggestedTags),
+      updated: DateTime.now(),
+    );
+  }
+
+  SavedSubs withLink({required String page, String? source}) =>
+      copyWith(page: page, source: source, updated: DateTime.now());
 
   /// Resets cues and coverage to re-recognize from kept audio while preserving
   /// title, tags, context, AI flags, and playback speed.
-  SavedSubs forRelisten() => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: language,
-    updated: DateTime.now(),
+  SavedSubs forRelisten() => copyWith(
     cues: const [],
     covered: const [],
-    duration: duration,
     complete: false,
     imported: false,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
     replaceCues: false,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
+    updated: DateTime.now(),
   );
 
   /// Unified builder when saving an imported subtitle file, preserving existing
@@ -631,6 +569,8 @@ class SavedSubs implements SubsHeader {
     required String source,
     required String language,
     required List<Cue> cues,
+    // 0 = not known. The last line is not the end of the film: a guessed
+    // length would keep the page's video from finding these lines.
     double duration = 0,
     String pageTitle = '',
     String filmContext = '',
@@ -651,7 +591,7 @@ class SavedSubs implements SubsHeader {
     covered: const [],
     duration: (previous?.duration ?? 0) > 0
         ? previous!.duration
-        : (duration > 0 ? duration : (cues.isEmpty ? 0 : cues.last.end)),
+        : duration,
     complete: true,
     imported: true,
     pageTitle: previous != null && previous.pageTitle.isNotEmpty
@@ -674,77 +614,16 @@ class SavedSubs implements SubsHeader {
   int get untranslated =>
       cues.where((c) => c.source.isNotEmpty && c.text == c.source).length;
 
-  SavedSubs withCues(List<Cue> newCues) => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: language,
-    updated: DateTime.now(),
-    cues: newCues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
-  );
+  SavedSubs withCues(List<Cue> newCues) =>
+      copyWith(cues: newCues, updated: DateTime.now());
 
   bool get canResume => !imported && (!isWholeVideo || untranslated > 0);
 
-  SavedSubs withLanguage(String value) => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: source,
-    language: value,
-    updated: DateTime.now(),
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
-  );
+  SavedSubs withLanguage(String value) =>
+      copyWith(language: value, updated: DateTime.now());
 
   /// A temporary playback connection; the subtitle/audio identity stays fixed.
-  SavedSubs forSource(String value) => SavedSubs(
-    id: id,
-    title: title,
-    page: page,
-    source: value,
-    language: language,
-    updated: updated,
-    cues: cues,
-    covered: covered,
-    duration: duration,
-    complete: complete,
-    imported: imported,
-    pageTitle: pageTitle,
-    filmContext: filmContext,
-    tags: tags,
-    userTitled: userTitled,
-    aiTitled: aiTitled,
-    replaceCues: replaceCues,
-    replaceTags: replaceTags,
-    speed: speed,
-    rating: rating,
-  );
+  SavedSubs forSource(String value) => copyWith(source: value);
 
   bool get isWholeVideo =>
       imported ||
@@ -914,16 +793,7 @@ class SubtitleStore {
 
   /// A page's address without the part after # ("#t=30"), except a
   /// route ("#/tap-2", "#!/ep/2"), which names another video.
-  static String pageKey(String page) {
-    if (isMediaPage(page)) {
-      return page;
-    }
-    final uri = Uri.tryParse(page);
-    if (uri == null) return page;
-    final f = uri.fragment;
-    if (f.startsWith('/') || f.startsWith('!')) return uri.toString();
-    return uri.removeFragment().toString();
-  }
+  static String pageKey(String page) => pageKeyOf(page);
 
   static Future<SavedSubs?> loadVideo(
     String page,
@@ -972,7 +842,9 @@ class SubtitleStore {
         found = s;
       }
     }
-    final best = found == null ? null : await load(found.id);
+    final best = found == null
+        ? await _importedForPage(page, duration)
+        : await load(found.id);
     if (best == null) return null;
     await linkVideo(
       page,
@@ -982,6 +854,29 @@ class SubtitleStore {
       pageTitle: pageTitle,
     );
     return best;
+  }
+
+  /// Lines read from a file for this very page before its video was seen:
+  /// neither the video's address nor its length was known then, and the
+  /// page may have been renamed. A video shorter than the lines (an advert)
+  /// is not the film.
+  static Future<SavedSubs?> _importedForPage(
+    String page,
+    double duration,
+  ) async {
+    if (!page.startsWith('http') || duration <= 0) return null;
+    final key = pageKey(page);
+    for (final s in await summaries()) {
+      if (!s.imported || s.source.isNotEmpty || s.lines == 0) continue;
+      if (!s.page.startsWith('http') || pageKey(s.page) != key) continue;
+      final saved = await load(s.id);
+      if (saved == null || saved.cues.isEmpty) continue;
+      final end = saved.cues.last.end;
+      // Older entries kept the last line's end as the length.
+      final guessed = saved.duration <= 0 || (saved.duration - end).abs() < .01;
+      if (guessed && duration >= end - 5) return saved;
+    }
+    return null;
   }
 
   /// Explicit reuse points to the original entry; no subtitles or audio move.
@@ -1011,7 +906,7 @@ class SubtitleStore {
       );
       await temp.rename(target.path);
     });
-    changes.value++;
+    _changed();
   }
 
   static Future<SavedSubs?> _linkedVideo(
@@ -1134,9 +1029,34 @@ class SubtitleStore {
         }
         final old = await _oldFile(subs.id);
         if (await old.exists()) await old.delete();
-        await _writeInfo(file, SubsInfo.of(subs));
-        changes.value++;
+        final info = SubsInfo.of(subs);
+        await _writeInfo(file, info);
+        _changed(id: subs.id, info: info, dir: p.dirname(file.path));
       });
+
+  /// Tells the lists, and keeps the ready-made list current: an autosave
+  /// changes one film, the others need not be looked at again.
+  static void _changed({String? id, SubsInfo? info, String? dir}) {
+    final list = _cachedSummaries;
+    final fresh =
+        list != null &&
+        _cachedSummariesAt == changes.value &&
+        (dir == null || dir == _cachedSummariesDir);
+    if (fresh && id != null) {
+      final next = [
+        for (final s in list)
+          if (s.id != id) s,
+      ];
+      if (info != null) {
+        var at = next.indexWhere((s) => !s.updated.isAfter(info.updated));
+        if (at < 0) at = next.length;
+        next.insert(at, info);
+      }
+      _cachedSummaries = List.unmodifiable(next);
+    }
+    if (fresh) _cachedSummariesAt = changes.value + 1;
+    changes.value++;
+  }
 
   static final _infos = <String, (int, SubsInfo)>{};
 
@@ -1304,7 +1224,12 @@ class SubtitleStore {
   static Future<void> delete(String id) => _serial(id, () async {
     _epochs[id] = epochOf(id) + 1;
     final data = await _file(id);
-    for (final file in [data, await _oldFile(id), _infoFile(data, id)]) {
+    for (final file in [
+      data,
+      await _oldFile(id),
+      _infoFile(data, id),
+      await _backupFile(id),
+    ]) {
       await _deleteWithRetry(file);
     }
     try {
@@ -1322,8 +1247,102 @@ class SubtitleStore {
       }
     } catch (_) {}
     _infos.remove(id);
-    changes.value++;
+    _changed(id: id, dir: p.dirname(data.path));
   });
+
+  // ---- the lines from before "Làm lại" ----
+  //
+  // Hearing a film again starts from nothing, and it may never get
+  // anywhere (model not downloaded, link dead, audio incomplete). The old
+  // lines wait in subs/backup until the user is happy with the new ones.
+
+  static Future<File> _backupFile(String id) async =>
+      File(p.join((await _dir()).path, 'backup', '$id$_ext'));
+
+  static Future<SavedSubs?> _readBackup(String id) async {
+    try {
+      final file = await _backupFile(id);
+      if (!await file.exists()) return null;
+      return SavedSubs.fromJson(
+        jsonDecode(utf8.decode(gzip.decode(await file.readAsBytes())))
+            as Map<String, Object?>,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _writeBackup(SavedSubs subs) async {
+    final file = await _backupFile(subs.id);
+    await file.parent.create(recursive: true);
+    final tmp = File('${file.path}.${pid}_${_tmpCounter++}.tmp');
+    await tmp.writeAsBytes(
+      gzip.encode(utf8.encode(jsonEncode(subs.toJson()))),
+      flush: true,
+    );
+    await tmp.rename(file.path);
+  }
+
+  /// The lines [startOver] put aside, if any.
+  static Future<SavedSubs?> backupOf(String id) => _readBackup(id);
+
+  /// Empties an entry to make it again, its lines kept aside first (see
+  /// [restoreBackup]). Title, tags, rating and folder stay. With [fromPage]
+  /// the language and summary are found out anew too. Autosaves of work
+  /// begun earlier can no longer write here. Null when there is no entry.
+  static Future<SavedSubs?> startOver(String id, {bool fromPage = false}) async {
+    final saved = await _serial(id, () async {
+      final current = await load(id);
+      if (current == null) return null;
+      // A second "Làm lại" before any new line must not lose the old ones.
+      if (current.cues.isNotEmpty) await _writeBackup(current);
+      _epochs[id] = epochOf(id) + 1;
+      return current;
+    });
+    if (saved == null) return null;
+    var next = saved.forRelisten();
+    if (fromPage) next = next.copyWith(filmContext: '', language: '');
+    await save(next);
+    return next;
+  }
+
+  /// Puts the lines from before "Làm lại" back. Lines made since take their
+  /// place aside, so this can be undone the same way. False without any.
+  static Future<bool> restoreBackup(String id) async {
+    final next = await _serial(id, () async {
+      final old = await _readBackup(id);
+      if (old == null) return null;
+      final now = await load(id);
+      if (now != null && now.cues.isNotEmpty) {
+        await _writeBackup(now);
+      } else {
+        await _deleteWithRetry(await _backupFile(id));
+      }
+      _epochs[id] = epochOf(id) + 1;
+      // What was changed meanwhile about the film itself is kept.
+      return now == null
+          ? old
+          : old.copyWith(
+              title: now.title,
+              userTitled: now.userTitled,
+              aiTitled: now.aiTitled,
+              tags: now.tags,
+              rating: now.rating,
+              page: now.page,
+              source: now.source,
+              updated: DateTime.now(),
+            );
+    });
+    if (next == null) return false;
+    await save(next);
+    return true;
+  }
+
+  /// An entry that never got a line: removed, or, when it was being made
+  /// again, back to how it was.
+  static Future<void> dropEmpty(String id) async {
+    if (!await restoreBackup(id)) await delete(id);
+  }
 
   /// Writes an .srt into the folder the Files app shows. Returns its name.
   static Future<String> exportSrt(String title, List<Cue> cues) async {

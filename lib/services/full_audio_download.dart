@@ -249,6 +249,14 @@ class FullAudioDownload {
         } catch (e) {
           if (cancelled) return null;
           onRetry?.call('$e');
+          // A source that keeps breaking off but does move on is working:
+          // only failures in a row without anything new count.
+          var gained = 0.0;
+          try {
+            gained = (await _inspect()).seconds - before;
+          } catch (_) {}
+          if (cancelled) return null;
+          if (gained >= 30) failures = 0;
           final issue = downloadIssue('$e');
           final transient =
               issue == DownloadIssue.network || issue == DownloadIssue.slow;
@@ -256,7 +264,9 @@ class FullAudioDownload {
           delay =
               retryDelay ??
               (transient
-                  ? Duration(minutes: const [1, 3, 10][failures - 1])
+                  ? gained >= 30
+                        ? const Duration(seconds: 5)
+                        : Duration(minutes: const [1, 3, 10][failures - 1])
                   : Duration(seconds: failures * 2));
           final reason = switch (issue) {
             DownloadIssue.slow => 'Máy chủ chậm',

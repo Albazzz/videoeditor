@@ -142,6 +142,10 @@ class AppSettings extends ChangeNotifier {
       aiReview = false,
       filmPlanning = true,
       contextApproval = true;
+
+  /// Sum up after the first minutes heard instead of the whole film: the
+  /// first Vietnamese line comes sooner, the summary knows less.
+  bool earlySummary = false;
   static const kSameSummaryModel = '__same__';
   String summaryEngine = '';
   String summaryModel = kDefaultSummaryModel;
@@ -161,6 +165,8 @@ class AppSettings extends ChangeNotifier {
         filmPlanning = value;
       case 'contextApproval':
         contextApproval = value;
+      case 'earlySummary':
+        earlySummary = value;
       default:
         throw ArgumentError(key);
     }
@@ -405,6 +411,7 @@ class AppSettings extends ChangeNotifier {
     aiReview = prefs.getBool('aiReview') ?? false;
     filmPlanning = prefs.getBool('filmPlanning') ?? true;
     contextApproval = prefs.getBool('contextApproval') ?? true;
+    earlySummary = prefs.getBool('earlySummary') ?? false;
     summaryEngine = prefs.getString('summaryEngine') ?? '';
     summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;
     summaryEndpoint = prefs.getString('summaryEndpoint') ?? '';

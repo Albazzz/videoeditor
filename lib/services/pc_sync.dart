@@ -147,6 +147,39 @@ class PcJob {
   final bool userTitled, resummarize, replaceTags;
   final String folder, thumbnailBase64;
 
+  PcJob copyWith({
+    String? source,
+    String? title,
+    String? filmContext,
+    Map<String, String>? headers,
+    double? duration,
+    List<(double, double)>? covered,
+    String? mode,
+    List<Cue>? cues,
+    List<String>? tags,
+    bool? resummarize,
+    bool? replaceTags,
+  }) => PcJob(
+    id: id,
+    page: page,
+    source: source ?? this.source,
+    title: title ?? this.title,
+    pageTitle: pageTitle,
+    filmContext: filmContext ?? this.filmContext,
+    headers: headers ?? this.headers,
+    duration: duration ?? this.duration,
+    language: language,
+    covered: covered ?? this.covered,
+    mode: mode ?? this.mode,
+    cues: cues ?? this.cues,
+    tags: tags ?? this.tags,
+    userTitled: userTitled,
+    resummarize: resummarize ?? this.resummarize,
+    replaceTags: replaceTags ?? this.replaceTags,
+    folder: folder,
+    thumbnailBase64: thumbnailBase64,
+  );
+
   Map<String, Object?> toJson() => {
     'id': id,
     'page': page,

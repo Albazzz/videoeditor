@@ -168,8 +168,10 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
     final basedMins = s.lastSummaryMinutes > 0
         ? s.lastSummaryMinutes
         : currentMins;
-    final waitingLabel =
-        'Đang chờ đủ lời thoại (${_formatMinutes(currentMins.clamp(0, 5))}/5 phút)';
+    final heard = _formatMinutes(currentMins);
+    final waitingLabel = appSettings.earlySummary
+        ? 'Tóm tắt sau 5 phút lời thoại · đã nghe $heard phút'
+        : 'Tóm tắt khi nghe hết phim · đã nghe $heard phút';
 
     return SafeArea(
       child: Padding(
@@ -195,12 +197,6 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
                               style: theme.textTheme.titleMedium,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              'Phiên: ${s.videoId}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
                             ),
                           ],
                         ),
