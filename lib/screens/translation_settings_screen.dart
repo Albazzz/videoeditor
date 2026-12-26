@@ -200,10 +200,86 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   String _maskKey(String key) =>
       '…${key.substring(key.length < 4 ? 0 : key.length - 4)}';
 
+  Future<String?> _pickPriority(
+    String title,
+    String selected,
+    List<(String, String)> choices,
+  ) => showDialog<String>(
+    context: context,
+    builder: (ctx) => SimpleDialog(
+      title: Text(title),
+      children: [
+        for (final (id, label) in choices)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, id),
+            child: Row(
+              children: [
+                Icon(
+                  id == selected
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 20,
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Text(label)),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _providerPriority() {
+    final preferred = appSettings.preferredAiProvider;
+    return ListTile(
+      leading: const Icon(Icons.swap_vert),
+      title: const Text('Nhà cung cấp ưu tiên'),
+      subtitle: Text(preferred?.name ?? 'Tự động'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        final picked = await _pickPriority(
+          'Nhà cung cấp ưu tiên',
+          preferred?.id ?? '',
+          [('', 'Tự động'), for (final p in kAiProviders) (p.id, p.name)],
+        );
+        if (picked != null) {
+          appSettings.setPreferredAiProvider(aiProviderById(picked));
+        }
+      },
+    );
+  }
+
+  String _keyLabel(AiProvider provider, String key) {
+    final type = key == appSettings.keyFor(provider)
+        ? 'Key chính'
+        : 'Key phụ ${appSettings.extraKeysFor(provider).indexOf(key) + 1}';
+    final state = appSettings.isAiKeyEnabled(key) ? '' : ' (đang tắt)';
+    return '$type ${_maskKey(key)}$state';
+  }
+
+  Widget _keyPriority(AiProvider provider, List<String> keys) {
+    final preferred = appSettings.preferredAiKeyFor(provider, includeDisabled: true);
+    return ListTile(
+      leading: const Icon(Icons.swap_vert),
+      title: Text('Key ưu tiên ${provider.name}'),
+      subtitle: Text(preferred == null ? 'Tự động' : _keyLabel(provider, preferred)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        final picked = await _pickPriority(
+          'Key ưu tiên ${provider.name}',
+          preferred ?? '',
+          [('', 'Tự động'), for (final key in keys) (key, _keyLabel(provider, key))],
+        );
+        if (picked != null) appSettings.setPreferredAiKey(provider, picked);
+      },
+    );
+  }
+
   List<Widget> _buildKeyTiles(AiProvider target, {bool showCredits = true}) {
     final primary = appSettings.keyFor(target);
     final extras = appSettings.extraKeysFor(target);
     final total = appSettings.allKeysFor(target).length;
+    final keys = appSettings.allKeysFor(target, includeDisabled: true);
     return [
       ListTile(
         leading: const Icon(Icons.key),
@@ -262,6 +338,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             ],
           ),
         ),
+      if (keys.isNotEmpty) _keyPriority(target, keys),
       if (showCredits && target == kVercel)
         VercelCreditsPanel(apiKey: appSettings.allKeysFor(kVercel).firstOrNull ?? ''),
     ];
@@ -382,7 +459,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     }
   }
 
-  Future<void> _test(AiProvider provider) async {
+  Future<void> _test() async {
     final slots = appSettings.translationSlots();
     if (slots.isEmpty) return;
     setState(() {
@@ -392,6 +469,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     final first = slots.first;
     final t = OpenRouterTranslator(
       keyEnabled: appSettings.isAiKeyEnabled,
+      slotPriority: appSettings.aiTranslationPriority,
       provider: first.provider,
       apiKey: first.apiKey,
       model: first.model,
@@ -525,7 +603,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             SwitchListTile(
               title: const Text('Dùng song song cả OpenRouter & Vercel'),
               subtitle: const Text(
-                'Chia đều các lô câu qua tất cả key OpenRouter và Vercel hiện có cùng lúc.',
+                'Chia tải qua các key đang bật. Nguồn và key ưu tiên được dùng trước khi rảnh.',
               ),
               value: appSettings.aiParallelProviders,
               onChanged: (v) => appSettings.setAiOption('aiParallelProviders', v),
@@ -539,6 +617,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
                 value: appSettings.aiFallback,
                 onChanged: (v) => appSettings.setAiOption('aiFallback', v),
               ),
+            if (appSettings.aiParallelProviders || appSettings.aiFallback)
+              _providerPriority(),
             SwitchListTile(
               title: const Text('Tự kiểm bản dịch'),
               subtitle: const Text(
@@ -549,7 +629,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             ),
             const Divider(),
             ..._buildKeyTiles(provider),
-            if (appSettings.aiParallelProviders) ...[
+            if (appSettings.aiParallelProviders || appSettings.aiFallback) ...[
               const Divider(),
               ..._buildKeyTiles(
                 provider == kVercel ? kOpenRouter : kVercel,
@@ -608,7 +688,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
                   FilledButton.tonalIcon(
                     onPressed: slots.isEmpty || _testing
                         ? null
-                        : () => _test(provider),
+                        : _test,
                     icon: _testing
                         ? const SizedBox.square(
                             dimension: 16,
@@ -657,7 +737,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
 
 /// One-line summary for the Settings list.
 String translationSummary() {
-  final p = appSettings.aiProvider;
+  final p = appSettings.translationPrimaryProvider;
   if (p == null) return 'Trên máy (Google ML Kit)';
   final slots = appSettings.translationSlots();
   if (slots.isEmpty) {
@@ -669,7 +749,9 @@ String translationSummary() {
   if (appSettings.aiParallelProviders &&
       appSettings.allKeysFor(kOpenRouter).isNotEmpty &&
       appSettings.allKeysFor(kVercel).isNotEmpty) {
-    return 'OpenRouter + Vercel (${slots.length} key) · $name';
+    final preferred = appSettings.preferredAiProvider;
+    return 'OpenRouter + Vercel (${slots.length} key) · '
+        '${preferred == null ? name : 'ưu tiên ${preferred.name}'}';
   }
   final countSuffix = slots.length > 1 ? ' (${slots.length} key)' : '';
   return '${p.name}$countSuffix · $name';

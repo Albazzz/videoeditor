@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -16,6 +18,7 @@ void main() {
     OpenRouterTranslator.resetRateLimits();
     VideoPipeline.configureTranslationConcurrency(1);
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
   });
 
   tearDown(() async {
@@ -25,6 +28,10 @@ void main() {
     await appSettings.setExtraKeys(kVercel, const []);
     appSettings.setTranslateEngine('device');
     appSettings.setAiOption('aiParallelProviders', false);
+    appSettings.setAiOption('aiFallback', false);
+    appSettings.setPreferredAiProvider(null);
+    appSettings.setPreferredAiKey(kOpenRouter, null);
+    appSettings.setPreferredAiKey(kVercel, null);
     VideoPipeline.configureTranslationConcurrency(1);
   });
 
@@ -61,6 +68,96 @@ void main() {
     expect(VideoPipeline.extraction.capacity, 1);
     expect(VideoPipeline.recognizers.capacity, 2);
     expect(VideoPipeline.translation.capacity, 8);
+  });
+
+  test('priority settings persist and set the first provider in fallback mode', () async {
+    await appSettings.load();
+    await appSettings.setKey(kVercel, 'vc-main');
+    await appSettings.setKey(kOpenRouter, 'or-main');
+    await appSettings.setExtraKeys(kOpenRouter, ['or-priority']);
+    appSettings.setTranslateEngine(kVercel.id);
+    appSettings.setAiOption('aiFallback', true);
+    appSettings.setPreferredAiProvider(kOpenRouter);
+    appSettings.setPreferredAiKey(kOpenRouter, 'or-priority');
+
+    final reloaded = AppSettings();
+    await reloaded.load();
+    expect(reloaded.aiProvider, kVercel);
+    expect(reloaded.translationPrimaryProvider, kOpenRouter);
+    expect(reloaded.preferredAiKeyFor(kOpenRouter), 'or-priority');
+    expect(reloaded.resolveSummaryTarget(providerOverride: kOpenRouter)?.apiKey, 'or-priority');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('preferredAiKey.openrouter'), isNot('or-priority'));
+
+    reloaded.setAiOption('aiFallback', false);
+    expect(reloaded.translationPrimaryProvider, kVercel);
+    reloaded.setAiOption('aiFallback', true);
+    reloaded.setAiKeyEnabled('or-main', false);
+    reloaded.setAiKeyEnabled('or-priority', false);
+    expect(reloaded.translationPrimaryProvider, kVercel);
+    expect(reloaded.preferredAiKeyFor(kOpenRouter), isNull);
+    expect(
+      reloaded.preferredAiKeyFor(kOpenRouter, includeDisabled: true),
+      'or-priority',
+    );
+  });
+
+  test('parallel requests prefer the chosen provider and key and use available alternatives', () async {
+    await appSettings.load();
+    await appSettings.setKey(kVercel, 'vc-main');
+    await appSettings.setKey(kOpenRouter, 'or-main');
+    await appSettings.setExtraKeys(kOpenRouter, ['or-priority']);
+    appSettings.setTranslateEngine(kVercel.id);
+    appSettings.setAiOption('aiParallelProviders', true);
+    appSettings.setPreferredAiProvider(kOpenRouter);
+    appSettings.setPreferredAiKey(kOpenRouter, 'or-priority');
+
+    final calls = <String>[];
+    final firstStarted = Completer<void>();
+    final finishFirst = Completer<void>();
+    var rejectPreferred = false;
+    final client = MockClient((req) async {
+      final key = req.headers['Authorization']!;
+      calls.add(key);
+      if (calls.length == 1) {
+        firstStarted.complete();
+        await finishFirst.future;
+      } else if (rejectPreferred && key == 'Bearer or-priority') {
+        return http.Response(
+          jsonEncode({'error': {'message': 'Rate limit exceeded'}}),
+          429,
+          headers: {'retry-after': '60'},
+        );
+      }
+      return http.Response(
+        jsonEncode({
+          'choices': [
+            {'message': {'content': '{"1":"Da dich"}'}},
+          ],
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final translator = Translator.create(force: true, client: client);
+    addTearDown(translator.dispose);
+    final first = translator.translateBatch(['First'], 'en');
+    try {
+      await firstStarted.future.timeout(const Duration(seconds: 2));
+      expect(calls, ['Bearer or-priority']);
+      expect(await translator.translateBatch(['While busy'], 'en'), ['Da dich']);
+      expect(calls.last, 'Bearer or-main');
+    } finally {
+      finishFirst.complete();
+      await first;
+    }
+
+    rejectPreferred = true;
+    expect(await translator.translateBatch(['Rate limited'], 'en'), ['Da dich']);
+    expect(calls.skip(2), ['Bearer or-priority', 'Bearer or-main']);
+    appSettings.setAiKeyEnabled('or-main', false);
+    expect(await translator.translateBatch(['Use other provider'], 'en'), ['Da dich']);
+    expect(calls.last, 'Bearer vc-main');
   });
 
   test('OpenRouterTranslator distributes batches across multi-key parallel providers', () async {

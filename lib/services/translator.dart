@@ -95,7 +95,7 @@ abstract class Translator {
     final pageOverride = forPage && appSettings.pageTranslateEngine != 'same';
     final cloud = pageOverride
         ? appSettings.pageAiProvider
-        : appSettings.aiProvider;
+        : appSettings.translationPrimaryProvider;
     final slots = pageOverride
         ? cloud == null
               ? const <AiCredentialSlot>[]
@@ -113,6 +113,9 @@ abstract class Translator {
       return OpenRouterTranslator(
         filmContext: filmContext,
         keyEnabled: appSettings.isAiKeyEnabled,
+        slotPriority: pageOverride
+            ? appSettings.aiKeyPriority
+            : appSettings.aiTranslationPriority,
         client: client,
         review: !forPage && appSettings.aiReview,
         summaryModel: sumTarget?.model,
@@ -128,6 +131,8 @@ abstract class Translator {
             ? OpenRouterTranslator(
                 provider: other,
                 keyEnabled: appSettings.isAiKeyEnabled,
+                slotPriority: appSettings.aiKeyPriority,
+                client: client,
                 filmContext: filmContext,
                 model: appSettings.modelFor(other),
                 apiKey: otherKeys.first,
@@ -200,6 +205,7 @@ abstract class Translator {
         : null;
     return OpenRouterTranslator(
       keyEnabled: appSettings.isAiKeyEnabled,
+      slotPriority: appSettings.aiKeyPriority,
       provider: baseProv,
       apiKey: target.apiKey,
       model: target.model,
@@ -220,8 +226,8 @@ abstract class Translator {
 
   /// Short description for screens.
   static String get label => appSettings.useCloud
-      ? '${appSettings.aiProvider!.name} · '
-            '${appSettings.modelFor(appSettings.aiProvider!)}'
+      ? '${appSettings.translationPrimaryProvider!.name} · '
+            '${appSettings.modelFor(appSettings.translationPrimaryProvider!)}'
       : 'trên máy (Google ML Kit)';
 }
 

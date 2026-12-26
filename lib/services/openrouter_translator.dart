@@ -588,6 +588,7 @@ class OpenRouterTranslator implements Translator {
     this.summaryEndpoint,
     this.summaryPrompt,
     this.keyEnabled,
+    this.slotPriority,
     http.Client? client,
     this.gatherFor = const Duration(milliseconds: 1500),
     this.holdFor = const Duration(seconds: 8),
@@ -625,6 +626,7 @@ class OpenRouterTranslator implements Translator {
 
   final List<AiCredentialSlot> _credentialSlots;
   final bool Function(String key)? keyEnabled;
+  final int Function(AiCredentialSlot slot)? slotPriority;
   int _slotCursor = 0;
 
   bool _keyIsEnabled(AiCredentialSlot slot) =>
@@ -793,8 +795,7 @@ class OpenRouterTranslator implements Translator {
     ];
   }
 
-  /// Picks the healthiest live slot index by readiness, active in-flight
-  /// count, and round-robin turn order.
+  /// Picks by readiness and load first, then preference and round-robin order.
   int? _pickBestSlot(
     DateTime now, {
     Set<int> exclude = const {},
@@ -821,6 +822,13 @@ class OpenRouterTranslator implements Translator {
       if (timeCmp != 0) return timeCmp;
       final loadCmp = ga.inFlight.compareTo(gb.inFlight);
       if (loadCmp != 0) return loadCmp;
+      final priority = slotPriority;
+      if (priority != null) {
+        final priorityCmp = priority(_credentialSlots[b]).compareTo(
+          priority(_credentialSlots[a]),
+        );
+        if (priorityCmp != 0) return priorityCmp;
+      }
       final da = (a - _slotCursor + len) % len;
       final db = (b - _slotCursor + len) % len;
       return da.compareTo(db);

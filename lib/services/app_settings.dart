@@ -146,6 +146,8 @@ class AppSettings extends ChangeNotifier {
       aiReview = false,
       filmPlanning = true,
       contextApproval = true;
+  AiProvider? preferredAiProvider;
+  final _preferredAiKeys = <String, String>{};
 
   /// Sum up after the first minutes heard instead of the whole film: the
   /// first Vietnamese line comes sooner, the summary knows less.
@@ -267,7 +269,7 @@ class AppSettings extends ChangeNotifier {
             apiKeyOverride.trim().isNotEmpty &&
             isAiKeyEnabled(apiKeyOverride))
         ? apiKeyOverride.trim()
-        : (allKeysFor(prov).firstOrNull ?? '');
+        : (preferredAiKeyFor(prov) ?? allKeysFor(prov).firstOrNull ?? '');
     final model = chosenModel.isNotEmpty ? chosenModel : summaryModelFor(prov);
     return AiSummaryTarget(
       engineId: prov.id,
@@ -334,6 +336,32 @@ class AppSettings extends ChangeNotifier {
   AiProvider? get aiProvider => aiProviderById(translateEngine);
   AiProvider? get pageAiProvider => aiProviderById(pageTranslateEngine);
 
+  /// In fallback mode the preferred provider becomes the first provider.
+  /// In parallel mode both providers are available to the request scheduler.
+  AiProvider? get translationPrimaryProvider {
+    final selected = aiProvider;
+    final preferred = preferredAiProvider;
+    if (selected != null &&
+        aiFallback &&
+        !aiParallelProviders &&
+        preferred != null &&
+        allKeysFor(preferred).isNotEmpty) {
+      return preferred;
+    }
+    return selected;
+  }
+
+  void setPreferredAiProvider(AiProvider? provider) {
+    if (preferredAiProvider == provider) return;
+    preferredAiProvider = provider;
+    if (provider == null) {
+      _prefs?.remove('preferredAiProvider');
+    } else {
+      _prefs?.setString('preferredAiProvider', provider.id);
+    }
+    notifyListeners();
+  }
+
   String keyFor(AiProvider p) => p == kVercel ? vercelKey : openRouterKey;
   List<String> extraKeysFor(AiProvider p) =>
       p == kVercel ? vercelExtraKeys : openRouterExtraKeys;
@@ -366,6 +394,38 @@ class AppSettings extends ChangeNotifier {
   static String _keyFingerprint(String key) =>
       sha256.convert(utf8.encode(key.trim())).toString();
 
+  bool _isPreferredAiKey(AiProvider provider, String key) {
+    final preferred = _preferredAiKeys[provider.id];
+    return preferred != null && _keyFingerprint(key) == preferred;
+  }
+
+  String? preferredAiKeyFor(
+    AiProvider provider, {
+    bool includeDisabled = false,
+  }) => allKeysFor(provider, includeDisabled: includeDisabled)
+      .where((key) => _isPreferredAiKey(provider, key))
+      .firstOrNull;
+
+  void setPreferredAiKey(AiProvider provider, String? key) {
+    final setting = 'preferredAiKey.${provider.id}';
+    if (key == null || key.trim().isEmpty) {
+      _preferredAiKeys.remove(provider.id);
+      _prefs?.remove(setting);
+    } else {
+      final fingerprint = _keyFingerprint(key);
+      _preferredAiKeys[provider.id] = fingerprint;
+      _prefs?.setString(setting, fingerprint);
+    }
+    notifyListeners();
+  }
+
+  int aiKeyPriority(AiCredentialSlot slot) =>
+      _isPreferredAiKey(slot.provider, slot.apiKey) ? 1 : 0;
+
+  int aiTranslationPriority(AiCredentialSlot slot) =>
+      (aiParallelProviders && slot.provider == preferredAiProvider ? 2 : 0) +
+      aiKeyPriority(slot);
+
   bool isAiKeyEnabled(String key) =>
       _disabledAiKeys.isEmpty ||
       !_disabledAiKeys.contains(_keyFingerprint(key));
@@ -386,7 +446,7 @@ class AppSettings extends ChangeNotifier {
   /// When [aiParallelProviders] is on, interleaves keys from the selected
   /// [aiProvider] and the other AI provider so both run concurrently.
   List<AiCredentialSlot> translationSlots({bool includeDisabled = false}) {
-    final primary = aiProvider;
+    final primary = translationPrimaryProvider;
     if (primary == null) return const [];
     final a = credentialSlotsFor(primary, includeDisabled: includeDisabled);
     if (!aiParallelProviders) return a;
@@ -468,6 +528,12 @@ class AppSettings extends ChangeNotifier {
     }
     aiFallback = prefs.getBool('aiFallback') ?? false;
     aiParallelProviders = prefs.getBool('aiParallelProviders') ?? false;
+    preferredAiProvider = aiProviderById(prefs.getString('preferredAiProvider') ?? '');
+    _preferredAiKeys.clear();
+    for (final provider in kAiProviders) {
+      final saved = prefs.getString('preferredAiKey.${provider.id}');
+      if (saved != null) _preferredAiKeys[provider.id] = saved;
+    }
     aiReview = prefs.getBool('aiReview') ?? false;
     filmPlanning = prefs.getBool('filmPlanning') ?? true;
     contextApproval = prefs.getBool('contextApproval') ?? true;
