@@ -69,22 +69,32 @@ class PcLink {
   /// What went wrong last time it was asked ('' when all is well).
   final problem = ValueNotifier<String>('');
   bool _loaded = false;
+  Future<void>? _loading;
   Timer? _poll;
   Timer? _queueDebounce;
   bool _watching = false;
-  bool _syncingQueue = false;
+  Future<int>? _syncingQueue;
   final _importedFailedLines = <String, int>{};
 
   Future<void> load({bool force = false}) async {
+    if (_loading case final pending?) {
+      await pending;
+      if (!force) return;
+    }
     if (_loaded && !force) return;
-    _loaded = true;
+    await (_loading ??= _load(force).whenComplete(() => _loading = null));
+  }
+
+  Future<void> _load(bool force) async {
     final prefs = await SharedPreferences.getInstance();
     if (force) _needsPhone.clear();
     _needsPhone.addAll(prefs.getStringList('pcNeedsPhone') ?? []);
     address = prefs.getString('pcAddress') ?? '';
     try {
       _code = await _secure.read(key: 'pcCode') ?? '';
-    } catch (_) {}
+    } catch (_) {
+      _code = '';
+    }
     try {
       final raw = jsonDecode(prefs.getString('pcSent') ?? '[]') as List;
       sent.value = {
@@ -92,6 +102,7 @@ class PcLink {
           if (j is Map<String, Object?>) '${j['id']}': PcSent.fromJson(j),
       };
     } catch (_) {}
+    _loaded = true;
   }
 
   PcSyncClient _client() => PcSyncClient(address, _code);
@@ -117,16 +128,28 @@ class PcLink {
 
   /// Checks the computer answers with this code, then keeps both.
   Future<String> pair(String newAddress, String code) async {
-    final client = PcSyncClient(newAddress, normalizeCode(code));
+    await load();
+    final normalized = normalizeCode(code);
+    if (normalized.length != 14) {
+      throw const PcSyncError(
+        'Nhập đủ 12 ký tự của mã ghép đôi trên máy tính.',
+      );
+    }
+    final client = PcSyncClient(newAddress, normalized);
     try {
       final name = await client.hello();
-      address = newAddress.trim();
-      _code = normalizeCode(code);
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('pcAddress', address);
-      await _secure.write(key: 'pcCode', value: _code);
+      await _secure.write(key: 'pcCode', value: normalized);
+      await prefs.setString('pcAddress', newAddress.trim());
+      address = newAddress.trim();
+      _code = normalized;
       problem.value = '';
-      unawaited(syncPhoneQueue());
+      if (sent.value.isNotEmpty) {
+        unawaited(refresh());
+      } else if (ActiveWork.all.value.isNotEmpty ||
+          ActiveWork.stopped.value.isNotEmpty) {
+        unawaited(syncPhoneQueue());
+      }
       return name;
     } finally {
       client.close();
@@ -142,9 +165,8 @@ class PcLink {
     );
   }
 
-  /// Hands [films] to the computer. Work on them stops on the phone first
-  /// (what is done is saved and sent along, so the computer does only the
-  /// rest). Returns how many the computer took.
+  /// Hands [films] to the computer and stops local work after it accepts.
+  /// Returns how many the computer took.
   Future<int> send(
     List<SubsInfo> films, {
     String mode = 'make',
@@ -161,10 +183,17 @@ class PcLink {
       resummarize: resummarize,
       replaceTags: replaceTags,
       headersById: headersById,
+      stopOnPhone: false,
     );
     final client = _client();
     try {
       final accepted = await client.send(jobs);
+      if (accepted != jobs.length) {
+        throw const PcSyncError('Máy tính chưa nhận đủ các phim đã chọn.');
+      }
+      await Future.wait([
+        for (final j in jobs) ActiveWork.stop(ActiveWork.find(j.id)?.session),
+      ]);
       await _saveSent({
         ...sent.value,
         for (final j in jobs)
@@ -187,15 +216,14 @@ class PcLink {
     }
   }
 
-  /// The films as jobs for the computer. Work on them stops on the phone
-  /// first, so the latest lines are saved and counted as done (the
-  /// computer does only the rest).
+  /// The films as jobs for the computer, with the latest saved progress.
   static Future<List<PcJob>> prepare(
     List<SubsInfo> films, {
     String mode = 'make',
     bool resummarize = false,
     bool replaceTags = false,
     Map<String, Map<String, String>> headersById = const {},
+    bool stopOnPhone = true,
   }) async {
     final textOnly = mode == 'retranslate' || mode == 'retitle';
     final supported = [
@@ -222,7 +250,9 @@ class PcLink {
     }
     await Future.wait([
       for (final f in supported)
-        ActiveWork.stop(ActiveWork.find(f.id)?.session),
+        stopOnPhone
+            ? ActiveWork.stop(ActiveWork.find(f.id)?.session)
+            : ActiveWork.persist(f.id),
     ]);
     Map<String, String> subFolders = const {};
     try {
@@ -365,6 +395,9 @@ class PcLink {
   /// Collects videos currently running or waiting in the phone's queue so
   /// they can be handed off to the paired computer.
   Future<List<PcPhoneQueueItem>> localQueueItems() async {
+    if (ActiveWork.all.value.isEmpty && ActiveWork.stopped.value.isEmpty) {
+      return const [];
+    }
     Map<String, String> subFolders = const {};
     try {
       subFolders = await Bookmarks.subtitleFolders();
@@ -373,7 +406,9 @@ class PcLink {
     final seen = <String>{};
     final cloud = CloudLibrary.instance;
     for (final work in ActiveWork.all.value) {
-      if (work.hidden || !seen.add(work.id)) continue;
+      if (work.hidden || sent.value.containsKey(work.id) || !seen.add(work.id)) {
+        continue;
+      }
       final page = work.saver?.page ?? '';
       final input = work.session.input;
       final fromCloud = isCloudPage(page);
@@ -420,7 +455,7 @@ class PcLink {
       );
     }
     for (final w in ActiveWork.stopped.value) {
-      if (!seen.add(w.id)) continue;
+      if (sent.value.containsKey(w.id) || !seen.add(w.id)) continue;
       final saved = await SubtitleStore.load(w.id);
       final audioSrc = (saved == null || saved.source.isEmpty)
           ? await AudioSource.read(w.id)
@@ -480,40 +515,63 @@ class PcLink {
   /// videos the user chose to run on the computer instead.
   Future<int> syncPhoneQueue() async {
     await load();
-    if (!paired || _syncingQueue) return 0;
-    _syncingQueue = true;
+    if (!paired) return 0;
+    return _syncingQueue ??= _doSyncPhoneQueue().whenComplete(
+      () => _syncingQueue = null,
+    );
+  }
+
+  Future<int> _doSyncPhoneQueue() async {
     final client = _client();
     try {
       final items = await localQueueItems();
-      final claimed = await client.syncPhoneQueue(items);
+      final stoppedIds = {for (final w in ActiveWork.stopped.value) w.id};
+      final claimed = await client.syncPhoneQueue([
+        for (final item in items)
+          if (!sent.value.containsKey(item.job.id) &&
+              (ActiveWork.find(item.job.id) != null ||
+                  stoppedIds.contains(item.job.id)))
+            item,
+      ]);
+      if (sent.value.isEmpty) problem.value = '';
       if (claimed.isEmpty) return 0;
       final byId = {for (final i in items) i.job.id: i.job};
-      final nextSent = Map<String, PcSent>.of(sent.value);
+      final received = <String, PcSent>{};
       for (final id in claimed) {
+        final job = byId[id];
+        if (job == null) continue;
         final work = ActiveWork.find(id);
+        if (work == null && !ActiveWork.stopped.value.any((w) => w.id == id)) {
+          continue;
+        }
         if (work != null) await ActiveWork.stop(work.session);
         ActiveWork.forgetStopped(id);
-        final job = byId[id];
-        nextSent[id] = PcSent(
+        received[id] = PcSent(
           id: id,
-          title: job?.title ?? id,
-          page: job?.page ?? '',
-          duration: job?.duration ?? 0,
+          title: job.title,
+          page: job.page,
+          duration: job.duration,
           sentAt: DateTime.now(),
         );
       }
-      await _saveSent(nextSent);
+      if (received.isEmpty) return 0;
+      await _saveSent({...received, ...sent.value});
       AppLog.i(
         'máy tính',
-        'Máy tính đã nhận làm thay ${claimed.length} phim từ hàng chờ',
+        'Máy tính đã nhận làm thay ${received.length} phim từ hàng chờ',
       );
       unawaited(refresh());
-      return claimed.length;
+      return received.length;
+    } on PcSyncError catch (e) {
+      if (sent.value.isEmpty) problem.value = e.message;
+      return 0;
     } catch (_) {
+      if (sent.value.isEmpty) {
+        problem.value = 'Chưa cập nhật được hàng chờ trên máy tính.';
+      }
       return 0;
     } finally {
       client.close();
-      _syncingQueue = false;
     }
   }
 
@@ -529,9 +587,13 @@ class PcLink {
 
   Future<int> _doRefresh() async {
     final client = _client();
+    final requested = sent.value;
+    bool isTracked(String id) => identical(sent.value[id], requested[id]);
     var home = 0;
     try {
-      final list = await client.status(sent.value.keys.toList());
+      final list = (await client.status(
+        requested.keys.toList(),
+      )).where((s) => requested.containsKey(s.id) && isTracked(s.id)).toList();
       status.value = {for (final s in list) s.id: s};
       problem.value = '';
       var warningsChanged = false;
@@ -574,12 +636,14 @@ class PcLink {
       }
       final gone = <String>[];
       for (final s in finished) {
+        if (!isTracked(s.id)) continue;
         final theirs = await client.result(s.id);
-        if (theirs != null) {
-          await importResult(theirs);
-          if (s.state == PcJobState.failed) _importedFailedLines[s.id] = s.lines;
-          home++;
+        if (!isTracked(s.id) || theirs == null) continue;
+        await importResult(theirs);
+        if (s.state == PcJobState.failed) {
+          _importedFailedLines[s.id] = s.lines;
         }
+        home++;
         // Keep failed expired-link jobs in the PC queue so the user can open
         // the page directly on the computer to refresh the link.
         if (!needsRelink(s)) {
@@ -589,14 +653,10 @@ class PcLink {
       }
       // The computer no longer knows these (restarted, cleared).
       final known = {for (final s in list) s.id};
-      gone.addAll(sent.value.keys.where((id) => !known.contains(id)));
-      if (gone.isNotEmpty) {
-        await client.forget(gone);
-        await _saveSent({
-          for (final e in sent.value.entries)
-            if (!gone.contains(e.key)) e.key: e.value,
-        });
-      }
+      final imported = gone.where(isTracked).toList();
+      if (imported.isNotEmpty) await client.forget(imported);
+      gone.addAll(requested.keys.where((id) => !known.contains(id)));
+      await removeTracking(gone.where(isTracked));
       if (home > 0) AppLog.i('máy tính', 'Nhận $home phụ đề từ máy tính');
     } on PcSyncError catch (e) {
       problem.value = e.message;
@@ -685,23 +745,38 @@ class PcLink {
 
   /// Takes a film back (to make it on the phone instead).
   Future<void> cancel(List<String> ids) async {
-    final client = _client();
+    await load();
+    final client = this.client();
     try {
       await client.forget(ids);
     } finally {
       client.close();
     }
-    await _saveSent({
+    await removeTracking(ids);
+  }
+
+  /// Removes the phone's tracking entry even when the computer is offline.
+  Future<void> removeTracking(Iterable<String> ids) async {
+    final removed = ids.toSet();
+    if (!removed.any(sent.value.containsKey)) return;
+    final saving = _saveSent({
       for (final e in sent.value.entries)
-        if (!ids.contains(e.key)) e.key: e.value,
+        if (!removed.contains(e.key)) e.key: e.value,
     });
+    status.value = {
+      for (final e in status.value.entries)
+        if (!removed.contains(e.key)) e.key: e.value,
+    };
+    _importedFailedLines.removeWhere((id, _) => removed.contains(id));
+    await saving;
   }
 
   void _onLocalQueueChanged() {
     if (!paired) return;
     _queueDebounce?.cancel();
-    _queueDebounce = Timer(const Duration(milliseconds: 400), () {
-      if (paired) unawaited(syncPhoneQueue());
+    _queueDebounce = Timer(const Duration(milliseconds: 400), () async {
+      await _syncingQueue;
+      if (_watching && paired) unawaited(syncPhoneQueue());
     });
   }
 
@@ -740,7 +815,8 @@ class PcLink {
   void resetForTest() {
     unwatch();
     _loaded = false;
-    _syncingQueue = false;
+    _loading = null;
+    _syncingQueue = null;
     _refreshing = null;
     address = '';
     _code = '';

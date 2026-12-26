@@ -52,14 +52,17 @@ class _WorkCardState extends State<WorkCard> {
 
   Future<void> _refreshPc() async {
     final link = PcLink.instance;
-    final n = await link.refresh();
+    final queueOnly = link.sent.value.isEmpty;
+    final n = queueOnly ? await link.syncPhoneQueue() : await link.refresh();
     if (!mounted) return;
     toast(
       context,
-      n > 0
-          ? 'Đã nhận $n phụ đề từ máy tính'
-          : link.problem.value.isNotEmpty
+      link.problem.value.isNotEmpty
           ? link.problem.value
+          : queueOnly
+          ? 'Đã cập nhật hàng chờ trên máy tính'
+          : n > 0
+          ? 'Đã nhận $n phụ đề từ máy tính'
           : 'Chưa có phim nào xong',
     );
   }
@@ -142,7 +145,9 @@ class _WorkCardState extends State<WorkCard> {
                                   'Chuyển phim đã dừng sang máy tính',
                                 ),
                               ),
-                            if (sent.isNotEmpty)
+                            if (sent.isNotEmpty ||
+                                (PcLink.instance.paired &&
+                                    stopped.any(_canSendStopped)))
                               PopupMenuItem(
                                 value: () => unawaited(_refreshPc()),
                                 child: const Text('Cập nhật từ máy tính'),
@@ -154,7 +159,7 @@ class _WorkCardState extends State<WorkCard> {
                     ],
                   ),
                 ),
-                if (problem.isNotEmpty && sent.isNotEmpty)
+                if (problem.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: Text(
@@ -281,6 +286,10 @@ class _WorkRow extends StatelessWidget {
             : null,
         menu: {
           'Dừng (giữ phần đã có)': () => unawaited(ActiveWork.stop(s)),
+          'Dừng và xoá khỏi tiến trình': () => unawaited(() async {
+            await ActiveWork.stop(s);
+            ActiveWork.forgetStopped(work.id);
+          }()),
           s.preferred ? 'Bỏ ưu tiên' : 'Ưu tiên phim này': () =>
               s.preferred = !s.preferred,
           'Xem tóm tắt': () => unawaited(
@@ -329,7 +338,7 @@ class _StoppedRow extends StatelessWidget {
       if (canSend)
         'Chuyển sang máy tính làm từ đầu': () =>
             unawaited(sendStoppedWorksToPc(context, [work])),
-      'Ẩn khỏi danh sách': () => ActiveWork.forgetStopped(work.id),
+      'Xoá khỏi tiến trình': () => ActiveWork.forgetStopped(work.id),
     },
   );
 }
@@ -390,6 +399,17 @@ class PcJobRow extends StatelessWidget {
     }
   }
 
+  Future<void> _removeTracking(BuildContext context) async {
+    final remove = await confirmMany(
+      context,
+      'Xoá tiến trình trên điện thoại?',
+      'Máy tính vẫn có thể tiếp tục làm phim này. Điện thoại sẽ ngừng '
+          'theo dõi và tự nhận kết quả của phim.',
+      action: 'Xoá tiến trình',
+    );
+    if (remove) await PcLink.instance.removeTracking([job.id]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = PcLink.instance.status.value[job.id];
@@ -410,6 +430,8 @@ class PcJobRow extends StatelessWidget {
         'Mở trang lấy lại link cho máy tính': () =>
             unawaited(_freshLink(context)),
         'Lấy về làm trên điện thoại': () => unawaited(_takeBack(context)),
+        'Xoá tiến trình trên điện thoại': () =>
+            unawaited(_removeTracking(context)),
       },
     );
   }

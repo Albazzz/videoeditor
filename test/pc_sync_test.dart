@@ -6,9 +6,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/models/cue.dart';
+import 'package:video/services/active_work.dart';
 import 'package:video/services/pc_link.dart';
 import 'package:video/services/pc_sync.dart';
+import 'package:video/services/subtitle_session.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/services/translator.dart';
 import 'package:video/widgets/pc_link_ui.dart';
 
 class _Computer implements PcSyncHandler {
@@ -347,6 +350,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(await sendFuture, isFalse);
   });
+
+  test('a finished PC job is tracked until its result is available', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('pc_delayed_result');
+    SubtitleStore.overrideDir = dir;
+    final link = PcLink.instance..resetForTest();
+    addTearDown(() async {
+      link.resetForTest();
+      SubtitleStore.overrideDir = null;
+      await dir.delete(recursive: true);
+    });
+
+    const code = 'K7Q2-M9XD-4PWA';
+    final computer = _ResultPendingComputer();
+    final server = await PcSyncServer.start(
+      code,
+      computer,
+      port: 0,
+      address: InternetAddress.loopbackIPv4,
+    );
+    addTearDown(server.close);
+    expect(await link.pair('http://127.0.0.1:${server.port}/', code), 'Laptop');
+    final film = SubsInfo(
+      id: 'pending-result',
+      title: 'Phim đang nhận',
+      page: 'https://phim.example/pending',
+      source: 'https://cdn.example/pending.mp4',
+      language: 'ja',
+      updated: DateTime(2026, 12, 13),
+      lines: 0,
+      untranslated: 0,
+      covered: const [],
+    );
+    final session = SubtitleSession(
+      input: film.source,
+      videoId: film.id,
+      language: 'ja',
+      translator: PassthroughTranslator(),
+    );
+    ActiveWork.begin(film.id, film.title, session);
+    addTearDown(() => ActiveWork.stop(session));
+    computer.acceptJobs = false;
+    await expectLater(link.send([film]), throwsA(isA<PcSyncError>()));
+    expect(ActiveWork.find(film.id)?.session, same(session));
+    expect(link.sent.value, isEmpty);
+
+    computer.acceptJobs = true;
+    expect(await link.send([film]), 1);
+    expect(ActiveWork.find(film.id), isNull);
+    expect(await link.refresh(), 0);
+    expect(link.sent.value.keys, [film.id]);
+    expect(computer.forgotten, isEmpty);
+
+    computer.resultReady = true;
+    expect(await link.refresh(), 1);
+    expect(link.sent.value, isEmpty);
+    expect(computer.forgotten, [film.id]);
+    expect((await SubtitleStore.load(film.id))?.cues.single.text, 'Máy tính');
+  });
+}
+
+class _ResultPendingComputer extends _Computer {
+  bool acceptJobs = true;
+  bool resultReady = false;
+
+  @override
+  Future<int> addJobs(List<PcJob> list) async =>
+      acceptJobs ? super.addJobs(list) : 0;
+
+  @override
+  Future<SavedSubs?> result(String id) async =>
+      resultReady ? super.result(id) : null;
 }
 
 class _StatusOverrideHandler implements PcSyncHandler {

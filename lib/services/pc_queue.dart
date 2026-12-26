@@ -147,7 +147,7 @@ class PcQueue extends ChangeNotifier
   List<PcPhoneQueueItem> _phoneQueue = const [];
   List<PcPhoneQueueItem> get phoneQueue => List.unmodifiable(_phoneQueue);
   final _claimedPhoneIds = <String>{};
-  bool _loaded = false;
+  Future<void>? _loading;
 
   /// Films whose audio is still kept on the computer.
   Set<String> _withAudio = {};
@@ -211,9 +211,9 @@ class PcQueue extends ChangeNotifier
     return SyncCipher.forCode(code);
   }
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
     try {
       final f = await _file();
       if (await f.exists()) {
@@ -242,7 +242,7 @@ class PcQueue extends ChangeNotifier
         if (data is List) await _save();
       }
     } catch (e) {
-      _loaded = false;
+      _loading = null;
       AppLog.e('máy tính', 'Không đọc được hàng chờ đã lưu');
       throw const PcSyncError(
         'Không thể mở hàng chờ. Dữ liệu cũ vẫn được giữ.',

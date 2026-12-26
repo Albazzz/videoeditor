@@ -4196,27 +4196,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       child: Scaffold(
         appBar: _appBar(web),
         body: web == null && _loadError != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.error_outline, size: 42),
-                      const SizedBox(height: 12),
-                      Text(_loadError!, textAlign: TextAlign.center),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _reload,
-                        icon: const Icon(Icons.refresh),
-                        label: const Text('Thử lại'),
-                      ),
-                    ],
-                  ),
-                ),
-              )
+            ? ListView(children: [const WorkCard(), _errorNotice(_loadError!)])
             : web == null
-            ? const Center(child: CircularProgressIndicator())
+            ? ListView(
+                children: const [
+                  WorkCard(),
+                  Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: CircularProgressIndicator()),
+                  ),
+                ],
+              )
             : _entries.isEmpty &&
                   _videos.isEmpty &&
                   _orphanAudio.isEmpty &&
@@ -4228,6 +4218,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 child: ListView(
                   children: [
                     _subtitleFilterRow(),
+                    const WorkCard(),
                     const Padding(
                       padding: EdgeInsets.all(32),
                       child: Text(

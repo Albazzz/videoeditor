@@ -564,23 +564,44 @@ class PcSyncClient {
   final String address, code;
   final http.Client _client;
 
-  Uri _uri(String path) {
-    final a = address.trim();
-    final withPort = a.contains(':') ? a : '$a:$kSyncPort';
-    return Uri.parse('http://$withPort$path');
+  late final Uri _base = _parseAddress();
+
+  Uri _parseAddress() {
+    final input = address.trim();
+    final uri = Uri.tryParse(input.contains('://') ? input : 'http://$input');
+    if (uri == null ||
+        uri.scheme != 'http' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.hasPort && (uri.port <= 0 || uri.port > 65535))) {
+      throw const PcSyncError(
+        'Nhập địa chỉ máy tính hiển thị trong Video Sub.',
+      );
+    }
+    return Uri(
+      scheme: 'http',
+      host: uri.host,
+      port: uri.hasPort ? uri.port : kSyncPort,
+    );
   }
+
+  Uri _uri(String path) => _base.replace(path: path);
 
   Future<Map<String, Object?>> _call(
     String path,
     Map<String, Object?> body, {
     Duration timeout = const Duration(seconds: 20),
   }) async {
+    final uri = _uri(path);
     final cipher = await SyncCipher.forCode(code);
     final http.Response res;
     try {
       res = await _client
           .post(
-            _uri(path),
+            uri,
             headers: {'Content-Type': 'application/octet-stream'},
             body: await cipher.seal(body),
           )
@@ -590,6 +611,10 @@ class PcSyncClient {
         'Máy tính không trả lời. App máy tính có đang mở và cùng Wi-Fi không?',
       );
     } on SocketException {
+      throw const PcSyncError(
+        'Không kết nối được máy tính. Kiểm tra địa chỉ và cùng mạng Wi-Fi.',
+      );
+    } on http.ClientException {
       throw const PcSyncError(
         'Không kết nối được máy tính. Kiểm tra địa chỉ và cùng mạng Wi-Fi.',
       );
@@ -604,7 +629,8 @@ class PcSyncClient {
   }
 
   /// The computer's name, to show that pairing works.
-  Future<String> hello() async => '${(await _call('/hello', {}))['name']}';
+  Future<String> hello() async =>
+      '${(await _call('/hello', {}, timeout: const Duration(seconds: 8)))['name']}';
 
   Future<int> send(List<PcJob> jobs) async =>
       ((await _call('/jobs', {
@@ -682,11 +708,6 @@ class PcSyncClient {
   Future<void> confirmReceived(String id, bool ok) =>
       _call('/media/received', {'id': id, 'ok': ok});
 
-  String _base() {
-    final a = address.trim();
-    return 'http://${a.contains(':') ? a : '$a:$kSyncPort'}';
-  }
-
   Future<String> _signed(String what, Duration valid) async {
     final key = await (await SyncCipher.forCode(code)).mediaKey();
     final e = DateTime.now().add(valid).millisecondsSinceEpoch ~/ 1000;
@@ -698,7 +719,7 @@ class PcSyncClient {
     String id, {
     Duration valid = const Duration(hours: 12),
   }) async => Uri.parse(
-    '${_base()}/media/file/${Uri.encodeComponent(id)}?${await _signed(id, valid)}',
+    '$_base/media/file/${Uri.encodeComponent(id)}?${await _signed(id, valid)}',
   );
 
   /// Sends a file to the computer (streamed, never whole in memory) and
@@ -712,7 +733,7 @@ class PcSyncClient {
     final total = await file.length();
     final query = await _signed('upload:$name', const Duration(hours: 6));
     final uri = Uri.parse(
-      '${_base()}/media/upload?n=${Uri.encodeQueryComponent(name)}&$query',
+      '$_base/media/upload?n=${Uri.encodeQueryComponent(name)}&$query',
     );
     final io = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     final digest = _DigestSink();

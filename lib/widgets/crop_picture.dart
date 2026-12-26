@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -51,7 +52,7 @@ Future<Uint8List?> centerCropToAvatarFrame(
       image.height,
       spec.aspectRatio,
     );
-    return _renderCroppedImage(
+    return await _renderCroppedImage(
       image,
       norm,
       frame: spec,
@@ -107,11 +108,14 @@ Future<Uint8List?> _renderCroppedImage(
       rgba.offsetInBytes,
       rgba.lengthInBytes,
     );
-    return encodeJpeg(rawBytes, outW, outH, quality: jpegQuality);
+    return compute(_encodeCrop, (rawBytes, outW, outH, jpegQuality));
   } finally {
     cropped.dispose();
   }
 }
+
+Uint8List _encodeCrop((Uint8List, int, int, int) crop) =>
+    encodeJpeg(crop.$1, crop.$2, crop.$3, quality: crop.$4);
 
 /// Crop in memory; cancellation leaves the existing thumbnail untouched.
 Future<Uint8List?> cropPicture(

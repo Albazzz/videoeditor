@@ -276,9 +276,16 @@ class ActiveWork {
       _stoppedSessions[session] == true;
 
   static void forgetStopped(String id) {
-    if (!stopped.value.any((w) => w.id == id)) return;
-    stopped.value = List.unmodifiable(stopped.value.where((w) => w.id != id));
-    unawaited(_writeKept());
+    final removedUnfinished =
+        find(id) == null && _unfinished.remove(id) != null;
+    _pausedForResume.remove(id);
+    final kept = stopped.value.where((w) => w.id != id).toList();
+    if (kept.length != stopped.value.length) {
+      stopped.value = List.unmodifiable(kept);
+      unawaited(_writeKept());
+    } else if (removedUnfinished) {
+      unawaited(_writeKept());
+    }
   }
 
   /// Shows [w] with "Làm tiếp" (also after the app was closed).
@@ -348,6 +355,7 @@ class ActiveWork {
       }
     }
 
+    await _kept;
     final prefs = await SharedPreferences.getInstance();
     final kept = read(prefs, 'stoppedWork');
     final left = read(

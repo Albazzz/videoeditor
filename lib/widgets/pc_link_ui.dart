@@ -25,6 +25,7 @@ Future<bool> pairWithPc(
   if (!context.mounted) return false;
   final ok = await showDialog<bool>(
     context: context,
+    barrierDismissible: false,
     builder: (_) => _PairDialog(address: link.address),
   );
   if (ok == true && offerQueueTransfer && context.mounted) {
@@ -90,7 +91,8 @@ class _PairDialogState extends State<_PairDialog> {
         children: [
           const Text(
             'Mở app Video Sub trên máy tính, rồi nhập địa chỉ và mã ghép đôi '
-            'nó hiện. Điện thoại và máy tính phải cùng mạng Wi-Fi.',
+            'nó hiện. Hai thiết bị phải cùng mạng. Trên iPhone, bật quyền '
+            'Mạng cục bộ cho ứng dụng.',
           ),
           const SizedBox(height: 12),
           ClearableField(
@@ -462,7 +464,10 @@ Future<bool> sendToPc(
   final link = PcLink.instance;
   await link.load();
   if (!link.paired) {
-    if (!context.mounted || !await pairWithPc(context)) return false;
+    if (!context.mounted ||
+        !await pairWithPc(context, offerQueueTransfer: false)) {
+      return false;
+    }
   }
   final needsWeb = choice.mode == 'make' || choice.mode == 'redo';
   if (needsWeb && films.any((s) => link.needsPhone(s.id))) {
@@ -658,17 +663,23 @@ class _PhoneQueueTransferCardState extends State<PhoneQueueTransferCard> {
         if (!link.paired) return const SizedBox.shrink();
         final active = [
           for (final w in ActiveWork.all.value)
-            if (canSendWorkToPc(w)) w,
+            if (canSendWorkToPc(w) && !link.sent.value.containsKey(w.id)) w,
         ];
         final activeIds = {for (final w in active) w.id};
         final stopped = [
           for (final w in ActiveWork.stopped.value)
             if (!activeIds.contains(w.id) &&
+                !link.sent.value.containsKey(w.id) &&
                 (w.page.startsWith('http') || isCloudPage(w.page)))
               w,
         ];
         if (active.isEmpty && stopped.isEmpty) {
-          return const SizedBox.shrink();
+          return widget.onTransferred == null
+              ? const SizedBox.shrink()
+              : const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Không còn video nào trong hàng chờ để chuyển.'),
+                );
         }
         final allIds = {
           for (final w in active) w.id,

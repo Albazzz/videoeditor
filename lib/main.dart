@@ -357,11 +357,20 @@ class _HomeScreenState extends State<HomeScreen> {
                       icon: ValueListenableBuilder(
                         valueListenable: ActiveWork.all,
                         builder: (context, works, _) {
-                          final n = works.where((w) => !w.hidden).length;
-                          return Badge(
-                            isLabelVisible: n > 0,
-                            label: Text('$n'),
-                            child: const Icon(Icons.bookmarks_outlined),
+                          return ValueListenableBuilder(
+                            valueListenable: ActiveWork.stopped,
+                            builder: (context, stopped, _) {
+                              final ids = {
+                                for (final w in works)
+                                  if (!w.hidden) w.id,
+                                for (final w in stopped) w.id,
+                              };
+                              return Badge(
+                                isLabelVisible: ids.isNotEmpty,
+                                label: Text('${ids.length}'),
+                                child: const Icon(Icons.bookmarks_outlined),
+                              );
+                            },
                           );
                         },
                       ),

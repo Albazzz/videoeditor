@@ -443,10 +443,11 @@ private func installScreenChannel(_ messenger: FlutterBinaryMessenger) {
         )
         window.drawHierarchy(in: shifted, afterScreenUpdates: false)
       }
-      if let data = image.jpegData(compressionQuality: CGFloat(quality)) {
-        result(FlutterStandardTypedData(bytes: data))
-      } else {
-        result(nil)
+      DispatchQueue.global(qos: .userInitiated).async {
+        let data = image.jpegData(compressionQuality: CGFloat(quality))
+        DispatchQueue.main.async {
+          result(data.map { FlutterStandardTypedData(bytes: $0) })
+        }
       }
     }
   }

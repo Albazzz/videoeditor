@@ -358,6 +358,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   String _tapSite = '';
   int _frameSeq = 0;
   final _frameWaiters = <int, Completer<_CapturedVideoFrame?>>{};
+  bool _capturingRegion = false;
 
   void _armExactLoad(String url, {bool followRedirects = false}) {
     final until = DateTime.now().add(const Duration(seconds: 5));
@@ -517,8 +518,13 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     if (!page.startsWith('http')) return;
     try {
       final dir = await Bookmarks.thumbDir();
-      if (dir == null ||
-          File(p.join(dir.path, Bookmarks.thumbName(page))).existsSync()) {
+      if (dir == null) return;
+      final file = File(p.join(dir.path, Bookmarks.thumbName(page)));
+      if (await file.exists() ||
+          !mounted ||
+          !widget.active ||
+          _capturingRegion ||
+          _pageUrl != page) {
         return;
       }
       var shot = await _captureWebScreen(
@@ -530,14 +536,19 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       if (shot != null && frame != null) {
         shot = await centerCropToAvatarFrame(shot, frame) ?? shot;
       }
-      if (shot != null) await Bookmarks.saveThumb(page, shot);
+      if (shot != null && !await file.exists()) {
+        await Bookmarks.saveThumb(page, shot);
+      }
     } catch (e) {
       AppLog.e('web', 'Không chụp được ảnh trang: $e');
     }
   }
 
-  Future<_CapturedVideoFrame?> _captureVideoFrame({int maxWidth = 960}) async {
-    if (_web == null) return null;
+  Future<_CapturedVideoFrame?> _captureVideoFrame({
+    required InAppWebViewController web,
+    required WebVideo video,
+    required int maxWidth,
+  }) async {
     final seq = ++_frameSeq;
     final waiter = Completer<_CapturedVideoFrame?>();
     _frameWaiters[seq] = waiter;
@@ -545,23 +556,26 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       '__vsub': 'frame',
       'seq': seq,
       'maxW': maxWidth,
-      if (_video != null) 'target': _video!.src,
-      if (_video != null && _video!.elementId.isNotEmpty)
-        'element': _video!.elementId,
+      'target': video.src,
+      if (video.elementId.isNotEmpty) 'element': video.elementId,
     };
+    unawaited(() async {
+      try {
+        await web.evaluateJavascript(
+          source: 'window.__vsubSend && window.__vsubSend(${jsonEncode(msg)});',
+        );
+      } catch (_) {
+        if (!waiter.isCompleted) waiter.complete(null);
+      }
+    }());
     try {
-      await _web?.evaluateJavascript(
-        source: 'window.__vsubSend && window.__vsubSend(${jsonEncode(msg)});',
+      return await waiter.future.timeout(
+        const Duration(milliseconds: 280),
+        onTimeout: () => null,
       );
-    } catch (_) {}
-    final result = await waiter.future.timeout(
-      const Duration(milliseconds: 280),
-      onTimeout: () {
-        _frameWaiters.remove(seq);
-        return null;
-      },
-    );
-    return result;
+    } finally {
+      _frameWaiters.remove(seq);
+    }
   }
 
   Future<Uint8List?> _captureNativeWebRect({
@@ -577,14 +591,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     if (box == null || !box.hasSize || box.size.isEmpty) return null;
     final topLeft = box.localToGlobal(Offset.zero);
     try {
-      return await _screenChannel.invokeMethod<Uint8List>('captureRect', {
-        'x': topLeft.dx,
-        'y': topLeft.dy,
-        'w': box.size.width,
-        'h': box.size.height,
-        'maxWidth': snapshotWidth.toDouble(),
-        'quality': quality / 100.0,
-      });
+      return await _screenChannel
+          .invokeMethod<Uint8List>('captureRect', {
+            'x': topLeft.dx,
+            'y': topLeft.dy,
+            'w': box.size.width,
+            'h': box.size.height,
+            'maxWidth': snapshotWidth.toDouble(),
+            'quality': quality / 100.0,
+          })
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
     } on MissingPluginException {
       return null;
     } catch (_) {
@@ -596,14 +612,20 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     Uint8List shotBytes,
     _CapturedVideoFrame frame,
   ) async {
-    try {
-      final baseCodec = await ui.instantiateImageCodec(shotBytes);
-      final baseInfo = await baseCodec.getNextFrame();
-      final baseImg = baseInfo.image;
+    Future<ui.Image> decode(Uint8List bytes) async {
+      final codec = await ui.instantiateImageCodec(bytes);
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    }
 
-      final frameCodec = await ui.instantiateImageCodec(frame.bytes);
-      final frameInfo = await frameCodec.getNextFrame();
-      final frameImg = frameInfo.image;
+    ui.Image? baseImg, frameImg, composed;
+    ui.Picture? picture;
+    try {
+      baseImg = await decode(shotBytes);
+      frameImg = await decode(frame.bytes);
 
       final w = baseImg.width.toDouble();
       final h = baseImg.height.toDouble();
@@ -614,8 +636,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         frame.normRect.height * h,
       );
       if (box.width < 4 || box.height < 4) {
-        baseImg.dispose();
-        frameImg.dispose();
         return shotBytes;
       }
 
@@ -641,17 +661,19 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         dst,
         Paint()..filterQuality = FilterQuality.medium,
       );
-      final composed = await recorder.endRecording().toImage(
-        baseImg.width,
-        baseImg.height,
-      );
+      picture = recorder.endRecording();
+      composed = await picture.toImage(baseImg.width, baseImg.height);
       final data = await composed.toByteData(format: ui.ImageByteFormat.png);
-      baseImg.dispose();
-      frameImg.dispose();
-      composed.dispose();
-      return data?.buffer.asUint8List() ?? shotBytes;
+      return data == null
+          ? shotBytes
+          : data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     } catch (_) {
       return shotBytes;
+    } finally {
+      picture?.dispose();
+      composed?.dispose();
+      frameImg?.dispose();
+      baseImg?.dispose();
     }
   }
 
@@ -660,30 +682,41 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     required int quality,
     bool waitForMenuClose = true,
   }) async {
+    final web = _web;
+    final page = _pageUrl;
+    if (web == null) return null;
+    bool currentPage() => mounted && identical(_web, web) && _pageUrl == page;
     if (waitForMenuClose) {
       await Future<void>.delayed(const Duration(milliseconds: 80));
-      if (!mounted) return null;
+      if (!currentPage()) return null;
     }
-    final frameFuture = _captureVideoFrame(maxWidth: snapshotWidth);
+    final video = _video;
+    final frameFuture = video == null
+        ? null
+        : _captureVideoFrame(web: web, video: video, maxWidth: snapshotWidth);
     Uint8List? shot;
     try {
-      shot = await _web?.takeScreenshot(
-        screenshotConfiguration: ScreenshotConfiguration(
-          compressFormat: CompressFormat.JPEG,
-          quality: quality,
-          snapshotWidth: snapshotWidth.toDouble(),
-          afterScreenUpdates: false,
-        ),
-      );
+      shot = await web
+          .takeScreenshot(
+            screenshotConfiguration: ScreenshotConfiguration(
+              compressFormat: CompressFormat.JPEG,
+              quality: quality,
+              snapshotWidth: snapshotWidth.toDouble(),
+              afterScreenUpdates: false,
+            ),
+          )
+          .timeout(const Duration(seconds: 2), onTimeout: () => null);
     } catch (_) {}
 
     final videoFrame = await frameFuture;
+    if (!currentPage()) return null;
     if (videoFrame != null) {
       if (shot != null) return _compositeVideoFrame(shot, videoFrame);
       final nativeShot = await _captureNativeWebRect(
         snapshotWidth: snapshotWidth,
         quality: quality,
       );
+      if (!currentPage()) return null;
       return nativeShot != null
           ? _compositeVideoFrame(nativeShot, videoFrame)
           : videoFrame.bytes;
@@ -692,11 +725,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     // When canvas capture is blocked (e.g. cross-origin MP4 without CORS), a
     // playing video often renders black in takeSnapshot on iOS: try native view
     // hierarchy capture of the WebView rect when this tab is on screen.
-    if (shot == null || (_video != null && waitForMenuClose)) {
+    if (shot == null || (video != null && waitForMenuClose)) {
       final nativeShot = await _captureNativeWebRect(
         snapshotWidth: snapshotWidth,
         quality: quality,
       );
+      if (!currentPage()) return null;
       if (nativeShot != null) return nativeShot;
     }
     return shot;
@@ -706,10 +740,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       _captureWebScreen(snapshotWidth: 1080, quality: 80);
 
   Future<Uint8List?> _captureRegion() async {
-    final bytes = await _capturePage();
-    if (!mounted) return null;
-    if (bytes == null) throw StateError('Không chụp được trang này');
-    return cropPicture(context, bytes);
+    if (_capturingRegion) return null;
+    _capturingRegion = true;
+    try {
+      final bytes = await _capturePage();
+      if (!mounted) return null;
+      if (bytes == null) throw StateError('Không chụp được trang này');
+      return await cropPicture(context, bytes);
+    } finally {
+      _capturingRegion = false;
+    }
   }
 
   Future<void> _captureThumbnail() async {
