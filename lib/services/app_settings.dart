@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'film_genres.dart';
 import 'key_store.dart';
 import 'openrouter_translator.dart';
 
@@ -152,6 +153,28 @@ class AppSettings extends ChangeNotifier {
   String summaryEndpoint = '';
   String summaryKey = '';
   String customSummaryPrompt = '';
+
+  /// Genres the user added to the suggested ones.
+  List<String> customGenres = const [];
+
+  void addGenre(String name) {
+    final clean = name.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty ||
+        filmTagKind(clean, custom: customGenres) == FilmTagKind.genre) {
+      return;
+    }
+    customGenres = List.unmodifiable([...customGenres, clean]);
+    _prefs?.setStringList('customGenres', customGenres);
+    notifyListeners();
+  }
+
+  void removeGenre(String name) {
+    customGenres = List.unmodifiable(
+      customGenres.where((g) => g.toLowerCase() != name.toLowerCase()),
+    );
+    _prefs?.setStringList('customGenres', customGenres);
+    notifyListeners();
+  }
 
   void setAiOption(String key, bool value) {
     switch (key) {
@@ -412,6 +435,9 @@ class AppSettings extends ChangeNotifier {
     filmPlanning = prefs.getBool('filmPlanning') ?? true;
     contextApproval = prefs.getBool('contextApproval') ?? true;
     earlySummary = prefs.getBool('earlySummary') ?? false;
+    customGenres = List.unmodifiable(
+      prefs.getStringList('customGenres') ?? const <String>[],
+    );
     summaryEngine = prefs.getString('summaryEngine') ?? '';
     summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;
     summaryEndpoint = prefs.getString('summaryEndpoint') ?? '';

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_identity.dart';
 import 'app_log.dart';
+import 'film_genres.dart';
 import 'translator.dart';
 import 'video_pipeline.dart';
 
@@ -66,6 +67,25 @@ const kDefaultOpenRouterModel = 'mistralai/mistral-small-3.2-24b-instruct';
 const kDefaultSummaryModel = 'google/gemini-2.5-flash';
 const kCustomSummaryEngine = 'custom';
 
+/// How the AI names the genres: a film may have several.
+const _genreLine =
+    'Thể loại: <1–5 nhãn đúng với phim, phân tách bằng dấu phẩy; ưu tiên chọn trong: '
+    'Tình cảm, Lãng mạn, Tâm lý, Hài, Hành động, Phiêu lưu, Hình sự, Trinh thám, Bí ẩn, Giật gân, Kinh dị, '
+    'Viễn tưởng, Kỳ ảo, Võ thuật, Kiếm hiệp, Tiên hiệp, Xuyên không, Chiến tranh, Lịch sử, Âm nhạc, Thể thao, '
+    'Hoạt hình, Tài liệu, Người lớn, Hiện đại, Cổ trang, Cung đấu, Gia đình, Công sở, Học đường, Y khoa, '
+    'Pháp đình, Quân đội, Giải trí, Nông thôn, Phim lẻ, Phim bộ, Phim ngắn, Chương trình>';
+
+/// Asks for the tags and genres alone: short, and independent of a summary
+/// prompt the user rewrote.
+const kTagPrompt =
+    'Dựa trên dữ liệu JSON của ĐÚNG MỘT bộ phim gồm `title`, `description` và `dialogue` (lời thoại nhận dạng '
+    'bằng máy, có thể nghe nhầm), hãy gắn tag cho phim. Chỉ dùng thông tin có thật trong dữ liệu, không bịa mã '
+    'phim hay tên diễn viên.\n\n'
+    'Trả lời ĐÚNG 2 dòng, không thêm gì khác:\n'
+    'Tags: <2–8 tag ngắn gọn, phân tách bằng dấu phẩy: phần chữ của mã phim nếu có (ABC-121 chỉ ghi ABC), tên '
+    'diễn viên nếu biết, vài từ khoá nổi bật. Không ghi lại thể loại, không dùng dấu #>\n'
+    '$_genreLine';
+
 /// Default system prompt used when summarizing a film's setting, title,
 /// tags, and plot/pronouns.
 const kDefaultSummaryPrompt =
@@ -74,14 +94,15 @@ const kDefaultSummaryPrompt =
     '(lời thoại do nhận dạng giọng nói nên có thể có từ nghe nhầm). '
     'Chỉ sử dụng thông tin có thật trong dữ liệu của phim này; TUYỆT ĐỐI không suy đoán từ phim khác, '
     'không tự bịa mã phim (code) hay tên diễn viên nếu không xuất hiện trong `title`, `description` hoặc `dialogue`.\n\n'
-    'Trả lời bằng tiếng Việt theo ĐÚNG cấu trúc 5 phần dưới đây (không thêm lời dẫn hay giải thích ngoài cấu trúc):\n\n'
+    'Trả lời bằng tiếng Việt theo ĐÚNG cấu trúc 6 phần dưới đây (không thêm lời dẫn hay giải thích ngoài cấu trúc):\n\n'
     'Tiêu đề: <Chuẩn hoá thật ngắn gọn từ `title` và `dialogue` theo mẫu: "MÃ CODE - Tựa đề ngắn gọn - Tên diễn viên". '
     'Quy tắc: (1) Nếu có mã phim/mã tập như ABC-121, SSIS-001, EP05… phải giữ chính xác mã đó viết hoa ở đầu; '
     '(2) Bỏ toàn bộ rác quảng cáo, tên website, domain, chữ [HD], [Vietsub], Free, Watch online…; '
     '(3) Nếu không rõ tựa đề hoặc chỉ có mã và diễn viên thì ghi "MÃ CODE - Tên diễn viên" hoặc "MÃ CODE - Tựa đề ngắn gọn"; '
     'nếu không có mã thì ghi "Tựa đề ngắn gọn - Tên diễn viên">\n'
     'Tags: <Danh sách 3–8 tag ngắn gọn, phân tách bằng dấu phẩy, gồm: phần đầu mã phim KHÔNG kèm số (ví dụ phim ABC-121 chỉ ghi tag ABC, ADCM-231 chỉ ghi tag ADCM), tên từng diễn viên (nếu biết), '
-    'và các nhãn thể loại / bối cảnh chính của phim như Cổ trang, Tâm lý, Công sở, Gia đình, Hài, Lãng mạn, Hành động… Không dùng dấu #>\n'
+    'và vài từ khoá nổi bật của phim. Không ghi lại thể loại. Không dùng dấu #>\n'
+    '$_genreLine\n'
     '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
     '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
     '3. Xưng hô lẫn nhau: <Với từng cặp nhân vật hay nói chuyện với nhau, ghi rõ họ xưng hô tiếng Việt thế nào '
@@ -94,11 +115,29 @@ class FilmSummaryMetadata {
     required this.filmContext,
     this.suggestedTitle = '',
     this.suggestedTags = const [],
+    this.tagged = true,
   });
 
   final String filmContext;
   final String suggestedTitle;
   final List<String> suggestedTags;
+
+  /// The AI named tags itself; false when they only come from the film's
+  /// code, too little to replace what the user has.
+  final bool tagged;
+
+  FilmSummaryMetadata onlyTags({required String keptContext}) =>
+      FilmSummaryMetadata(
+        filmContext: keptContext,
+        suggestedTags: suggestedTags,
+        tagged: tagged,
+      );
+
+  /// The tags after this summary, for a film that has [current].
+  List<String> tagsFor(List<String> current, {bool replace = false}) =>
+      replace && tagged && suggestedTags.isNotEmpty
+      ? normalizeFilmTags(suggestedTags)
+      : mergeFilmTags(current, suggestedTags);
 }
 
 const _ignoredCodePrefixes = {
@@ -207,10 +246,11 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     return FilmSummaryMetadata(
       filmContext: '',
       suggestedTags: extractMovieCodes(fallbackTitle),
+      tagged: false,
     );
   }
   String title = '';
-  final parsedTags = <String>[];
+  final parsedTags = <String>[], genres = <String>[];
   final contextLines = <String>[];
   var sawHeaderField = false;
 
@@ -249,6 +289,23 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       }
       continue;
     }
+    // Only before the summary itself, whose first part has a like name.
+    final genreMatch = contextLines.every((l) => l.trim().isEmpty)
+        ? RegExp(
+            r'^thể\s*loại\s*[:：]\s*(.*)$',
+            caseSensitive: false,
+          ).firstMatch(cleanLine)
+        : null;
+    if (genreMatch != null) {
+      sawHeaderField = true;
+      genres.addAll(
+        genreMatch
+            .group(1)!
+            .split(RegExp(r'[,;|•/]+'))
+            .map((g) => canonicalGenre(_stripWrappingDecorations(g))),
+      );
+      continue;
+    }
     contextLines.add(rawLine);
   }
 
@@ -259,11 +316,16 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     ...extractMovieCodes(title),
     ...extractMovieCodes(fallbackTitle),
   ];
-  final tags = normalizeFilmTags([...codes, ...parsedTags]);
+  final named = normalizeFilmTags([
+    ...genres,
+    for (final t in parsedTags) canonicalGenre(t),
+  ]);
+  final tags = normalizeFilmTags([...codes, ...named]);
   return FilmSummaryMetadata(
     filmContext: context.isNotEmpty ? context : trimmed,
     suggestedTitle: title,
     suggestedTags: tags,
+    tagged: named.isNotEmpty,
   );
 }
 

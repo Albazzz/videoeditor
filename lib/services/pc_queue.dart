@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/cue.dart';
 import 'active_work.dart';
+import 'ai_metadata.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
 import 'bookmarks.dart';
@@ -37,6 +38,9 @@ enum PcRunMode {
 
   /// Keep all lines; regenerate AI title, tags, and film context.
   retitle,
+
+  /// Regenerate the tags and genres alone.
+  retag,
 }
 
 /// One film in the computer's queue.
@@ -485,7 +489,8 @@ class PcQueue extends ChangeNotifier
             : 'Đang dịch lại ${q.translated}/${q.toTranslate} câu',
       );
     }
-    if (q.mode == PcRunMode.retitle && q.state == PcJobState.working) {
+    if ((q.mode == PcRunMode.retitle || q.mode == PcRunMode.retag) &&
+        q.state == PcJobState.working) {
       return PcJobStatus(
         id: q.job.id,
         title: q.job.title,
@@ -832,7 +837,7 @@ source: fresh.src,
       q.state = PcJobState.working;
       unawaited(switch (q.mode) {
         PcRunMode.retranslate => _retranslate(q),
-        PcRunMode.retitle => _retitle(q),
+        PcRunMode.retitle || PcRunMode.retag => _retitle(q),
         PcRunMode.make || PcRunMode.redo => _run(q),
       });
     }
@@ -850,6 +855,7 @@ source: fresh.src,
     SavedSubs saved,
     List<String> lines, {
     bool replaceTags = false,
+    bool tagsOnly = false,
   }) async {
     final summarizer =
         makeSummarizer?.call(q.job.id) ??
@@ -865,7 +871,7 @@ source: fresh.src,
         saved.title.isNotEmpty ? saved.title : q.job.title,
         '',
         lines,
-        promptOverride: appSettings.summaryPrompt,
+        promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
         fresh: true,
       )).trim();
       if (text.isEmpty) throw StateError('AI trả về tóm tắt trống');
@@ -873,28 +879,24 @@ source: fresh.src,
         text,
         fallbackTitle: saved.title.isNotEmpty ? saved.title : q.job.title,
       );
-      final latest = await SubtitleStore.load(q.job.id) ?? saved;
-      final canSetTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty;
-      final updated = latest
-          .withSummary(meta, replaceTags: replaceTags)
-          .copyWith(replaceTags: replaceTags);
-      await SubtitleStore.save(updated);
+      if (tagsOnly && !meta.tagged) throw StateError('AI không trả về tag nào');
+      var updated = (await saveAiMetadata(
+        q.job.id,
+        meta,
+        fallback: saved,
+        replaceTags: replaceTags,
+        tagsOnly: tagsOnly,
+      ))!;
+      if (updated.replaceTags != replaceTags) {
+        // The phone replaces its tags too when it fetches this film.
+        updated = updated.copyWith(replaceTags: replaceTags);
+        await SubtitleStore.save(updated);
+      }
       q.job = q.job.copyWith(
-title: updated.title,
-        filmContext: meta.filmContext,
+        title: updated.title,
+        filmContext: updated.filmContext,
         tags: updated.tags,
       );
-      if (updated.page.startsWith('http') &&
-          (canSetTitle || updated.tags.isNotEmpty)) {
-        try {
-          await Bookmarks.applyAiMetadata(
-            updated.page,
-            suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
-            suggestedTags: updated.tags,
-            replaceTags: replaceTags,
-          );
-        } catch (_) {}
-      }
       return updated;
     } finally {
       await summarizer.dispose();
@@ -904,7 +906,10 @@ title: updated.title,
   /// Regenerates AI title, tags, and film context while keeping all cues.
   Future<void> _retitle(PcQueued q) async {
     final epoch = q.runEpoch;
-    q.detail = 'AI đang làm lại tiêu đề và tag…';
+    final tagsOnly = q.mode == PcRunMode.retag;
+    q.detail = tagsOnly
+        ? 'AI đang làm lại tag…'
+        : 'AI đang làm lại tiêu đề và tag…';
     notifyListeners();
     final saved = await SubtitleStore.load(q.job.id);
     if (_isStale(q, epoch)) return;
@@ -929,12 +934,15 @@ title: updated.title,
         saved,
         lines,
         replaceTags: q.replaceTags,
+        tagsOnly: tagsOnly,
       );
       if (_isStale(q, epoch)) return;
       _lines[q.job.id] = updated.cues.length;
       q
         ..state = PcJobState.done
-        ..detail = updated.title.isNotEmpty
+        ..detail = tagsOnly
+            ? 'Đã làm lại tag: ${updated.tags.join(', ')}'
+            : updated.title.isNotEmpty
             ? 'Đã làm lại tiêu đề & tag: ${updated.title}'
             : 'Đã làm lại tiêu đề & tag';
       AppLog.i('máy tính', 'AI làm lại tiêu đề & tag ${updated.title}');

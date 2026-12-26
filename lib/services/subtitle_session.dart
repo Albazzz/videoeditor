@@ -274,12 +274,15 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     tags = mergeFilmTags(tags, codes);
   }
 
-  void applySummaryMetadata(FilmSummaryMetadata meta) {
+  void applySummaryMetadata(
+    FilmSummaryMetadata meta, {
+    bool replaceTags = false,
+  }) {
     filmContext = meta.filmContext;
     if (meta.suggestedTitle.isNotEmpty) {
       suggestedTitle = meta.suggestedTitle;
     }
-    tags = mergeFilmTags(tags, meta.suggestedTags);
+    tags = meta.tagsFor(tags, replace: replaceTags);
     lastSummaryAt = DateTime.now();
     lastSummaryMinutes = recognizedSpeechMinutes;
     if (_translator case final OpenRouterTranslator ai) {

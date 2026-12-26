@@ -7,7 +7,7 @@ import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
-import 'bookmarks.dart';
+import 'ai_metadata.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_revision.dart';
 import 'subtitle_store.dart';
@@ -51,6 +51,7 @@ class BatchRetranslate {
     bool requireSummary = true,
     bool replaceExisting = false,
     bool replaceTags = false,
+    bool tagsOnly = false,
     bool overwriteUserTitle = false,
     BatchSummarizerFactory? createSummarizer,
     RevisionTranslatorFactory? createTranslator,
@@ -80,6 +81,7 @@ class BatchRetranslate {
             requireSummary: requireSummary,
             replaceExisting: replaceExisting,
             replaceTags: replaceTags,
+            tagsOnly: tagsOnly,
             overwriteUserTitle: overwriteUserTitle,
             createSummarizer: createSummarizer ?? _defaultSummarizer,
             createTranslator: createTranslator,
@@ -103,10 +105,12 @@ class BatchRetranslate {
   }
 
   /// Queues [ids] to regenerate AI title, tags, and film context without
-  /// re-translating every subtitle line.
+  /// re-translating every subtitle line; with [tagsOnly] the title and the
+  /// context stay as they are.
   static int enqueueRetitle(
     List<String> ids, {
     bool replaceTags = true,
+    bool tagsOnly = false,
     bool overwriteUserTitle = false,
     BatchSummarizerFactory? createSummarizer,
     void Function(String videoId, String? error)? onFilmDone,
@@ -114,6 +118,7 @@ class BatchRetranslate {
     ids,
     metadataOnly: true,
     replaceTags: replaceTags,
+    tagsOnly: tagsOnly,
     overwriteUserTitle: overwriteUserTitle,
     createSummarizer: createSummarizer,
     onFilmDone: onFilmDone,
@@ -130,6 +135,7 @@ class BatchRetranslate {
     required bool requireSummary,
     bool replaceExisting = false,
     required bool replaceTags,
+    required bool tagsOnly,
     required bool overwriteUserTitle,
     required BatchSummarizerFactory createSummarizer,
     RevisionTranslatorFactory? createTranslator,
@@ -190,7 +196,7 @@ class BatchRetranslate {
             saved.title,
             '',
             [for (final i in indices) cues[i].source.trim()],
-            promptOverride: appSettings.summaryPrompt,
+            promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
             fresh: true,
           )).trim();
           if (text.isNotEmpty) {
@@ -198,58 +204,33 @@ class BatchRetranslate {
               text,
               fallbackTitle: saved.title,
             );
+            if (tagsOnly && !meta.tagged) return 'AI không trả về tag nào';
             context = meta.filmContext;
             if (isStoreEntry) {
-              final latest = await SubtitleStore.load(id) ?? saved;
-              final canSetTitle =
-                  meta.suggestedTitle.isNotEmpty &&
-                  (!latest.userTitled || overwriteUserTitle);
-              final nextTitle = canSetTitle ? meta.suggestedTitle : latest.title;
-              final nextTags =
-                  replaceTags && meta.suggestedTags.isNotEmpty
-                  ? meta.suggestedTags
-                  : mergeFilmTags(latest.tags, meta.suggestedTags);
-              final nextUserTitled = canSetTitle && overwriteUserTitle
-                  ? false
-                  : latest.userTitled;
-              await SubtitleStore.save(
-                latest.withMetadata(
-                  filmContext: meta.filmContext,
-                  title: nextTitle,
-                  tags: nextTags,
-                  userTitled: nextUserTitled,
-                  aiTitled: canSetTitle ? true : latest.aiTitled,
-                ),
+              await saveAiMetadata(
+                id,
+                meta,
+                fallback: saved,
+                replaceTags: replaceTags,
+                tagsOnly: tagsOnly,
+                overwriteUserTitle: overwriteUserTitle,
               );
-              if (latest.page.startsWith('http') &&
-                  (canSetTitle || nextTags.isNotEmpty)) {
-                try {
-                  await Bookmarks.applyAiMetadata(
-                    latest.page,
-                    suggestedTitle: canSetTitle ? meta.suggestedTitle : '',
-                    suggestedTags: nextTags,
-                    replaceTags: replaceTags,
-                    overwriteUserTitle: overwriteUserTitle,
-                  );
-                } catch (_) {
-                  // Unit tests without widget binding don't initialize SharedPreferences.
-                }
-              }
             } else if (id.startsWith('file:')) {
               final item = VideoItem(File(id.substring(5)), false);
-              final mergedTags =
-                  replaceTags && meta.suggestedTags.isNotEmpty
-                  ? meta.suggestedTags
-                  : mergeFilmTags(saved.tags, meta.suggestedTags);
               await VideoLibrary.saveCues(
                 item,
                 cues,
                 language: saved.language,
-                filmContext: meta.filmContext,
-                tags: mergedTags,
+                filmContext: tagsOnly ? saved.filmContext : meta.filmContext,
+                tags: meta.tagsFor(saved.tags, replace: replaceTags),
+              );
+              await saveAiMetadata(
+                id,
+                meta,
+                replaceTags: replaceTags,
+                tagsOnly: tagsOnly,
               );
             }
-            live?.applySummaryMetadata(meta);
           }
         } catch (e) {
           if (requireSummary || metadataOnly) rethrow;

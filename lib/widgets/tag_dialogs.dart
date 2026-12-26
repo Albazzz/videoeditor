@@ -1,0 +1,586 @@
+import 'package:flutter/material.dart';
+
+import '../services/app_settings.dart';
+import '../services/film_genres.dart';
+import '../services/openrouter_translator.dart';
+import 'common.dart';
+
+FilmTagKind tagKind(String tag) =>
+    filmTagKind(tag, custom: appSettings.customGenres);
+
+List<String> _split(String text) => normalizeFilmTags(
+  text.split(RegExp(r'[,;|\n]+')).map((e) => e.trim()),
+);
+
+/// Genres to tick, several at once, with a way to add one's own.
+class GenrePicker extends StatelessWidget {
+  const GenrePicker({super.key, required this.tags, required this.onChanged});
+
+  /// Every tag of the film: the genres among them are ticked.
+  final List<String> tags;
+  final void Function(String genre, bool on) onChanged;
+
+  Future<void> _addOwn(BuildContext context) async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Thêm thể loại'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Tên thể loại',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Thêm'),
+          ),
+        ],
+      ),
+    );
+    final clean = name?.trim() ?? '';
+    if (clean.isEmpty) return;
+    appSettings.addGenre(clean);
+    onChanged(canonicalGenre(clean), true);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: appSettings,
+    builder: (context, _) {
+      final on = {for (final t in tags) canonicalGenre(t).toLowerCase()};
+      Widget chip(String name, {bool own = false}) => FilterChip(
+        label: Text(name),
+        selected: on.contains(name.toLowerCase()),
+        visualDensity: VisualDensity.compact,
+        onSelected: (v) => onChanged(name, v),
+        onDeleted: own ? () => appSettings.removeGenre(name) : null,
+        deleteButtonTooltipMessage: 'Bỏ khỏi danh sách gợi ý',
+      );
+      final label = Theme.of(context).textTheme.labelMedium;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final MapEntry(:key, :value) in kFilmGenres.entries) ...[
+            Text(key, style: label),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 2,
+              children: [for (final g in value) chip(g)],
+            ),
+            const SizedBox(height: 8),
+          ],
+          Wrap(
+            spacing: 6,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final g in appSettings.customGenres) chip(g, own: true),
+              ActionChip(
+                avatar: const Icon(Icons.add, size: 16),
+                label: const Text('Thể loại khác…'),
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _addOwn(context),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Edits the tags of one film. Pops the new list, or null.
+class TagEditDialog extends StatefulWidget {
+  const TagEditDialog({
+    super.key,
+    required this.initialTags,
+    required this.suggestions,
+  });
+
+  final List<String> initialTags;
+  final List<String> suggestions;
+
+  @override
+  State<TagEditDialog> createState() => _TagEditDialogState();
+}
+
+class _TagEditDialogState extends State<TagEditDialog> {
+  late List<String> _tags = List.of(widget.initialTags);
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _add(Iterable<String> more) =>
+      setState(() => _tags = List.of(mergeFilmTags(_tags, more)));
+
+  void _addInput() {
+    _add(_split(_controller.text));
+    _controller.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Theme.of(context).textTheme.labelMedium;
+    final current = {for (final t in _tags) t.toLowerCase()};
+    final suggestions = [
+      for (final t in widget.suggestions)
+        if (!current.contains(t.toLowerCase()) &&
+            tagKind(t) != FilmTagKind.genre)
+          t,
+    ];
+    return AlertDialog(
+      title: const Text('Gắn / sửa tag'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_tags.isEmpty)
+                const Text('Chưa có tag nào.')
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final t in _tags)
+                      InputChip(
+                        label: Text(t),
+                        onDeleted: () => setState(() => _tags.remove(t)),
+                      ),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      decoration: const InputDecoration(
+                        hintText: 'Nhập tag (phân cách bằng dấu phẩy)',
+                        border: OutlineInputBorder(),
+                      ),
+                      onSubmitted: (_) => _addInput(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Thêm tag',
+                    icon: const Icon(Icons.add),
+                    onPressed: _addInput,
+                  ),
+                ],
+              ),
+              if (suggestions.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('Chọn nhanh tag có sẵn:', style: label),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final s in suggestions.take(24))
+                      ActionChip(
+                        label: Text(s),
+                        onPressed: () => _add([s]),
+                      ),
+                  ],
+                ),
+              ],
+              const Divider(height: 24),
+              GenrePicker(
+                tags: _tags,
+                onChanged: (genre, on) => on
+                    ? _add([genre])
+                    : setState(
+                        () => _tags.removeWhere(
+                          (t) =>
+                              canonicalGenre(t).toLowerCase() ==
+                              genre.toLowerCase(),
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_controller.text.trim().isNotEmpty) _addInput();
+            Navigator.pop(context, List<String>.of(_tags));
+          },
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
+}
+
+/// What to do to the tags of several films.
+class TagChange {
+  const TagChange({
+    required this.add,
+    this.remove = const {},
+    this.replaceAll = false,
+  });
+  final List<String> add;
+
+  /// In lower case.
+  final Set<String> remove;
+
+  /// Every old tag goes, [add] is all that is left.
+  final bool replaceAll;
+
+  bool get isEmpty => add.isEmpty && remove.isEmpty && !replaceAll;
+
+  List<String> apply(List<String> current) => replaceAll
+      ? normalizeFilmTags(add)
+      : mergeFilmTags([
+          for (final t in current)
+            if (!remove.contains(t.toLowerCase())) t,
+        ], add);
+}
+
+/// Edits the tags of several films at once. Pops a [TagChange], or null.
+class BatchTagEditDialog extends StatefulWidget {
+  const BatchTagEditDialog({super.key, required this.existingTags});
+
+  final List<String> existingTags;
+
+  @override
+  State<BatchTagEditDialog> createState() => _BatchTagEditDialogState();
+}
+
+class _BatchTagEditDialogState extends State<BatchTagEditDialog> {
+  final _addCtrl = TextEditingController();
+  final _remove = <String>{};
+  List<String> _genres = const [];
+  bool _replaceAll = false;
+
+  @override
+  void dispose() {
+    _addCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Theme.of(context).textTheme.labelMedium;
+    return AlertDialog(
+      title: const Text('Gắn / sửa tag hàng loạt'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _addCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Thêm tag mới (cách nhau dấu phẩy)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              GenrePicker(
+                tags: _genres,
+                onChanged: (genre, on) => setState(
+                  () => _genres = on
+                      ? mergeFilmTags(_genres, [genre])
+                      : [
+                          for (final g in _genres)
+                            if (g.toLowerCase() != genre.toLowerCase()) g,
+                        ],
+                ),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _replaceAll,
+                onChanged: (v) => setState(() => _replaceAll = v ?? false),
+                title: const Text('Bỏ hết tag cũ, chỉ giữ tag chọn ở trên'),
+              ),
+              if (widget.existingTags.isNotEmpty && !_replaceAll) ...[
+                Text('Chạm tag để gỡ khỏi các mục đã chọn:', style: label),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final t in widget.existingTags)
+                      FilterChip(
+                        label: Text(t),
+                        selected: _remove.contains(t.toLowerCase()),
+                        onSelected: (on) => setState(
+                          () => on
+                              ? _remove.add(t.toLowerCase())
+                              : _remove.remove(t.toLowerCase()),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            TagChange(
+              add: mergeFilmTags(_split(_addCtrl.text), _genres),
+              remove: Set.of(_remove),
+              replaceAll: _replaceAll,
+            ),
+          ),
+          child: const Text('Áp dụng'),
+        ),
+      ],
+    );
+  }
+}
+
+/// How the AI should describe films again.
+typedef RetitleChoice = ({
+  bool tagsOnly,
+  bool replaceTags,
+  bool overwriteUserTitle,
+});
+
+/// Asks before the AI redoes the tags (and title) of [count] films.
+Future<RetitleChoice?> askRetitle(
+  BuildContext context, {
+  int count = 1,
+  bool tagsOnly = false,
+  bool hasUserTitle = false,
+}) {
+  var replaceTags = true, overwriteUserTitle = false;
+  final films = count == 1 ? '' : ' cho $count phim';
+  return showDialog<RetitleChoice>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialog) => AlertDialog(
+        title: Text(
+          tagsOnly
+              ? 'AI làm lại toàn bộ tag$films?'
+              : 'AI làm lại tiêu đề & tag$films?',
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                tagsOnly
+                    ? 'AI đọc lời thoại để gắn lại tag và thể loại. Phụ đề, '
+                          'tiêu đề và tóm tắt giữ nguyên.'
+                    : 'Giữ nguyên phụ đề đã có; AI sẽ đọc lời thoại để tạo lại '
+                          'tiêu đề chuẩn, tag, thể loại và tóm tắt bối cảnh phim.',
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: true, label: Text('Chỉ tag')),
+                  ButtonSegment(value: false, label: Text('Cả tiêu đề')),
+                ],
+                selected: {tagsOnly},
+                onSelectionChanged: (v) =>
+                    setDialog(() => tagsOnly = v.single),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: replaceTags,
+                onChanged: (v) => setDialog(() => replaceTags = v ?? true),
+                title: const Text('Thay tag cũ bằng tag AI mới'),
+                subtitle: const Text('Bỏ chọn để chỉ thêm tag còn thiếu'),
+              ),
+              if (hasUserTitle && !tagsOnly)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: overwriteUserTitle,
+                  onChanged: (v) =>
+                      setDialog(() => overwriteUserTitle = v ?? false),
+                  title: const Text('Ghi đè cả tiêu đề đã đặt tay'),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, (
+              tagsOnly: tagsOnly,
+              replaceTags: replaceTags,
+              overwriteUserTitle: overwriteUserTitle && !tagsOnly,
+            )),
+            child: const Text('Làm lại'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+typedef TagStat = ({String key, String label, int count});
+
+/// Picks the tags films must have, genres first.
+class TagFilterSheet extends StatefulWidget {
+  const TagFilterSheet({
+    super.key,
+    required this.stats,
+    required this.selectedTags,
+    required this.onToggle,
+    required this.onClear,
+  });
+
+  final List<TagStat> stats;
+  final Set<String> selectedTags;
+  final ValueChanged<String> onToggle;
+  final VoidCallback onClear;
+
+  @override
+  State<TagFilterSheet> createState() => _TagFilterSheetState();
+}
+
+class _TagFilterSheetState extends State<TagFilterSheet> {
+  final _filterCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  Widget _tile(TagStat tag) => CheckboxListTile(
+    value: widget.selectedTags.contains(tag.key),
+    onChanged: (_) {
+      widget.onToggle(tag.key);
+      setState(() {});
+    },
+    title: Text(tag.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+    subtitle: Text('${tag.count} phim'),
+    controlAffinity: ListTileControlAffinity.leading,
+    dense: true,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _filterCtrl.text.trim().toLowerCase();
+    final groups = {for (final kind in FilmTagKind.values) kind: <TagStat>[]};
+    for (final t in widget.stats) {
+      if (t.label.toLowerCase().contains(q)) groups[tagKind(t.label)]!.add(t);
+    }
+    groups.removeWhere((_, tags) => tags.isEmpty);
+    final rows = <Widget>[
+      for (final MapEntry(:key, :value) in groups.entries) ...[
+        if (groups.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+            child: Text(
+              switch (key) {
+                FilmTagKind.genre => 'Thể loại',
+                FilmTagKind.code => 'Mã phim',
+                FilmTagKind.other => 'Tag khác',
+              },
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+          ),
+        for (final t in value) _tile(t),
+      ],
+    ];
+    final size = MediaQuery.sizeOf(context);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final available = (size.height * 0.78 - bottomInset).clamp(220.0, 620.0);
+    final many = widget.stats.length > 5;
+    Widget note(String text) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Text(text, textAlign: TextAlign.center),
+    );
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SizedBox(
+          height: many ? available : null,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + bottomInset),
+            child: Column(
+              mainAxisSize: many ? MainAxisSize.max : MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Lọc theo tag (${widget.stats.length})',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.selectedTags.isEmpty
+                          ? null
+                          : () {
+                              widget.onClear();
+                              setState(() {});
+                            },
+                      child: const Text('Xoá lọc'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClearableField(
+                  controller: _filterCtrl,
+                  hint: 'Tìm tag…',
+                  prefixIcon: const Icon(Icons.search),
+                  onChanged: (_) => setState(() {}),
+                ),
+                if (widget.stats.isEmpty)
+                  note('Chưa có tag nào trong thư viện.')
+                else if (rows.isEmpty)
+                  note('Không tìm thấy tag phù hợp.')
+                else
+                  Flexible(
+                    fit: many ? FlexFit.tight : FlexFit.loose,
+                    child: ListView.builder(
+                      shrinkWrap: !many,
+                      itemCount: rows.length,
+                      itemBuilder: (_, i) => rows[i],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

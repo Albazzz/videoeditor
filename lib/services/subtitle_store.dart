@@ -533,15 +533,19 @@ class SavedSubs implements SubsHeader {
 
   /// What an AI summary changes: context, title (never one the user typed)
   /// and tags, added to the present ones or, with [replaceTags], instead.
-  SavedSubs withSummary(FilmSummaryMetadata meta, {bool replaceTags = false}) {
-    final retitle = !userTitled && meta.suggestedTitle.isNotEmpty;
+  SavedSubs withSummary(
+    FilmSummaryMetadata meta, {
+    bool replaceTags = false,
+    bool overwriteUserTitle = false,
+  }) {
+    final retitle =
+        meta.suggestedTitle.isNotEmpty && (!userTitled || overwriteUserTitle);
     return copyWith(
       filmContext: meta.filmContext,
       title: retitle ? meta.suggestedTitle : null,
       aiTitled: retitle ? true : null,
-      tags: replaceTags && meta.suggestedTags.isNotEmpty
-          ? meta.suggestedTags
-          : mergeFilmTags(tags, meta.suggestedTags),
+      userTitled: retitle ? false : null,
+      tags: meta.tagsFor(tags, replace: replaceTags),
       updated: DateTime.now(),
     );
   }
