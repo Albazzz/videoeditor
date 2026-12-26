@@ -664,6 +664,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     SavedSubs? saved,
     VideoItem? item,
     bool hasSavedAudio = false,
+    Future<void> Function()? onEditTags,
     Future<bool> Function(BuildContext dialogContext)? onRelisten,
   }) async {
     await Navigator.push(
@@ -676,6 +677,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           saved: saved,
           item: item,
           hasSavedAudio: hasSavedAudio,
+          onEditTags: onEditTags,
           onRelisten: onRelisten,
           onDelete: onDelete,
         ),
@@ -711,6 +713,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       cues: s.cues,
       saved: s,
       hasSavedAudio: _audio.containsKey(info.id),
+      onEditTags: () => _editTagsFor(
+        entry: _entries
+            .where((e) => e.id == SavedLibraryEntry.subtitleId(info))
+            .firstOrNull,
+        sub: info,
+      ),
       onRelisten: (dialogCtx) => _relistenSaved(info, dialogContext: dialogCtx),
       onDelete: () => _deleteSubtitlesAndAudio([s.id]),
     );
@@ -2546,7 +2554,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           ),
           items: [
             GroupedActionItem(
-              label: 'Tag',
+              label: 'Sửa tag',
               icon: Icons.label_outline,
               value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
               onTap: () => _editTagsFor(entry: entry, sub: primarySub),

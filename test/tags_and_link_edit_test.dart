@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/models/cue.dart';
 import 'package:video/screens/subtitle_library_screen.dart';
+import 'package:video/screens/subtitle_view_screen.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/subtitle_store.dart';
 import 'package:video/widgets/saved_thumbnail_card.dart';
@@ -162,7 +163,7 @@ void main() {
           id: 'sub-edit',
           title: 'ABC-121 - Bản Cũ',
           page: oldUrl,
-          tags: ['ABC-121'],
+          tags: ['ABC-121', 'Tag bỏ'],
         ),
       );
       await Bookmarks.moveSubtitles(['sub-edit'], 'Yêu thích');
@@ -186,7 +187,20 @@ void main() {
     // 1. Edit tags manually via grouped Thông tin sheet.
     await tester.tap(find.byTooltip('Thêm').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Tag'));
+    await tester.tap(find.text('Sửa tag'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(InputChip, 'ABC-121'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == 'Tên tag',
+      ),
+      'ABC-122',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Đổi tên'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Xoá tag Tag bỏ'));
     await tester.pumpAndSettle();
 
     await tester.enterText(
@@ -204,16 +218,42 @@ void main() {
       final check = await tester.runAsync(() => SubtitleStore.load('sub-edit'));
       final bms = await tester.runAsync(Bookmarks.load);
       if (check != null &&
-          check.tags.length > 1 &&
+          check.tags.contains('Hana') &&
           (bms?.single.tags.length ?? 0) > 1) {
         break;
       }
     }
 
     final taggedSub = (await tester.runAsync(() => SubtitleStore.load('sub-edit')))!;
-    expect(taggedSub.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+    expect(taggedSub.tags, ['ABC-122', 'Tâm lý', 'Hana']);
     final taggedBm = (await tester.runAsync(Bookmarks.load))!.single;
-    expect(taggedBm.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+    expect(taggedBm.tags, ['ABC-122', 'Tâm lý', 'Hana']);
+
+    // The subtitle viewer opens the same editor. Cancelling preserves all tags.
+    await tester.tap(find.byTooltip('Thêm').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xem / sửa phụ đề'));
+    await waitFor(tester, find.text('Xin chào'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(SubtitleViewScreen),
+        matching: find.byTooltip('Thêm'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sửa tag'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Xoá tag Hana'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Huỷ'));
+    await tester.pumpAndSettle();
+    expect(
+      (await tester.runAsync(() => SubtitleStore.load('sub-edit')))?.tags,
+      taggedSub.tags,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // 2. Edit video link -> preserves cues, folder, tags & migrates thumbnail!
     await tester.tap(find.byTooltip('Thêm').first);
@@ -244,12 +284,12 @@ void main() {
     expect(movedSub.page, newUrl);
     expect(movedSub.source, isEmpty);
     expect(movedSub.cues.length, 1);
-    expect(movedSub.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+    expect(movedSub.tags, ['ABC-122', 'Tâm lý', 'Hana']);
 
     final movedBm = (await tester.runAsync(Bookmarks.load))!.single;
     expect(movedBm.url, newUrl);
     expect(movedBm.folder, 'Yêu thích');
-    expect(movedBm.tags, ['ABC-121', 'Tâm lý', 'Hana']);
+    expect(movedBm.tags, ['ABC-122', 'Tâm lý', 'Hana']);
 
     final dir = (await tester.runAsync(Bookmarks.thumbDir))!;
     expect(

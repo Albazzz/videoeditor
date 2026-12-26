@@ -335,7 +335,7 @@ void main() {
       expect(find.text('Bỏ lưu trang'), findsNothing);
 
       // Edit Tag without bookmark -> persists cleanly.
-      await tester.tap(find.text('Tag'));
+      await tester.tap(find.text('Sửa tag'));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byWidgetPredicate(

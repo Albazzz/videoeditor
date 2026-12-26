@@ -133,6 +133,28 @@ class _TagEditDialogState extends State<TagEditDialog> {
     _controller.clear();
   }
 
+  Future<void> _renameTag(String tag) async {
+    final value = await askText(
+      context,
+      'Đổi tên tag',
+      initial: tag,
+      label: 'Tên tag',
+      action: 'Đổi tên',
+    );
+    if (!mounted || value == null) return;
+    final renamed = _split(value).singleOrNull;
+    if (renamed == null) {
+      toast(context, 'Nhập một tên tag mới.');
+      return;
+    }
+    if (_tags.any((t) => t != tag && t.toLowerCase() == renamed.toLowerCase())) {
+      toast(context, 'Tag "$renamed" đã có trên phim này.');
+      return;
+    }
+    final index = _tags.indexOf(tag);
+    if (index >= 0) setState(() => _tags[index] = renamed);
+  }
+
   @override
   Widget build(BuildContext context) {
     final label = Theme.of(context).textTheme.labelMedium;
@@ -154,7 +176,9 @@ class _TagEditDialogState extends State<TagEditDialog> {
             children: [
               if (_tags.isEmpty)
                 const Text('Chưa có tag nào.')
-              else
+              else ...[
+                Text('Chạm tag để đổi tên hoặc bấm × để xoá.', style: label),
+                const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
@@ -162,10 +186,15 @@ class _TagEditDialogState extends State<TagEditDialog> {
                     for (final t in _tags)
                       InputChip(
                         label: Text(t),
+                        avatar: const Icon(Icons.edit_outlined, size: 16),
+                        tooltip: 'Đổi tên tag $t',
+                        onPressed: () => _renameTag(t),
                         onDeleted: () => setState(() => _tags.remove(t)),
+                        deleteButtonTooltipMessage: 'Xoá tag $t',
                       ),
                   ],
                 ),
+              ],
               const SizedBox(height: 12),
               Row(
                 children: [

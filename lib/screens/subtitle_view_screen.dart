@@ -81,6 +81,7 @@ class SubtitleViewScreen extends StatefulWidget {
     this.saved,
     this.item,
     this.hasSavedAudio = false,
+    this.onEditTags,
     this.onRelisten,
   });
 
@@ -93,6 +94,7 @@ class SubtitleViewScreen extends StatefulWidget {
   final SavedSubs? saved;
   final VideoItem? item;
   final bool hasSavedAudio;
+  final Future<void> Function()? onEditTags;
   final Future<bool> Function(BuildContext dialogContext)? onRelisten;
 
   @override
@@ -795,6 +797,12 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
                 GroupedActionSection(
                   title: 'Thông tin',
                   items: [
+                    if (widget.onEditTags case final edit?)
+                      GroupedActionItem(
+                        label: 'Sửa tag',
+                        icon: Icons.label_outline,
+                        onTap: edit,
+                      ),
                     if (s != null) ...[
                       GroupedActionItem(
                         label: 'Đổi tên',
