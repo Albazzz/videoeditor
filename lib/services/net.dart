@@ -24,16 +24,6 @@ class Net {
   static const _channel = MethodChannel('vsub/net');
   static bool _native = Platform.isIOS;
 
-  static Future<(int, Uint8List)> get(
-    Uri url,
-    Map<String, String> headers, {
-    http.Client? client,
-    Duration timeout = const Duration(seconds: 30),
-  }) async {
-    final res = await fetch(url, headers, client: client, timeout: timeout);
-    return (res.status, res.bytes);
-  }
-
   static Future<NetResponse> fetch(
     Uri url,
     Map<String, String> headers, {

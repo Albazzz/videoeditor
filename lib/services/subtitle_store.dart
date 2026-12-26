@@ -731,51 +731,6 @@ class SubtitleStore {
 
   /// Bumped after every save or delete, for screens showing summaries.
   static final changes = ValueNotifier<int>(0);
-  static Map<String, PageSubs>? _marks;
-  static int _marksAt = -1;
-
-  /// What the store holds for each web page (address without #…), for
-  /// the "has subtitles" mark on saved pages. Cached until the next change.
-  static Future<Map<String, PageSubs>> pageMarks() async {
-    final at = changes.value;
-    if (_marks case final Map<String, PageSubs> marks when _marksAt == at) {
-      return marks;
-    }
-    final out = <String, PageSubs>{};
-    final all = await summaries();
-    final seen = <String>{};
-    for (final s in all) {
-      if (!s.page.startsWith('http')) continue;
-      final key = pageKey(s.page);
-      seen.add('${s.id}\n$key');
-      out[key] = PageSubs.of(s, out[key]);
-    }
-    final byId = {for (final s in all) s.id: s};
-    final links = Directory(p.join((await _dir()).path, 'video_links'));
-    if (await links.exists()) {
-      await for (final file in links.list(followLinks: false)) {
-        if (file is! File || !file.path.endsWith('.json')) continue;
-        try {
-          final link = jsonDecode(await file.readAsString()) as Map;
-          final s = byId[link['id']];
-          final page = link['page'];
-          if (s == null ||
-              s.lines == 0 ||
-              page is! String ||
-              !page.startsWith('http')) {
-            continue;
-          }
-          final key = pageKey(page);
-          if (seen.add('${s.id}\n$key')) out[key] = PageSubs.of(s, out[key]);
-        } catch (_) {
-          /* Ignore an incomplete or old link. */
-        }
-      }
-    }
-    _marksAt = at;
-    return _marks = out;
-  }
-
   static Future<Directory> _dir() async {
     final base = overrideDir ?? await getApplicationSupportDirectory();
     final dir = Directory(p.join(base.path, 'subs'));
@@ -1187,7 +1142,8 @@ class SubtitleStore {
     return null;
   }
 
-  /// Newest first.
+  /// Everything in full, newest first; the app reads [summaries] instead.
+  @visibleForTesting
   static Future<List<SavedSubs>> list() async {
     final ids = <String>{};
     await for (final e in (await _dir()).list()) {
@@ -1546,43 +1502,4 @@ class SessionSaver {
     session.removeListener(_changed);
     return save();
   }
-}
-
-/// The subtitles kept for one page (all its videos), in short.
-class PageSubs {
-  const PageSubs({
-    required this.lines,
-    required this.whole,
-    required this.progress,
-    required this.canResume,
-    this.translated = 0,
-  });
-
-  /// [s] added to what is already known for the page ([before]).
-  factory PageSubs.of(SubsInfo s, PageSubs? before) {
-    final p = s.progress;
-    final b = before?.progress;
-    return PageSubs(
-      lines: s.lines + (before?.lines ?? 0),
-      whole: s.isWholeVideo || (before?.whole ?? false),
-      progress: p == null ? b : (b == null || p > b ? p : b),
-      canResume: s.canResume || (before?.canResume ?? false),
-      translated: s.lines - s.untranslated + (before?.translated ?? 0),
-    );
-  }
-
-  final int lines;
-  final int translated;
-  final bool whole;
-  final double? progress;
-  final bool canResume;
-
-  /// "CC · đủ", "CC · 45%" or "CC · 120 dòng".
-  String get label => lines == 0
-      ? 'Phụ đề đang chờ'
-      : whole
-      ? 'Có phụ đề · đủ phim'
-      : progress != null
-      ? 'Có phụ đề · ${(progress! * 100).round()}%'
-      : 'Có phụ đề · $lines dòng';
 }

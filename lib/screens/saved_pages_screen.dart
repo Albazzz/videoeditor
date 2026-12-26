@@ -18,7 +18,6 @@ class SavedPagesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SubtitleLibraryScreen(
     visit: visit,
-    includeBookmarks: true,
     deferHeavy: !active,
     source: source,
   );

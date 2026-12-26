@@ -85,7 +85,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: SubtitleLibraryScreen(
-          includeBookmarks: false,
           source: SubtitleLibrarySource(
             loadSummaries: () async => const <SubsInfo>[],
             loadBookmarks: () async => const [],

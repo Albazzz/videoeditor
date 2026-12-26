@@ -28,7 +28,7 @@ video; việc đổi trang hoặc kết quả trả về muộn không được 
 
 Âm thanh được giữ riêng theo video cho đến khi người dùng xác nhận xóa, kể cả
 khi làm xong, dừng dịch hoặc mở lại app. Bộ nhận dạng chỉ xóa bản làm việc tạm;
-bản âm thanh giữ lại không nằm trong thư mục dọn cache. Vào **Kho phụ đề →
+bản âm thanh giữ lại không nằm trong thư mục dọn cache. Vào **Kho phụ đề → ⋯ →
 Âm thanh lưu riêng**, hoặc menu phụ đề của video, để xem dung lượng và chọn
 **Xác nhận…**. Có thể tiếp tục giữ; nếu xác nhận xóa lúc đang xử lý, app sẽ dừng
 phiên và chờ đóng các bộ ghi trước khi xóa. Phụ đề và video gốc không bị xóa.

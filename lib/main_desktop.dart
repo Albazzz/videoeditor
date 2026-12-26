@@ -954,7 +954,6 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
               MaterialPageRoute(
                 builder: (_) => const SubtitleLibraryScreen(
                   desktop: true,
-                  includeBookmarks: true,
                 ),
               ),
             ),

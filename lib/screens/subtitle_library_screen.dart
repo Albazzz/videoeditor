@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../widgets/work_cards.dart';
-import '../widgets/cue_list.dart';
 import 'package:flutter/services.dart';
 
 import '../services/active_work.dart';
@@ -28,7 +27,6 @@ import '../services/subtitle_store.dart';
 import '../services/subtitle_resume.dart';
 import '../widgets/subtitle_resume.dart';
 import '../services/translator.dart';
-import '../services/translation_reports.dart';
 import '../services/video_library.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/common.dart';
@@ -41,57 +39,16 @@ import '../widgets/grouped_actions_sheet.dart';
 import 'downloads_screen.dart';
 import 'retained_audio_screen.dart';
 import '../widgets/context_approval_sheet.dart';
-import '../services/subtitle_revision.dart';
 import '../widgets/subtitle_import.dart';
 import '../widgets/tag_dialogs.dart';
 import '../widgets/subtitle_revision.dart';
 
-bool _canOpen(String page) => page.startsWith('http') || isMediaPage(page);
+import '../widgets/library_dialogs.dart';
+import 'subtitle_view_screen.dart';
+
 bool _canSend(SubsInfo s) =>
     !s.imported &&
     (s.page.startsWith('http') || isCloudPage(s.page) || s.lines > 0);
-
-/// "Làm lại từ đầu": after asking, stops any work on [s], deletes its
-/// lines and opens the page to make them again from the start of the
-/// film. True when it went ahead.
-Future<bool> restartSubtitles(
-  BuildContext context,
-  SubsHeader s, {
-  required int lines,
-}) async {
-  final name = s.title.isEmpty ? (Uri.tryParse(s.page)?.host ?? '') : s.title;
-  final ok = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Làm lại từ đầu?'),
-      content: Text(
-        'Nghe và dịch lại "$name" từ đầu khi phim chạy trên trang. '
-        '$lines dòng cũ được cất riêng, có thể khôi phục.\n\n'
-        'Chỉ muốn dịch lại câu sai thì dùng "Dịch lại"; còn thiếu đoạn thì '
-        'dùng "Làm tiếp".',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('Huỷ'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Làm lại'),
-        ),
-      ],
-    ),
-  );
-  if (ok != true) return false;
-  await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-  await SubtitleStore.startOver(s.id, fromPage: true);
-  ActiveWork.forgetStopped(s.id);
-  requestRestart(s.page);
-  if (context.mounted) {
-    toast(context, 'Mở trang, sẽ làm lại từ đầu khi phim chạy');
-  }
-  return true;
-}
 
 /// Data loaders used by [SubtitleLibraryScreen] (overrideable in tests).
 class SubtitleLibrarySource {
@@ -128,14 +85,13 @@ class SubtitleLibraryScreen extends StatefulWidget {
   const SubtitleLibraryScreen({
     super.key,
     this.visit = 0,
-    this.includeBookmarks = false,
     this.desktop = false,
     this.deferHeavy = false,
     this.source = const SubtitleLibrarySource(),
   });
 
   final int visit;
-  final bool includeBookmarks, desktop, deferHeavy;
+  final bool desktop, deferHeavy;
   final SubtitleLibrarySource source;
 
   @override
@@ -254,81 +210,57 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       }
     }
 
-    if (widget.includeBookmarks) {
-      final index =
-          <String, ({String text, String compact, Set<String> tagKeys})>{};
-      final titleSeen = <String>{};
-      final titlePool = <({String title, String lower, String compact})>[];
-      var subCount = 0;
-      var unclassifiedCount = 0;
-      var audioCount = 0;
-      for (final e in _entries) {
-        if (e.subtitles.isNotEmpty) subCount++;
-        if (e.folder.isEmpty) unclassifiedCount++;
-        if (_entryAudioIds(e).isNotEmpty) audioCount++;
-        final tagKeys = <String>{};
-        addTagsFrom(e.tags, tagKeys);
-        final rawText = [
-          e.title,
-          e.page,
-          e.folder,
-          ...e.subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
-          ...e.tags,
-        ].join(' ').toLowerCase();
-        index[e.id] = (
-          text: rawText,
-          compact: rawText.replaceAll(RegExp(r'[-_\s]+'), ''),
-          tagKeys: tagKeys,
-        );
-        final cleanTitle = e.title.trim();
-        if (cleanTitle.isNotEmpty &&
-            titleSeen.add(cleanTitle.toLowerCase())) {
-          final lowerTitle = cleanTitle.toLowerCase();
-          titlePool.add((
-            title: cleanTitle,
-            lower: lowerTitle,
-            compact: lowerTitle.replaceAll(RegExp(r'[-_\s]+'), ''),
-          ));
-        }
-      }
-      _entryIndex = index;
-      _titleSuggestionsPool = titlePool;
-      _statusCounts = (
-        all: _entries.length + _videos.length,
-        subtitles: subCount,
-        unclassified: unclassifiedCount + _videos.length,
-        audio:
-            audioCount +
-            _videos
-                .where(
-                  (v) => _audio.containsKey('file:${v.$1.file.absolute.path}'),
-                )
-                .length +
-            _orphanAudio.length,
+    final index =
+        <String, ({String text, String compact, Set<String> tagKeys})>{};
+    final titleSeen = <String>{};
+    final titlePool = <({String title, String lower, String compact})>[];
+    var subCount = 0;
+    var unclassifiedCount = 0;
+    var audioCount = 0;
+    for (final e in _entries) {
+      if (e.subtitles.isNotEmpty) subCount++;
+      if (e.folder.isEmpty) unclassifiedCount++;
+      if (_entryAudioIds(e).isNotEmpty) audioCount++;
+      final tagKeys = <String>{};
+      addTagsFrom(e.tags, tagKeys);
+      final rawText = [
+        e.title,
+        e.page,
+        e.folder,
+        ...e.subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
+        ...e.tags,
+      ].join(' ').toLowerCase();
+      index[e.id] = (
+        text: rawText,
+        compact: rawText.replaceAll(RegExp(r'[-_\s]+'), ''),
+        tagKeys: tagKeys,
       );
-    } else {
-      final web = _web ?? const <SubsInfo>[];
-      for (final s in web) {
-        addTagsFrom(s.tags, null);
+      final cleanTitle = e.title.trim();
+      if (cleanTitle.isNotEmpty &&
+          titleSeen.add(cleanTitle.toLowerCase())) {
+        final lowerTitle = cleanTitle.toLowerCase();
+        titlePool.add((
+          title: cleanTitle,
+          lower: lowerTitle,
+          compact: lowerTitle.replaceAll(RegExp(r'[-_\s]+'), ''),
+        ));
       }
-      _entryIndex = const {};
-      _titleSuggestionsPool = const [];
-      _statusCounts = (
-        all: web.length + _videos.length,
-        subtitles: web.length,
-        unclassified:
-            web.where((s) => (_folderOf[s.id] ?? '').isEmpty).length +
-            _videos.length,
-        audio:
-            web.where((s) => _audio.containsKey(s.id)).length +
-            _videos
-                .where(
-                  (v) => _audio.containsKey('file:${v.$1.file.absolute.path}'),
-                )
-                .length +
-            _orphanAudio.length,
-      );
     }
+    _entryIndex = index;
+    _titleSuggestionsPool = titlePool;
+    _statusCounts = (
+      all: _entries.length + _videos.length,
+      subtitles: subCount,
+      unclassified: unclassifiedCount + _videos.length,
+      audio:
+          audioCount +
+          _videos
+              .where(
+                (v) => _audio.containsKey('file:${v.$1.file.absolute.path}'),
+              )
+              .length +
+          _orphanAudio.length,
+    );
 
     final keys = counts.keys.toList()
       ..sort((a, b) {
@@ -350,10 +282,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   };
 
   void _recomputeVisibleEntries() {
-    if (!widget.includeBookmarks) {
-      _cachedVisibleEntries = const [];
-      return;
-    }
     final words = _query
         .trim()
         .toLowerCase()
@@ -423,15 +351,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       }
       _folderOf = nextFolderOf;
-      if (widget.includeBookmarks) {
-        _bookmarks = [
-          for (final b in _bookmarks)
-            movedUrls.contains(Bookmarks.key(b.url))
-                ? b.copyWith(folder: folder)
-                : b,
-        ];
-        _entries = mergeSavedLibrary(_bookmarks, _web ?? const [], _folderOf);
-      }
+      _bookmarks = [
+        for (final b in _bookmarks)
+          movedUrls.contains(Bookmarks.key(b.url))
+              ? b.copyWith(folder: folder)
+              : b,
+      ];
+      _entries = mergeSavedLibrary(_bookmarks, _web ?? const [], _folderOf);
       _rebuildLibraryCaches();
     });
   }
@@ -457,7 +383,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final orphans = <RetainedAudio>[];
     for (final a in _audioInfo.values) {
       if (linked.contains(a.videoId)) continue;
-      if (widget.includeBookmarks && a.page.startsWith('http')) {
+      if (a.page.startsWith('http')) {
         final pageId = SavedLibraryEntry.pageId(a.page);
         if (entryById.containsKey(pageId)) {
           byEntry.putIfAbsent(pageId, () => []).add(a);
@@ -517,7 +443,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final src = widget.source;
     final coreErrors = <String>[];
     var gotSubs = false;
-    var gotBookmarks = !widget.includeBookmarks;
+    var gotBookmarks = false;
 
     Future<List<SubsInfo>> loadSubs() async {
       try {
@@ -540,7 +466,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
 
     Future<List<Bookmark>> loadBm() async {
-      if (!widget.includeBookmarks) return const <Bookmark>[];
       try {
         final v = await src.loadBookmarks();
         gotBookmarks = true;
@@ -552,7 +477,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
 
     Future<List<String>> loadBmFolders() async {
-      if (!widget.includeBookmarks) return const <String>[];
       try {
         return await src.loadFolders();
       } catch (e) {
@@ -587,19 +511,15 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       _loadError = coreErrors.isEmpty ? null : coreErrors.join('\n');
       _web = web;
       _folderOf = folderMap;
-      if (widget.includeBookmarks) {
-        _bookmarks = bookmarks;
-        _folders = folders;
-        _entries = mergeSavedLibrary(_bookmarks, web, _folderOf);
-        _picked.removeWhere((id) => !_entries.any((e) => e.id == id));
-      } else {
-        _picked.removeWhere((id) => !web.any((s) => s.id == id));
-      }
+      _bookmarks = bookmarks;
+      _folders = folders;
+      _entries = mergeSavedLibrary(_bookmarks, web, _folderOf);
+      _picked.removeWhere((id) => !_entries.any((e) => e.id == id));
       _recomputeOrphanAudio();
       _rebuildLibraryCaches();
     });
     StartupMetrics.instance.markSavedLibraryReady(
-      itemCount: widget.includeBookmarks ? _entries.length : web.length,
+      itemCount: _entries.length,
     );
 
     if (widget.deferHeavy) return;
@@ -751,7 +671,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _SubtitleView(
+        builder: (_) => SubtitleViewScreen(
           title: title,
           subtitle: subtitle,
           cues: cues,
@@ -1277,9 +1197,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ];
     final openUrls = <String>{
       for (final b in saved)
-        if (_canOpen(b.url)) b.url,
+        if (canOpenPage(b.url)) b.url,
       for (final s in targets)
-        if (_canOpen(s.page)) s.page,
+        if (canOpenPage(s.page)) s.page,
     }.toList();
     if (retranslateTargets.isEmpty &&
         relistenTargets.isEmpty &&
@@ -1402,7 +1322,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'restore':
         await _restoreOldLines(targets.single.id);
       case 'fresh':
-        if (targets.length == 1 && _canOpen(targets.single.page)) {
+        if (targets.length == 1 && canOpenPage(targets.single.page)) {
           if (await restartSubtitles(
             context,
             targets.single,
@@ -1413,7 +1333,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         } else if (openUrls.isNotEmpty) {
           final resetTargets = [
             for (final s in targets)
-              if (_canOpen(s.page)) s,
+              if (canOpenPage(s.page)) s,
           ];
           if (resetTargets.isNotEmpty) {
             final ok = await confirmMany(
@@ -1460,69 +1380,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
 
   Future<void> _webAction(SubsInfo s, String action) async {
     switch (action) {
-      case 'picture':
-        await editStoredPicture(
-          context,
-          Bookmarks.subtitlePictureKey(s.id),
-          fallbackKey: s.page,
-        );
-        if (mounted) setState(() {});
       case 'view':
         await _view(s);
       case 'pc':
         await sendToPc(context, [s], chooseMode: true);
       case 'pcfile':
         await exportJobsFile(context, [s], chooseMode: true);
-      case 'open':
-        requestOpenPage(s.page);
       case 'resume':
         _resume(s);
-      case 'retitle':
-        await _retitleWithAi([s]);
-      case 'retranslate':
-        await _retranslateSaved(s);
-      case 'relisten':
-        await _relistenSaved(s);
-      case 'quick_redo':
-        await _openQuickRedoSheet([s]);
-      case 'tags':
-        await _editTagsFor(sub: s);
-        return;
-      case 'edit_link':
-        await _editVideoLinkFor(sub: s);
-        return;
-      case 'prefer':
-        final session = ActiveWork.find(s.id)?.session;
-        if (session != null) session.preferred = !session.preferred;
-      case 'stop':
-        await ActiveWork.stop(ActiveWork.find(s.id)?.session);
-        await _reload();
-      case 'restart':
-        if (await restartSubtitles(context, s, lines: s.lines)) await _reload();
-      case 'folder':
-        final folder = await pickFolder(
-          context,
-          current: _folderOf[s.id] ?? '',
-        );
-        if (folder == null) return;
-        await Bookmarks.moveSubtitles([s.id], folder);
-        _applyFolderLocal([s.id], const [], folder);
-        return;
-      case 'rename':
-        final name = await askText(context, 'Đổi tên', initial: s.title);
-        if (name == null || name.isEmpty) return;
-        final latest = await SubtitleStore.load(s.id);
-        if (latest == null) return;
-        await SubtitleStore.save(latest.withTitle(name, userTitled: true));
-        await _reload();
-      case 'audio':
-        if (!mounted) return;
-        final deleted = await _confirmAndDeleteAudioScope(
-          scopeTitle: '"${_name(s)}"',
-          audioIds: [s.id],
-          itemCount: 1,
-        );
-        if (!deleted) return;
       case 'delete':
         if (!await confirmMany(
           context,
@@ -1948,14 +1813,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
 
   // ---- several at once ----
 
-  List<SubsInfo> get _pickedEntries => widget.includeBookmarks
-      ? _entries
-            .where((e) => _picked.contains(e.id))
-            .expand((e) => e.subtitles)
-            .toList()
-      : (_web ?? const <SubsInfo>[])
-            .where((s) => _picked.contains(s.id))
-            .toList();
+  List<SubsInfo> get _pickedEntries => _entries
+      .where((e) => _picked.contains(e.id))
+      .expand((e) => e.subtitles)
+      .toList();
 
   List<Bookmark> get _pickedBookmarks => [
     for (final e in _entries)
@@ -2054,16 +1915,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       case 'open':
         requestOpenPages(
-          widget.includeBookmarks
-              ? _entries
-                    .where((e) => _picked.contains(e.id) && _canOpen(e.page))
-                    .map((e) => e.page)
-                    .toList()
-              : {
-                  ...saved.map((b) => b.url),
-                  for (final s in chosen)
-                    if (_canOpen(s.page)) s.page,
-                }.toList(),
+          _entries
+              .where((e) => _picked.contains(e.id) && canOpenPage(e.page))
+              .map((e) => e.page)
+              .toList(),
         );
       case 'folder':
         final folder = await pickFolder(context);
@@ -2077,24 +1932,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         _applyFolderLocal(subIds, urls, folder);
         return;
       case 'audio':
-        final withAudio = widget.includeBookmarks
-            ? _entries
-                  .where((e) => _picked.contains(e.id))
-                  .expand(_entryAudioIds)
-                  .toSet()
-                  .toList()
-            : [
-                for (final s in chosen)
-                  if (_audio.containsKey(s.id)) s.id,
-              ];
-        final itemCount = widget.includeBookmarks
-            ? _entries
-                  .where(
-                    (e) =>
-                        _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
-                  )
-                  .length
-            : withAudio.length;
+        final withAudio = _entries
+            .where((e) => _picked.contains(e.id))
+            .expand(_entryAudioIds)
+            .toSet()
+            .toList();
+        final itemCount = _entries
+            .where(
+              (e) => _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
+            )
+            .length;
         if (!await _confirmAndDeleteAudioScope(
           scopeTitle: 'Các mục đã chọn',
           audioIds: withAudio,
@@ -2124,16 +1971,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           for (final s in chosen)
             if (isCloudPage(s.page)) s.id,
         ];
-        final cloudAudioIds = widget.includeBookmarks
-            ? [
-                for (final e in _entries)
-                  if (_picked.contains(e.id) && isCloudPage(e.page))
-                    ..._entryAudioIds(e),
-              ]
-            : [
-                for (final s in chosen)
-                  if (isCloudPage(s.page) && _audio.containsKey(s.id)) s.id,
-              ];
+        final cloudAudioIds = [
+          for (final e in _entries)
+            if (_picked.contains(e.id) && isCloudPage(e.page))
+              ..._entryAudioIds(e),
+        ];
         await _deleteCloudPages(
           pages,
           subIds: cloudSubIds,
@@ -2145,10 +1987,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         final removable = [
           for (final b in saved)
             if (!isCloudPage(b.url) &&
-                (!widget.includeBookmarks ||
-                    _entries
-                        .where((e) => e.bookmark?.url == b.url)
-                        .every((e) => e.subtitles.isEmpty)))
+                _entries
+                    .where((e) => e.bookmark?.url == b.url)
+                    .every((e) => e.subtitles.isEmpty))
               b,
         ];
         if (removable.isEmpty) return;
@@ -2177,7 +2018,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     String folder,
     String action, {
     List<SavedLibraryEntry>? scopeEntries,
-    List<SubsInfo>? scopeSubs,
   }) async {
     if (action == 'rename') {
       final name = await askText(context, 'Đổi tên thư mục', initial: folder);
@@ -2199,23 +2039,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       _expanded.remove(folder);
     } else if (action == 'pick') {
       setState(() {
-        if (widget.includeBookmarks) {
-          final targets =
-              scopeEntries ??
-              _visibleEntries.where((e) => e.folder == folder).toList();
-          for (final e in targets) {
-            _picked.add(e.id);
-          }
-        } else {
-          final targets =
-              scopeSubs ??
-              (_web ?? const <SubsInfo>[])
-                  .where((s) => (_folderOf[s.id] ?? '') == folder)
-                  .toList();
-          for (final s in targets) {
-            _picked.add(s.id);
-          }
-        }
+        final targets =
+            scopeEntries ?? _visibleEntries.where((e) => e.folder == folder);
+        _picked.addAll(targets.map((e) => e.id));
       });
       return;
     } else if (action == 'inspect_audio') {
@@ -2225,33 +2051,16 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       await _inspectGroupAudio(folder, targets);
       return;
     } else if (action == 'delete_audio') {
-      if (widget.includeBookmarks) {
-        final targets =
-            scopeEntries ??
-            _visibleEntries.where((e) => e.folder == folder).toList();
-        final stats = _statsForEntries(targets);
-        await _confirmAndDeleteAudioScope(
-          scopeTitle: _scopeLabel(folder),
-          audioIds: stats.audioIds,
-          itemCount: stats.withAudio,
-          bytesOverride: stats.bytes,
-        );
-      } else {
-        final targets =
-            scopeSubs ??
-            (_web ?? const <SubsInfo>[])
-                .where((s) => (_folderOf[s.id] ?? '') == folder)
-                .toList();
-        final audioIds = {
-          for (final s in targets)
-            if ((_audio[s.id] ?? 0) > 0) s.id,
-        }.toList();
-        await _confirmAndDeleteAudioScope(
-          scopeTitle: _scopeLabel(folder),
-          audioIds: audioIds,
-          itemCount: audioIds.length,
-        );
-      }
+      final targets =
+          scopeEntries ??
+          _visibleEntries.where((e) => e.folder == folder).toList();
+      final stats = _statsForEntries(targets);
+      await _confirmAndDeleteAudioScope(
+        scopeTitle: _scopeLabel(folder),
+        audioIds: stats.audioIds,
+        itemCount: stats.withAudio,
+        bytesOverride: stats.bytes,
+      );
       return;
     }
     await _reload();
@@ -2340,7 +2149,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     required int currentRating,
   }) async {
     final title = entry?.title ?? (sub != null ? _name(sub) : '');
-    final picked = await _pickRatingDialog(
+    final picked = await pickFilmRating(
       context,
       title: title,
       initialRating: currentRating,
@@ -2353,7 +2162,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     List<SubsInfo> chosen,
     List<Bookmark> saved,
   ) async {
-    final picked = await _pickRatingDialog(
+    final picked = await pickFilmRating(
       context,
       title: 'Chấm điểm ${_picked.length} mục đã chọn',
       initialRating: 0,
@@ -2388,7 +2197,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       ({String title, String folder, List<String> tags, int rating})
     >(
       context: context,
-      builder: (_) => _QuickInfoDialog(
+      builder: (_) => QuickInfoDialog(
         initialTitle: currentTitle,
         initialFolder: folders.contains(currentFolder) ? currentFolder : '',
         folders: folders,
@@ -2794,10 +2603,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         .where(
           (s) => switch (action) {
             'resume' => s.canResume && ActiveWork.find(s.id) == null,
-            'retitle' || 'retranslate' => s.lines > 0,
-            'relisten' => _audio.containsKey(s.id) && !s.imported,
-            'stop' || 'prefer' => ActiveWork.find(s.id) != null,
-            'audio' => _audio.containsKey(s.id),
             'pc' || 'pcfile' => _canSend(s),
             _ => true,
           },
@@ -2837,59 +2642,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }
 
   Future<void> _entryAction(SavedLibraryEntry e, String action) async {
-    if (action == 'cleanup_entry') {
-      await _runQuickCleanup(e.subtitles, scopeTitle: e.title);
-      return;
-    }
-    if (action == 'pick_delete_subs') {
-      await _pickDeleteEntrySubs(e);
-      return;
-    }
-    if (action == 'quick_redo') {
-      await _openQuickRedoSheet(
-        e.subtitles,
-        saved: e.bookmark == null ? const [] : [e.bookmark!],
-      );
-      return;
-    }
-    if (action == 'page:tags') {
-      await _editTagsFor(entry: e);
-      return;
-    }
-    if (action == 'page:edit_link') {
-      await _editVideoLinkFor(entry: e);
-      return;
-    }
-    if (!action.startsWith('page:')) {
-      await _chooseSubtitle(e, action);
-      return;
-    }
     final b = e.bookmark;
     switch (action) {
-      case 'page:newtab':
-        requestOpenPages([e.page]);
-      case 'page:picture':
-        await editStoredPicture(
-          context,
-          b?.url ?? Bookmarks.subtitlePictureKey(e.subtitles.first.id),
-          fallbackKey: e.page,
-        );
-      case 'page:rename':
-        if (b == null) {
-          await _chooseSubtitle(e, 'rename');
-          return;
-        }
-        final name = await askText(context, 'Đổi tên', initial: e.title);
-        if (name == null || name.trim().isEmpty) return;
-        await Bookmarks.rename(b.url, name, userTitled: true);
-      case 'page:folder':
-        final folder = await pickFolder(context, current: e.folder);
-        if (folder == null) return;
-        final subIds = e.subtitles.map((s) => s.id).toList();
-        if (b != null) await Bookmarks.move(b.url, folder);
-        await Bookmarks.moveSubtitles(subIds, folder);
-        if (mounted) _applyFolderLocal(subIds, [if (b != null) b.url], folder);
-        return;
       case 'page:save':
         final place = await askBookmarkPlace(context, e.title, page: e.page);
         if (place == null) return;
@@ -2901,16 +2655,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           await Bookmarks.moveSubtitles(e.subtitles.map((s) => s.id), e.folder);
           await Bookmarks.remove(b.url);
         }
-      case 'page:audio':
-        final orphans = _entryOrphanAudio[e.id] ?? const <RetainedAudio>[];
-        if (!await _confirmAndDeleteAudioScope(
-          scopeTitle: '"${e.title}"',
-          audioIds: [for (final a in orphans) a.videoId],
-          itemCount: orphans.isEmpty ? 0 : 1,
-        )) {
-          return;
-        }
-        return;
     }
     if (mounted) await _reload(includeVideos: false);
   }
@@ -2986,7 +2730,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   /// "Làm tiếp" when part of the film is still missing. A long press starts
   /// picking several.
   Widget _webRow(SubsInfo s, {SavedLibraryEntry? entry}) {
-    final web = !widget.desktop && _canOpen(s.page);
+    final web = !widget.desktop && canOpenPage(s.page);
     final id = entry?.id ?? s.id;
     final picked = _picked.contains(id);
     final audio = _audio[s.id];
@@ -3226,41 +2970,17 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     int withAudio = 0,
     int audioBytes = 0,
     List<SavedLibraryEntry>? scopeEntries,
-    List<SubsInfo>? scopeSubs,
   }) {
     final open =
-        _expanded.contains(folder) ||
-        widget.includeBookmarks && _query.trim().isNotEmpty;
-    final unit = widget.includeBookmarks ? 'mục' : 'phụ đề';
+        _expanded.contains(folder) || _query.trim().isNotEmpty;
     return FolderGroupHeader(
       expanded: open,
       title: folder,
-      subtitle: _groupSubtitle(count, withAudio, audioBytes, unit),
+      subtitle: _groupSubtitle(count, withAudio, audioBytes, 'mục'),
       onTap: () => setState(() {
         if (!_expanded.remove(folder)) _expanded.add(folder);
       }),
-      actions: widget.includeBookmarks
-          ? _groupMenu(folder, scopeEntries ?? const [], withAudio)
-          : PopupMenuButton<String>(
-              tooltip: 'Sửa thư mục',
-              onSelected: (v) => _folderAction(folder, v, scopeSubs: scopeSubs),
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'pick',
-                  child: Text('Chọn cả thư mục'),
-                ),
-                if (withAudio > 0)
-                  const PopupMenuItem(
-                    value: 'delete_audio',
-                    child: Text('Xoá âm thanh của nhóm'),
-                  ),
-                const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
-                const PopupMenuItem(
-                  value: 'delete',
-                  child: Text('Xoá thư mục'),
-                ),
-              ],
-            ),
+      actions: _groupMenu(folder, scopeEntries ?? const [], withAudio),
     );
   }
 
@@ -3338,7 +3058,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   Widget _statusDropdown() {
     final choices = <(String key, String label)>[
       ('all', _statusLabel('all')),
-      if (widget.includeBookmarks) ('subtitles', _statusLabel('subtitles')),
+      ('subtitles', _statusLabel('subtitles')),
       ('unclassified', _statusLabel('unclassified')),
       ('audio', _statusLabel('audio')),
     ];
@@ -3710,7 +3430,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               .source;
     final result = await showDialog<(String page, String source)>(
       context: context,
-      builder: (_) => _VideoLinkDialog(
+      builder: (_) => VideoLinkDialog(
         initialPage: oldPage,
         initialSource: subs.isEmpty ? '' : oldSource,
         showSourceField: subs.isNotEmpty,
@@ -3737,8 +3457,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (mounted) await _reload(includeVideos: false);
   }
 
-  List<SavedLibraryEntry> get _visibleEntries =>
-      widget.includeBookmarks ? _cachedVisibleEntries : const [];
+  List<SavedLibraryEntry> get _visibleEntries => _cachedVisibleEntries;
 
   void _onSearchChanged(String value) {
     _searchDebounce?.cancel();
@@ -4022,7 +3741,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     return _cachedCleanupPlan!;
   }
 
-  MediaRows _mergedRows() {
+  /// Rows of the list, built only as they scroll into view.
+  MediaRows _rows() {
     final shown = _visibleEntries;
     final err = [?_loadError, ?_audioError].join('\n');
     final cleanup = _cleanupPlanFor(_web ?? const []);
@@ -4174,173 +3894,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     ),
   );
 
-  /// Rows of the list, built only as they scroll into view.
-  MediaRows _rows(List<SubsInfo> web) {
-    if (widget.includeBookmarks) return _mergedRows();
-    web = web
-        .where(
-          (s) =>
-              _matchesRating(s.rating) &&
-              (_selectedTags.isEmpty ||
-                  _selectedTags.every(
-                    s.tags.map((t) => t.trim().toLowerCase()).contains,
-                  )) &&
-              switch (_filter) {
-                'unclassified' => (_folderOf[s.id] ?? '').isEmpty,
-                'audio' => _audio.containsKey(s.id),
-                _ => true,
-              },
-        )
-        .toList();
-    if (_sort == 'rating_desc') {
-      web.sort((a, b) {
-        final byRating = b.rating.compareTo(a.rating);
-        return byRating != 0 ? byRating : b.updated.compareTo(a.updated);
-      });
-    }
-    final videos = _videos
-        .where(
-          (v) =>
-              _filter != 'audio' ||
-              _audio.containsKey('file:${v.$1.file.absolute.path}'),
-        )
-        .toList();
-    final rows = MediaRows([
-      _subtitleFilterRow,
-      () => const WorkCard(),
-    ]);
-    if (web.isNotEmpty) {
-      rows
-        ..add(() => const _Section('Từ web'))
-        ..add(
-          () => const Padding(
-            padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
-            child: Text(
-              'Bấm để mở trang · giữ lâu để chọn nhiều · ⋯ để xem, sửa',
-              style: TextStyle(fontSize: 12),
-            ),
-          ),
-        );
-      final byFolder = <String, List<SubsInfo>>{};
-      final top = <SubsInfo>[];
-      for (final s in web) {
-        final f = _folderOf[s.id];
-        if (f == null || f.isEmpty) {
-          top.add(s);
-        } else {
-          byFolder.putIfAbsent(f, () => []).add(s);
-        }
-      }
-      for (final folder in byFolder.keys.toList()..sort()) {
-        final list = byFolder[folder]!;
-        final ids = {
-          for (final s in list)
-            if ((_audio[s.id] ?? 0) > 0) s.id,
-        };
-        final bytes = ids.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
-        rows.add(
-          () => _folderRow(
-            folder,
-            list.length,
-            withAudio: ids.length,
-            audioBytes: bytes,
-            scopeSubs: list,
-          ),
-        );
-        if (_expanded.contains(folder)) {
-          for (final s in list) {
-            rows.card(
-              () => FolderGroupEntry(last: s == list.last, child: _webRow(s)),
-            );
-          }
-        }
-      }
-      if (top.isNotEmpty) {
-        final ids = {
-          for (final s in top)
-            if ((_audio[s.id] ?? 0) > 0) s.id,
-        };
-        final bytes = ids.fold<int>(0, (sum, id) => sum + (_audio[id] ?? 0));
-        final topOpen = !_collapsed.contains('');
-        rows.add(
-          () => FolderGroupHeader(
-            title: 'Chưa phân loại',
-            subtitle: _groupSubtitle(top.length, ids.length, bytes, 'phụ đề'),
-            expanded: topOpen,
-            isUnclassified: true,
-            onTap: () => setState(() {
-              if (!_collapsed.remove('')) _collapsed.add('');
-            }),
-            actions: PopupMenuButton<String>(
-              tooltip: 'Thao tác nhóm',
-              onSelected: (v) => _folderAction('', v, scopeSubs: top),
-              itemBuilder: (_) => [
-                const PopupMenuItem(value: 'pick', child: Text('Chọn cả nhóm')),
-                if (ids.isNotEmpty)
-                  const PopupMenuItem(
-                    value: 'delete_audio',
-                    child: Text('Xoá âm thanh của nhóm'),
-                  ),
-              ],
-            ),
-          ),
-        );
-        if (topOpen) {
-          for (final s in top) {
-            rows.card(
-              () => FolderGroupEntry(last: s == top.last, child: _webRow(s)),
-            );
-          }
-        }
-      }
-    }
-    if (videos.isNotEmpty) {
-      rows.add(() => const _Section('Video trong Thư viện'));
-      for (final (item, count) in videos) {
-        rows.card(
-          () =>
-              IgnorePointer(ignoring: _picking, child: _videoRow(item, count)),
-        );
-      }
-    }
-    if (web.isEmpty && videos.isEmpty) {
-      rows.add(
-        () => const ListTile(title: Text('Chưa có phụ đề trong mục này')),
-      );
-    }
-    return rows;
-  }
-
   Future<void> _openSelectionActions() async {
     final chosen = _pickedEntries;
     final saved = _pickedBookmarks;
     if (chosen.isEmpty && saved.isEmpty) return;
     final hasAudio =
         chosen.any((s) => _audio.containsKey(s.id)) ||
-        (widget.includeBookmarks &&
-            _entries.any(
-              (e) => _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
-            ));
-    final openUrls = widget.includeBookmarks
-        ? _entries
-              .where((e) => _picked.contains(e.id) && _canOpen(e.page))
-              .map((e) => e.page)
-              .toList()
-        : {
-            ...saved.map((b) => b.url),
-            for (final s in chosen)
-              if (_canOpen(s.page)) s.page,
-          }.toList();
-    final removableBookmarks = widget.includeBookmarks
-        ? [
-            for (final e in _entries)
-              if (_picked.contains(e.id) &&
-                  e.bookmark != null &&
-                  e.subtitles.isEmpty &&
-                  !isCloudPage(e.bookmark!.url))
-                e.bookmark!,
-          ]
-        : const <Bookmark>[];
+        _entries.any(
+          (e) => _picked.contains(e.id) && _entryAudioIds(e).isNotEmpty,
+        );
+    final openUrls = _entries
+        .where((e) => _picked.contains(e.id) && canOpenPage(e.page))
+        .map((e) => e.page)
+        .toList();
+    final removableBookmarks = [
+      for (final e in _entries)
+        if (_picked.contains(e.id) &&
+            e.bookmark != null &&
+            e.subtitles.isEmpty &&
+            !isCloudPage(e.bookmark!.url))
+          e.bookmark!,
+    ];
     final cloudPages = {
       for (final b in saved)
         if (isCloudPage(b.url)) b.url,
@@ -4542,11 +4116,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         count: _picked.length,
         onDone: () => setState(_picked.clear),
         onAll: () => setState(
-          () => _picked.addAll(
-            widget.includeBookmarks
-                ? _visibleEntries.map((e) => e.id)
-                : [for (final s in web ?? const <SubsInfo>[]) s.id],
-          ),
+          () => _picked.addAll(_visibleEntries.map((e) => e.id)),
         ),
         actions: [
           if (chosen.isNotEmpty || _pickedBookmarks.isNotEmpty)
@@ -4587,32 +4157,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            widget.includeBookmarks && !widget.desktop
-                ? 'Trang đã lưu'
-                : 'Kho phụ đề',
+            widget.desktop ? 'Kho phụ đề' : 'Trang đã lưu',
           ),
-          if (widget.includeBookmarks
-              ? _entries.isNotEmpty
-              : web != null && web.isNotEmpty)
+          if (_entries.isNotEmpty)
             Text(
-              widget.includeBookmarks
-                  ? '${_entries.length} mục · ${web?.length ?? 0} bộ phụ đề'
-                  : '${web!.length} phim · ${_size(_bytes)}',
+              '${_entries.length} mục · ${web?.length ?? 0} bộ phụ đề',
               style: Theme.of(context).textTheme.labelSmall,
             ),
         ],
       ),
       actions: [
-        if (widget.includeBookmarks
-            ? _entries.isNotEmpty
-            : web != null && web.isNotEmpty) ...[
+        if (_entries.isNotEmpty) ...[
           IconButton(
             tooltip: 'Chọn nhiều',
             icon: const Icon(Icons.checklist),
             onPressed: () => setState(
-              () => _picked.add(
-                widget.includeBookmarks ? _entries.first.id : web!.first.id,
-              ),
+              () => _picked.add(_entries.first.id),
             ),
           ),
         ],
@@ -4657,8 +4217,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               )
             : web == null
             ? const Center(child: CircularProgressIndicator())
-            : widget.includeBookmarks &&
-                  _entries.isEmpty &&
+            : _entries.isEmpty &&
                   _videos.isEmpty &&
                   _orphanAudio.isEmpty &&
                   ActiveWork.current.value == null &&
@@ -4679,45 +4238,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   ],
                 ),
               )
-            : !widget.includeBookmarks &&
-                  web.isEmpty &&
-                  _videos.isEmpty &&
-                  ActiveWork.current.value == null
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Text(
-                    'Chưa có phụ đề nào.\n'
-                    'Phụ đề tạo khi xem web hoặc xem video trong Thư viện '
-                    'sẽ được lưu ở đây.',
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              )
             : RefreshIndicator(
                 onRefresh: _reload,
                 child: Builder(
                   builder: (context) {
-                    final rows = _rows(web);
+                    final rows = _rows();
                     return Column(
                       children: [
-                        if (widget.includeBookmarks) ...[
-                          _searchHeader(),
-                          _selectedTagsBar(),
-                        ] else
-                          _selectedTagsBar(),
+                        _searchHeader(),
+                        _selectedTagsBar(),
                         Expanded(
                           child: MediaBrowser(
                             rows: rows,
-                            screen: widget.includeBookmarks
-                                ? 'saved'
-                                : 'subtitles',
-                            key: PageStorageKey(
-                              widget.includeBookmarks
-                                  ? 'bookmark-list'
-                                  : 'subtitle-library-list',
-                            ),
-
+                            screen: 'saved',
+                            key: const PageStorageKey('bookmark-list'),
                             controller: _scroll,
                           ),
                         ),
@@ -4746,1196 +4280,4 @@ class _Section extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _SubtitleView extends StatefulWidget {
-  const _SubtitleView({
-    required this.title,
-    required this.subtitle,
-    required this.cues,
-    required this.onDelete,
-    this.saved,
-    this.item,
-    this.hasSavedAudio = false,
-    this.onRelisten,
-  });
-
-  final String title;
-  final String subtitle;
-  final List<Cue> cues;
-  final Future<void> Function() onDelete;
-
-  /// Web entries can be renamed, translated again and edited.
-  final SavedSubs? saved;
-  final VideoItem? item;
-  final bool hasSavedAudio;
-  final Future<bool> Function(BuildContext dialogContext)? onRelisten;
-
-  @override
-  State<_SubtitleView> createState() => _SubtitleViewState();
-}
-
-class _SubtitleViewState extends State<_SubtitleView> {
-  late String title = widget.title;
-  late List<Cue> cues = widget.cues;
-  late SavedSubs? saved = widget.saved;
-  String get subtitle => widget.subtitle;
-  Future<void> Function() get onDelete => widget.onDelete;
-
-  @override
-  void initState() {
-    super.initState();
-    SubtitleStore.changes.addListener(_onStoreChanged);
-  }
-
-  @override
-  void dispose() {
-    SubtitleStore.changes.removeListener(_onStoreChanged);
-    super.dispose();
-  }
-
-  late int _seenVersion = SubtitleStore.versionOf(widget.saved?.id ?? '');
-
-  void _onStoreChanged() {
-    final id = saved?.id;
-    if (id == null) return;
-    final version = SubtitleStore.versionOf(id);
-    if (version == _seenVersion) return;
-    _seenVersion = version;
-    unawaited(_refreshFromStore(id));
-  }
-
-  Future<void> _refreshFromStore(String id) async {
-    final fresh = await SubtitleStore.load(id);
-    if (!mounted || fresh == null || saved?.id != id) return;
-    setState(() {
-      saved = fresh;
-      title = fresh.title.isEmpty ? title : fresh.title;
-      cues = fresh.cues;
-    });
-  }
-
-  Future<void> _store(SavedSubs next) async {
-    await SubtitleStore.save(next);
-    if (!mounted) return;
-    setState(() {
-      saved = next;
-      title = next.title.isEmpty ? title : next.title;
-      cues = next.cues;
-    });
-  }
-
-  Future<String?> _ask(String heading, String initial, {int lines = 1}) =>
-      askText(context, heading, initial: initial, lines: lines);
-
-  Future<void> _rename() async {
-    final s = saved;
-    if (s == null) return;
-    final name = await _ask('Đổi tên', title);
-    if (name == null || name.isEmpty) return;
-    final latest = await SubtitleStore.load(s.id) ?? s;
-    await _store(latest.withTitle(name, userTitled: true));
-    // Ngoại lệ E9: đồng bộ tên hai chiều sang Bookmark của trang tương ứng.
-    if (latest.page.isNotEmpty && await Bookmarks.contains(latest.page)) {
-      await Bookmarks.rename(latest.page, name, userTitled: true);
-    }
-  }
-
-  Future<void> _rate() async {
-    final s = saved;
-    if (s == null) return;
-    final picked = await _pickRatingDialog(
-      context,
-      title: title,
-      initialRating: s.rating,
-    );
-    if (picked == null || !mounted) return;
-    final latest = await SubtitleStore.load(s.id) ?? s;
-    await _store(latest.withRating(picked));
-    if (latest.page.isNotEmpty && await Bookmarks.contains(latest.page)) {
-      await Bookmarks.update(latest.page, rating: picked);
-    }
-  }
-
-  Future<void> _editLine(int i) async {
-    if (saved == null && widget.item == null) return;
-    final c = cues[i];
-    final text = await _ask(
-      'Sửa dòng ${formatTime(c.start)}'
-      '${c.source.isNotEmpty && c.source != c.text ? '\n${c.source}' : ''}',
-      c.text,
-      lines: 2,
-    );
-    if (text == null || text.isEmpty || text == c.text) return;
-    // The film may still be made: lines arrived while the box was open.
-    final at = i < cues.length && _sameLine(cues[i], c)
-        ? i
-        : cues.indexWhere((x) => _sameLine(x, c));
-    if (at < 0) {
-      if (mounted) toast(context, 'Dòng này vừa thay đổi, hãy mở lại để sửa');
-      return;
-    }
-    final next = List.of(cues)
-      ..[at] = Cue(start: c.start, end: c.end, text: text, source: c.source);
-    await _storeCues(next);
-  }
-
-  static bool _sameLine(Cue a, Cue b) =>
-      a.start == b.start && a.end == b.end && a.source == b.source;
-
-  Future<void> _storeCues(List<Cue> next) async {
-    if (saved case final SavedSubs s) {
-      ActiveWork.find(s.id)?.session.applyCues(next);
-      await _store(s.withCues(next));
-    } else if (widget.item case final VideoItem item) {
-      ActiveWork.find(
-        'file:${item.file.absolute.path}',
-      )?.session.applyCues(next);
-      await VideoLibrary.saveCues(item, next);
-      if (mounted) setState(() => cues = next);
-    }
-  }
-
-  Future<void> _editContext() async {
-    final s = saved;
-    final item = widget.item;
-    if (s == null && item == null) return;
-    final id = s?.id ?? 'file:${item!.file.absolute.path}';
-    final initialContext =
-        s?.filmContext ??
-        (item != null ? (await VideoLibrary.loadSubtitleState(item))?.filmContext : null) ??
-        '';
-    if (!mounted) return;
-    final controller = TextEditingController(text: initialContext);
-    var summarizing = false;
-    String? aiError;
-    final bool? choice;
-    try {
-      choice = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialog) => AlertDialog(
-            title: const Text('Bối cảnh phim'),
-            content: SizedBox(
-              width: 460,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: controller,
-                    minLines: 4,
-                    maxLines: 10,
-                    decoration: const InputDecoration(
-                      hintText:
-                          'Tóm tắt bối cảnh phim và nội dung chính của phim…',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      // Yêu cầu F6: hỗ trợ AI làm lại bối cảnh cả cho phụ đề nhập từ file.
-                      TextButton.icon(
-                        onPressed: summarizing
-                            ? null
-                            : () async {
-                                final t = Translator.createSummarizer(
-                                  videoId: id,
-                                  promptOverride: appSettings.summaryPrompt,
-                                );
-                                if (t == null) {
-                                  setDialog(
-                                    () => aiError =
-                                        'Chưa có nguồn/API key tóm tắt trong Cài đặt dịch.',
-                                  );
-                                  return;
-                                }
-                                final lines = [
-                                  for (final c in cues)
-                                    if ((c.source.trim().isNotEmpty
-                                            ? c.source
-                                            : c.text)
-                                        .trim()
-                                        .isNotEmpty)
-                                      (c.source.trim().isNotEmpty
-                                              ? c.source
-                                              : c.text)
-                                          .trim(),
-                                ];
-                                if (lines.isEmpty) {
-                                  await t.dispose();
-                                  setDialog(
-                                    () => aiError =
-                                        'Chưa có câu thoại để tóm tắt.',
-                                  );
-                                  return;
-                                }
-                                setDialog(() {
-                                  summarizing = true;
-                                  aiError = null;
-                                });
-                                try {
-                                  final text = (await t.summarize(
-                                    title,
-                                    '',
-                                    lines,
-                                    promptOverride: appSettings.summaryPrompt,
-                                    fresh: true,
-                                  )).trim();
-                                  if (text.isNotEmpty) {
-                                    final meta = parseFilmSummaryMetadata(
-                                      text,
-                                      fallbackTitle: title,
-                                    );
-                                    controller.text = meta.filmContext;
-                                  }
-                                } catch (e) {
-                                  if (ctx.mounted) {
-                                    setDialog(
-                                      () => aiError = 'Chưa tóm tắt được: $e',
-                                    );
-                                  }
-                                } finally {
-                                  await t.dispose();
-                                  if (ctx.mounted) {
-                                    setDialog(() => summarizing = false);
-                                  }
-                                }
-                              },
-                        icon: summarizing
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.auto_awesome, size: 18),
-                        label: Text(
-                          summarizing
-                              ? 'Đang tạo lại bối cảnh…'
-                              : 'AI làm lại bối cảnh',
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (aiError != null)
-                    Text(
-                      aiError!,
-                      style: TextStyle(
-                        color: Theme.of(ctx).colorScheme.error,
-                        fontSize: 12,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Huỷ'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Lưu'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Dịch lại với bối cảnh này'),
-              ),
-            ],
-          ),
-        ),
-      );
-      final value = controller.text.trim();
-      if (choice == null || !mounted) return;
-      ActiveWork.find(id)?.session.editContext(value);
-      if (s != null) {
-        final latest = await SubtitleStore.load(s.id) ?? s;
-        await _store(latest.withContext(value));
-      } else if (item != null) {
-        await VideoLibrary.saveCues(item, cues, filmContext: value);
-      }
-      if (choice && mounted) await _revise(all: true);
-    } finally {
-      controller.dispose();
-    }
-  }
-
-  Future<void> _retitleWithAi() async {
-    final s = saved;
-    if (s == null) return;
-    if (!BatchRetranslate.canSummarize) {
-      toast(
-        context,
-        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
-      );
-      return;
-    }
-    final choice = await askRetitle(context, hasUserTitle: s.userTitled);
-    if (choice == null || !mounted) return;
-    final added = BatchRetranslate.enqueueRetitle(
-      [s.id],
-      replaceTags: choice.replaceTags,
-      tagsOnly: choice.tagsOnly,
-      overwriteUserTitle: choice.overwriteUserTitle,
-      onFilmDone: (_, error) async {
-        if (!mounted) return;
-        if (error != null) {
-          toast(context, 'Chưa làm lại tiêu đề & tag: $error');
-          return;
-        }
-        final updated = await SubtitleStore.load(s.id);
-        if (!mounted || updated == null) return;
-        setState(() {
-          saved = updated;
-          if (updated.title.isNotEmpty) title = updated.title;
-        });
-        toast(context, 'Đã cập nhật tiêu đề & tag');
-      },
-    );
-    if (added == 0 && mounted) {
-      toast(context, 'Phim này đang trong hàng chờ xử lý');
-    } else if (mounted) {
-      toast(context, 'AI đang làm lại tiêu đề & tag…');
-    }
-  }
-
-  Future<void> _revise({
-    int? index,
-    bool onlyMissing = false,
-    bool all = false,
-  }) async {
-    final selected = index == null ? null : cues[index];
-    final id = saved?.id ?? 'file:${widget.item!.file.absolute.path}';
-    final language =
-        saved?.language ?? await VideoLibrary.subtitleLanguage(widget.item!);
-    if (!mounted) return;
-    await showSubtitleRevision(
-      context,
-      videoId: id,
-      language: language,
-      initialIndex: index,
-      initialCue: selected,
-      onlyMissing: onlyMissing,
-      filmContext: saved?.filmContext ?? '',
-      title: title,
-      all: all,
-      currentCues: () => List.of(ActiveWork.find(id)?.session.cues ?? cues),
-      onContextChanged: (value) async {
-        ActiveWork.find(id)?.session.editContext(value);
-        if (saved != null) {
-          final latest = await SubtitleStore.load(saved!.id) ?? saved!;
-          await _store(latest.withContext(value));
-        } else if (widget.item != null) {
-          await VideoLibrary.saveCues(widget.item!, cues, filmContext: value);
-        }
-      },
-      onMetadataChanged: (meta) async {
-        final next = await saveAiMetadata(id, meta, fallback: saved);
-        if (saved != null && next != null) {
-          if (mounted) {
-            setState(() {
-              saved = next;
-              if (next.title.isNotEmpty) title = next.title;
-            });
-          }
-        } else if (widget.item != null) {
-          final state = await VideoLibrary.loadSubtitleState(widget.item!);
-          final nextTags = meta.tagsFor(state?.tags ?? const []);
-          await VideoLibrary.saveCues(
-            widget.item!,
-            cues,
-            filmContext: meta.filmContext,
-            tags: nextTags,
-          );
-        }
-      },
-      onApply: _storeCues,
-    );
-  }
-
-  Future<void> _lineActions(int index) async {
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(
-                'Câu ${index + 1} · ${formatTime(cues[index].start)}',
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.translate),
-              title: const Text('Yêu cầu dịch lại câu này…'),
-              onTap: () => Navigator.pop(context, 'revise'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Báo dịch sai'),
-              onTap: () => Navigator.pop(context, 'report'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Sửa bằng tay'),
-              onTap: () => Navigator.pop(context, 'edit'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (action == 'report') {
-      try {
-        await TranslationReports.add(
-          cues,
-          index,
-          saved?.language ?? await VideoLibrary.subtitleLanguage(widget.item!),
-        );
-        if (mounted) toast(context, 'Đã lưu báo cáo dịch sai trên máy.');
-      } catch (_) {
-        if (mounted) toast(context, 'Không lưu được báo cáo');
-      }
-    }
-    if (action == 'revise') await _revise(index: index);
-    if (action == 'edit') await _editLine(index);
-  }
-
-  Future<void> _export(BuildContext context) async {
-    try {
-      final name = await SubtitleStore.exportSrt(title, cues);
-      if (context.mounted) {
-        toast(context, 'Đã lưu $name, xem trong app Tệp > Video Sub');
-      }
-    } catch (e) {
-      if (context.mounted) toast(context, 'Không lưu được: $e');
-    }
-  }
-
-  Future<void> _delete(BuildContext context) async {
-    final ok =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Xoá phụ đề?'),
-            content: Text(
-              'Xoá phụ đề và âm thanh đã giữ của "$title". Trang đã lưu không bị ảnh hưởng.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Huỷ'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Xoá'),
-              ),
-            ],
-          ),
-        ) ==
-        true;
-    if (!ok) return;
-    await onDelete();
-    if (context.mounted) Navigator.pop(context);
-  }
-
-  Future<void> _importSrtReplace() async {
-    final s = saved;
-    if (s == null) return;
-    if (s.cues.isNotEmpty &&
-        !await confirmMany(
-          context,
-          'Thay thế phụ đề hiện có?',
-          'Thay ${s.cues.length} dòng phụ đề hiện có của "${s.title}" bằng file phụ đề mới?',
-          action: 'Chọn file',
-        )) {
-      return;
-    }
-    if (!mounted) return;
-    final imported = await importSubtitleFile(context);
-    if (imported == null || !mounted) return;
-    final latest = await SubtitleStore.load(s.id) ?? s;
-    final next = SavedSubs.forImport(
-      id: latest.id,
-      title: latest.title.isEmpty
-          ? imported.fileName.replaceFirst(RegExp(r'\.[^.]+$'), '')
-          : latest.title,
-      page: latest.page,
-      source: latest.source,
-      language: imported.language,
-      cues: imported.cues,
-      duration: latest.duration,
-      pageTitle: latest.pageTitle,
-      previous: latest,
-      preserveContext: false,
-    );
-    await _store(next);
-    if (imported.picture != null) {
-      await Bookmarks.saveThumb(
-        Bookmarks.subtitlePictureKey(latest.id),
-        imported.picture!,
-      );
-    }
-    if (imported.translateInBackground) {
-      enqueueImportedSubtitleTranslation(
-        latest.id,
-        onDone: (err) async {
-          if (!mounted) return;
-          if (err != null) {
-            toast(context, 'Dịch phụ đề bị gián đoạn: $err');
-            return;
-          }
-          final updated = await SubtitleStore.load(latest.id);
-          if (updated != null && mounted) {
-            setState(() {
-              saved = updated;
-              cues = updated.cues;
-            });
-          }
-        },
-      );
-    } else if (imported.summarizeContextInBackground) {
-      enqueueImportedSubtitleContextOnly(
-        latest.id,
-        onDone: (err) async {
-          if (!mounted || err != null) return;
-          final updated = await SubtitleStore.load(latest.id);
-          if (updated != null && mounted) {
-            setState(() => saved = updated);
-            toast(context, 'Đã tạo xong bối cảnh cho "${updated.title}"');
-          }
-        },
-      );
-    }
-    if (mounted) {
-      toast(
-        context,
-        imported.translateInBackground
-            ? 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName} — đang dịch ngầm sang tiếng Việt'
-            : 'Đã nhập ${imported.cues.length} dòng từ ${imported.fileName}',
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = saved;
-    final canRetranslate = s != null && cues.isNotEmpty;
-    final canReviseLines = (s != null || widget.item != null) && cues.isNotEmpty;
-    final canRelisten =
-        s != null &&
-        !s.imported &&
-        widget.hasSavedAudio &&
-        widget.onRelisten != null;
-    final canRestart = s != null && _canOpen(s.page);
-    final hasRedo =
-        canRetranslate ||
-        canReviseLines ||
-        canRelisten ||
-        canRestart ||
-        s != null;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: GestureDetector(
-          onTap: s == null ? null : _rename,
-          child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
-        actions: [
-          if (s != null || widget.item != null)
-            IconButton(
-              tooltip: 'Bối cảnh phim',
-              icon: const Icon(Icons.menu_book),
-              onPressed: _editContext,
-            ),
-          if (hasRedo)
-            PopupMenuButton<String>(
-              tooltip: 'Làm lại',
-              icon: const Icon(Icons.replay),
-              onSelected: (v) async {
-                switch (v) {
-                  case 'retitle':
-                    await _retitleWithAi();
-                  case 'retranslate':
-                    await _revise(all: true);
-                  case 'revise':
-                    await _revise();
-                  case 'import':
-                    await _importSrtReplace();
-                  case 'relisten':
-                    if (await widget.onRelisten!(context) && context.mounted) {
-                      Navigator.pop(context);
-                    }
-                  case 'restart':
-                    if (await restartSubtitles(
-                          context,
-                          s!,
-                          lines: cues.length,
-                        ) &&
-                        context.mounted) {
-                      Navigator.popUntil(context, (r) => r.isFirst);
-                    }
-                }
-              },
-              itemBuilder: (_) => [
-                if (canRetranslate)
-                  const PopupMenuItem(
-                    value: 'retitle',
-                    child: ListTile(
-                      leading: Icon(Icons.auto_awesome),
-                      title: Text('AI làm lại tiêu đề & tag'),
-                    ),
-                  ),
-                if (canRetranslate)
-                  const PopupMenuItem(
-                    value: 'retranslate',
-                    child: ListTile(
-                      leading: Icon(Icons.translate),
-                      title: Text('Dịch lại (giữ câu gốc & âm thanh)'),
-                    ),
-                  ),
-                if (canReviseLines)
-                  const PopupMenuItem(
-                    value: 'revise',
-                    child: ListTile(
-                      leading: Icon(Icons.tune),
-                      title: Text('Yêu cầu dịch lại (chọn đoạn)…'),
-                    ),
-                  ),
-                if (s != null)
-                  const PopupMenuItem(
-                    value: 'import',
-                    child: ListTile(
-                      leading: Icon(Icons.subtitles_outlined),
-                      title: Text('Nhập file .srt thay thế…'),
-                    ),
-                  ),
-                if (canRelisten)
-                  const PopupMenuItem(
-                    value: 'relisten',
-                    child: ListTile(
-                      leading: Icon(Icons.graphic_eq),
-                      title: Text('Nhận dạng lại từ âm thanh đã lưu'),
-                    ),
-                  ),
-                if (canRestart)
-                  const PopupMenuItem(
-                    value: 'restart',
-                    child: ListTile(
-                      leading: Icon(Icons.restart_alt),
-                      title: Text('Làm lại phụ đề từ đầu'),
-                    ),
-                  ),
-              ],
-            ),
-          if (s != null && s.canResume && ActiveWork.find(s.id) == null)
-            IconButton(
-              tooltip: 'Làm tiếp',
-              icon: const Icon(Icons.play_circle_outline),
-              onPressed: () async {
-                final result = await resumeStoredSubtitles(context, s.id);
-                if (!context.mounted) return;
-                if (result == SubtitleResumeResult.needsSource &&
-                    _canOpen(s.page)) {
-                  Navigator.popUntil(context, (r) => r.isFirst);
-                } else if (result == SubtitleResumeResult.started ||
-                    result == SubtitleResumeResult.alreadyRunning) {
-                  Navigator.pop(context);
-                }
-              },
-            ),
-          if (_canOpen(s?.page ?? ''))
-            IconButton(
-              tooltip: 'Mở trang này để xem',
-              icon: const Icon(Icons.open_in_browser),
-              onPressed: () {
-                requestOpenPage(s!.page);
-                Navigator.popUntil(context, (r) => r.isFirst);
-              },
-            ),
-          IconButton(
-            tooltip: 'Thêm',
-            icon: const Icon(Icons.more_vert),
-            onPressed: () => showGroupedActions(
-              context,
-              header: GroupedSheetHeader(
-                title: title,
-                subtitle: '${cues.length} dòng',
-              ),
-              groups: [
-                GroupedActionSection(
-                  title: 'Thông tin',
-                  items: [
-                    if (s != null) ...[
-                      GroupedActionItem(
-                        label: 'Đổi tên',
-                        icon: Icons.drive_file_rename_outline,
-                        value: title,
-                        onTap: _rename,
-                      ),
-                      GroupedActionItem(
-                        label: 'Chấm điểm',
-                        icon: s.rating > 0
-                            ? Icons.star_rounded
-                            : Icons.star_outline_rounded,
-                        value: s.rating > 0 ? '${s.rating}/5 sao' : 'Chưa chấm',
-                        onTap: _rate,
-                      ),
-                    ],
-                  ],
-                ),
-                GroupedActionSection(
-                  title: 'Gửi / xuất',
-                  items: [
-                    GroupedActionItem(
-                      label: 'Lưu file .srt',
-                      icon: Icons.download_outlined,
-                      enabled: cues.isNotEmpty,
-                      onTap: () => _export(context),
-                    ),
-                  ],
-                ),
-                GroupedActionSection(
-                  title: 'Dọn dẹp',
-                  items: [
-                    GroupedActionItem(
-                      label: 'Xoá',
-                      icon: Icons.delete_outline,
-                      destructive: true,
-                      onTap: () => _delete(context),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text(
-              '$subtitle\n${cues.length} dòng',
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-          if (saved?.id ?? (widget.item == null ? null : 'file:${widget.item!.file.absolute.path}') case final String jobId)
-            ListenableBuilder(
-              listenable: SubtitleRevisionManager.instance,
-              builder: (context, _) {
-                final job = SubtitleRevisionManager.instance.jobFor(jobId);
-                if (job == null || !job.running) return const SizedBox.shrink();
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      LinearProgressIndicator(
-                        value: job.total > 0 ? job.fraction : null,
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Đang dịch ngầm ${job.done}/${job.total} câu…',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => unawaited(
-                              SubtitleRevisionManager.instance.cancel(job.videoId),
-                            ),
-                            child: const Text('Dừng'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          if ((saved?.untranslated ?? 0) > 0)
-            MaterialBanner(
-              content: Text(
-                '${saved!.untranslated} câu chưa dịch (lỗi hoặc quá lâu lúc '
-                'làm). Dịch lại bằng ${Translator.label}?',
-              ),
-              actions: [
-                TextButton(
-                  // Only the lines that failed, never the whole film.
-                  onPressed: () => _revise(onlyMissing: true),
-                  child: const Text('Dịch lại'),
-                ),
-              ],
-            ),
-          if (saved != null || widget.item != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-              child: Text(
-                'Chạm vào một dòng để sửa hoặc yêu cầu dịch lại',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ),
-          const Divider(height: 1),
-          Expanded(
-            child: CueList(
-              cues: cues,
-              onTap: saved == null && widget.item == null ? null : _lineActions,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VideoLinkDialog extends StatefulWidget {
-  const _VideoLinkDialog({
-    required this.initialPage,
-    required this.initialSource,
-    required this.showSourceField,
-  });
-
-  final String initialPage;
-  final String initialSource;
-  final bool showSourceField;
-
-  @override
-  State<_VideoLinkDialog> createState() => _VideoLinkDialogState();
-}
-
-class _VideoLinkDialogState extends State<_VideoLinkDialog> {
-  late final _pageCtrl = TextEditingController(text: widget.initialPage);
-  late final _sourceCtrl = TextEditingController(text: widget.initialSource);
-  String? _errorText;
-
-  @override
-  void dispose() {
-    _pageCtrl.dispose();
-    _sourceCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Sửa link video'),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: _pageCtrl,
-              autocorrect: false,
-              keyboardType: TextInputType.url,
-              decoration: InputDecoration(
-                labelText: 'Địa chỉ trang web',
-                hintText: 'https://…',
-                errorText: _errorText,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            if (widget.showSourceField) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _sourceCtrl,
-                autocorrect: false,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  labelText: 'Link luồng video (tuỳ chọn)',
-                  hintText: 'Để trống để xoá link luồng cũ',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Huỷ'),
-        ),
-        FilledButton(
-          onPressed: () {
-            final nextPage = _pageCtrl.text.trim();
-            final uri = Uri.tryParse(nextPage);
-            final validHttp =
-                uri != null &&
-                {'http', 'https'}.contains(uri.scheme.toLowerCase()) &&
-                uri.host.isNotEmpty;
-            if (!validHttp && !isMediaPage(nextPage)) {
-              setState(
-                () => _errorText = 'Nhập link hợp lệ (http:// hoặc https://)',
-              );
-              return;
-            }
-            Navigator.pop(context, (nextPage, _sourceCtrl.text.trim()));
-          },
-          child: const Text('Lưu'),
-        ),
-      ],
-    );
-  }
-}
-
-class _StarRatingRow extends StatelessWidget {
-  const _StarRatingRow({
-    required this.rating,
-    required this.onChanged,
-  });
-
-  final int rating;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      for (var star = 1; star <= 5; star++)
-        IconButton(
-          tooltip: '$star sao',
-          padding: const EdgeInsets.symmetric(horizontal: 2),
-          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          onPressed: () => onChanged(rating == star ? 0 : star),
-          icon: Icon(
-            star <= rating ? Icons.star_rounded : Icons.star_outline_rounded,
-            size: 30,
-            color: star <= rating
-                ? Colors.amber
-                : Theme.of(context).colorScheme.outline,
-          ),
-        ),
-    ],
-  );
-}
-
-Future<int?> _pickRatingDialog(
-  BuildContext context, {
-  required String title,
-  required int initialRating,
-}) {
-  var value = normalizeFilmRating(initialRating);
-  return showDialog<int>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDialog) => AlertDialog(
-        title: const Text('Chấm điểm phim'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (title.trim().isNotEmpty) ...[
-              Text(
-                title.trim(),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(ctx).textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 12),
-            ],
-            Center(
-              child: _StarRatingRow(
-                rating: value,
-                onChanged: (next) => setDialog(() => value = next),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Center(
-              child: Text(
-                value > 0 ? '$value/5 sao' : 'Chưa chấm điểm',
-                style: Theme.of(ctx).textTheme.labelLarge,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          if (value > 0)
-            TextButton(
-              onPressed: () => setDialog(() => value = 0),
-              child: const Text('Bỏ chấm'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, value),
-            child: const Text('Lưu'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-class _QuickInfoDialog extends StatefulWidget {
-  const _QuickInfoDialog({
-    required this.initialTitle,
-    required this.initialFolder,
-    required this.folders,
-    required this.initialTags,
-    required this.initialRating,
-    required this.suggestions,
-  });
-
-  final String initialTitle;
-  final String initialFolder;
-  final List<String> folders;
-  final List<String> initialTags;
-  final int initialRating;
-  final List<String> suggestions;
-
-  @override
-  State<_QuickInfoDialog> createState() => _QuickInfoDialogState();
-}
-
-class _QuickInfoDialogState extends State<_QuickInfoDialog> {
-  late final TextEditingController _titleCtrl;
-  late final TextEditingController _tagsCtrl;
-  late String _folder;
-  late int _rating;
-
-  @override
-  void initState() {
-    super.initState();
-    _titleCtrl = TextEditingController(text: widget.initialTitle);
-    _tagsCtrl = TextEditingController(text: widget.initialTags.join(', '));
-    _folder = widget.initialFolder;
-    _rating = normalizeFilmRating(widget.initialRating);
-  }
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _tagsCtrl.dispose();
-    super.dispose();
-  }
-
-  List<String> _parseTags(String text) =>
-      normalizeFilmTags(text.split(RegExp(r'[,;\n]')));
-
-  void _toggleSuggestion(String label) {
-    final current = _parseTags(_tagsCtrl.text);
-    final key = label.toLowerCase();
-    final idx = current.indexWhere((t) => t.toLowerCase() == key);
-    if (idx >= 0) {
-      current.removeAt(idx);
-    } else {
-      current.add(label);
-    }
-    setState(() => _tagsCtrl.text = current.join(', '));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final activeKeys = {
-      for (final t in _parseTags(_tagsCtrl.text)) t.toLowerCase(),
-    };
-    return AlertDialog(
-      title: const Text('Sửa nhanh thông tin'),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: _titleCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Tên phim',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: _folder,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Thư mục',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(
-                    value: '',
-                    child: Text('Chưa phân loại'),
-                  ),
-                  for (final f in widget.folders)
-                    DropdownMenuItem(
-                      value: f,
-                      child: Text(f, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (v) => setState(() => _folder = v ?? ''),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _tagsCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Tag (cách nhau dấu phẩy)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              if (widget.suggestions.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    for (final tag in widget.suggestions.take(12))
-                      FilterChip(
-                        label: Text(tag),
-                        selected: activeKeys.contains(tag.toLowerCase()),
-                        onSelected: (_) => _toggleSuggestion(tag),
-                      ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Text('Điểm đánh giá:'),
-                  const Spacer(),
-                  Text(
-                    _rating > 0 ? '$_rating/5 sao' : 'Chưa chấm',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                ],
-              ),
-              _StarRatingRow(
-                rating: _rating,
-                onChanged: (next) => setState(() => _rating = next),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Huỷ'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, (
-            title: _titleCtrl.text.trim(),
-            folder: _folder,
-            tags: _parseTags(_tagsCtrl.text),
-            rating: _rating,
-          )),
-          child: const Text('Lưu'),
-        ),
-      ],
-    );
-  }
 }

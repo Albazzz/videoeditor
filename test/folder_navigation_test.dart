@@ -15,7 +15,6 @@ import 'package:video/services/open_page.dart';
 import 'package:video/services/page_translation.dart';
 import 'package:video/services/retained_audio.dart';
 import 'package:video/services/subtitle_store.dart';
-import 'package:video/widgets/bookmarks_sheet.dart';
 import 'package:video/widgets/folder_group.dart';
 import 'package:video/widgets/media_browser.dart';
 import 'package:video/widgets/saved_thumbnail_card.dart';
@@ -524,12 +523,13 @@ void main() {
     tester,
   ) async {
     await Bookmarks.add('https://sample.example/a', 'Movie');
+    tester.view.physicalSize = const Size(428, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: BookmarksView(onOpen: (_) {})),
-      ),
+      const MaterialApp(home: SubtitleLibraryScreen()),
     );
-    await settleFiles(tester);
+    await waitFor(tester, find.text('Movie'));
     final photo = find
         .descendant(
           of: find.ancestor(
@@ -602,13 +602,7 @@ void main() {
         });
         await tester.pumpWidget(
           MaterialApp(
-            home: subtitles
-                ? const SubtitleLibraryScreen()
-                : Scaffold(
-                    body: BookmarksView(
-                      onOpen: (_) => fail('Selection must not open a page'),
-                    ),
-                  ),
+            home: const SubtitleLibraryScreen(),
           ),
         );
         await settleFiles(tester);
@@ -617,9 +611,7 @@ void main() {
         }
         await tester.tap(find.text('Phim'));
         await settleFiles(tester);
-        final list = find.byKey(
-          PageStorageKey(subtitles ? 'subtitle-library-list' : 'bookmark-list'),
-        );
+        final list = find.byKey(const PageStorageKey('bookmark-list'));
         await tester.drag(list, const Offset(0, -600));
         await tester.pumpAndSettle();
         ScrollPosition position() => tester
@@ -704,39 +696,6 @@ void main() {
       },
     );
   }
-
-  testWidgets('reopening bookmarks sheet restores expanded folders', (
-    tester,
-  ) async {
-    String? opened;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () async => opened = await showBookmarks(context),
-              child: const Text('Mở danh sách'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Mở danh sách'));
-    await settleFiles(tester);
-    await tester.tap(find.text('Phim'));
-    await settleFiles(tester);
-    await reveal(tester, find.text('Tập trong thư mục'));
-    await tester.tap(find.text('Tập trong thư mục'));
-    await settleFiles(tester);
-    expect(opened, 'https://example.org/1');
-    await tester.tap(find.text('Mở danh sách'));
-    await settleFiles(tester);
-    expect(find.text('Tập trong thư mục'), findsOneWidget);
-    await reveal(tester, find.text('Chưa có thư mục'));
-    expect(find.text('Chưa có thư mục'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-  });
 
   testWidgets(
     'viewer redo menu offers retranslate without redownloading when recognized lines exist',

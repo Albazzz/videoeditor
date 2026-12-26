@@ -183,7 +183,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => audio,
               loadVideos: ({required bool hidden}) async => const [],
@@ -309,7 +308,6 @@ void main() {
         MaterialApp(
           theme: ThemeData(platform: TargetPlatform.windows),
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             desktop: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => const [],
@@ -453,7 +451,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: false,
             source: SubtitleLibrarySource(
               loadAudio: () async => audio,
               loadVideos: ({required bool hidden}) async => const [],
@@ -576,7 +573,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: false,
             source: SubtitleLibrarySource(
               loadAudio: () async => mockAudio,
               deleteAudio: (id) async {
@@ -602,6 +598,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Xoá phụ đề'));
       await tester.tap(find.text('Xoá phụ đề'));
+      await tester.pumpAndSettle();
+      // Both sets belong to one page, so to one card: it asks which.
+      expect(find.text('Chọn bộ phụ đề'), findsOneWidget);
+      await tester.tap(find.text('Bộ A').last);
       await tester.pumpAndSettle();
       expect(
         find.textContaining('Xoá phụ đề và âm thanh đã giữ của "Bộ A"'),
@@ -680,7 +680,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => const [],
               loadVideos: ({required bool hidden}) async => const [],
@@ -758,7 +757,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadSummaries: () async => bigSummaries,
               loadStorageBytes: () async => 0,
@@ -878,7 +876,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => const [],
               loadVideos: ({required bool hidden}) async => const [],
@@ -1027,7 +1024,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => const [],
               loadVideos: ({required bool hidden}) async => const [],

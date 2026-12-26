@@ -274,7 +274,6 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: SubtitleLibraryScreen(
-            includeBookmarks: true,
             source: SubtitleLibrarySource(
               loadAudio: () async => const [],
               loadVideos: ({required bool hidden}) async => const [],

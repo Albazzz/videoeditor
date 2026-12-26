@@ -5,25 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:video/models/cue.dart';
 import 'package:video/services/bookmarks.dart';
-import 'package:video/services/translator.dart';
 import 'package:video/widgets/bookmarks_sheet.dart';
-import 'package:video/widgets/subtitle_import.dart';
-
-class _PartialTranslator extends PassthroughTranslator {
-  final asked = <List<String>>[];
-  @override
-  Future<List<String?>> translateBatch(
-    List<String> lines,
-    String lang, {
-    void Function(int)? onProgress,
-  }) async {
-    asked.add(List.of(lines));
-    // A short partial response must preserve successes and expose Retry.
-    return asked.length == 1 ? ['Xin chào'] : ['Thế giới'];
-  }
-}
 
 void main() {
   test(
@@ -52,53 +35,6 @@ void main() {
       }
     },
   );
-
-  testWidgets('retrying an import sends only missing unique lines', (
-    tester,
-  ) async {
-    final engine = _PartialTranslator();
-    List<Cue>? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () async {
-                result = await translateImportedCues(
-                  context,
-                  const [
-                    Cue(start: 0, end: 1, text: 'Hello'),
-                    Cue(start: 2, end: 3, text: 'World'),
-                    Cue(start: 4, end: 5, text: 'Hello'),
-                  ],
-                  'en',
-                  translator: engine,
-                );
-              },
-              child: const Text('Nhập'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Nhập'));
-    await tester.pumpAndSettle();
-    expect(result, isNull);
-    expect(find.text('Thử lại'), findsOneWidget);
-    expect(engine.asked, [
-      ['Hello', 'World'],
-    ]);
-    await tester.tap(find.text('Thử lại'));
-    await tester.pumpAndSettle();
-    expect(engine.asked, [
-      ['Hello', 'World'],
-      ['World'],
-    ]);
-    expect(result!.map((c) => c.text), ['Xin chào', 'Thế giới', 'Xin chào']);
-    expect(result!.map((c) => c.source), ['Hello', 'World', 'Hello']);
-    expect(result!.map((c) => c.start), [0, 2, 4]);
-    expect(tester.takeException(), isNull);
-  });
 
   testWidgets('a picture can be retaken; cancelling never commits the draft', (
     tester,

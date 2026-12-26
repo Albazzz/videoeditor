@@ -66,7 +66,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: SubtitleLibraryScreen(
-          includeBookmarks: false,
           source: SubtitleLibrarySource(
             loadSummaries: () => SubtitleStore.summaries(),
             loadBookmarks: () async => const [],
@@ -116,7 +115,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: SubtitleLibraryScreen(
-          includeBookmarks: false,
           source: SubtitleLibrarySource(
             loadSummaries: () => SubtitleStore.summaries(),
             loadBookmarks: () async => const [],

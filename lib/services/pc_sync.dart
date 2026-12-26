@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../models/cue.dart';
@@ -878,6 +879,8 @@ Future<List<PcJob>> openJobsFile(String text, String code) async {
   return [for (final j in clear['jobs'] as List) PcJob.fromJson(j)];
 }
 
+/// The unencrypted form older versions wrote; still read, no longer written.
+@visibleForTesting
 String encodeJobsFile(List<PcJob> jobs) =>
     const JsonEncoder.withIndent(' ').convert({
       'format': kJobsFileFormat,

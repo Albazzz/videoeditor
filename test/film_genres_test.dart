@@ -16,6 +16,7 @@ import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/pc_queue.dart';
 import 'package:video/services/pc_sync.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/library_dialogs.dart';
 import 'package:video/widgets/tag_dialogs.dart';
 
 void main() {
@@ -318,5 +319,44 @@ void main() {
         },
       );
     });
+  });
+
+  testWidgets('the quick info box ticks genres beside the other tags', (
+    tester,
+  ) async {
+    ({String folder, int rating, List<String> tags, String title})? saved;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) => TextButton(
+            onPressed: () async => saved = await showDialog(
+              context: c,
+              builder: (_) => QuickInfoDialog(
+                initialTitle: 'Phim',
+                initialFolder: '',
+                folders: const [],
+                initialTags: const ['ABC-123'],
+                initialRating: 0,
+                suggestions: const [],
+              ),
+            ),
+            child: const Text('mở'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('mở'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thể loại'));
+    await tester.pumpAndSettle();
+    for (final g in kFilmGenres.values.first.take(2)) {
+      await tester.ensureVisible(find.text(g));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(g));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Lưu'));
+    await tester.pumpAndSettle();
+    expect(saved!.tags, ['ABC-123', ...kFilmGenres.values.first.take(2)]);
   });
 }

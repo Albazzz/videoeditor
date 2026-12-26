@@ -39,12 +39,12 @@ void main() {
     final client = MockClient(
       (_) async => http.Response('body', ++calls == 1 ? 503 : 200),
     );
-    final res = await Net.get(
+    final res = await Net.fetch(
       Uri.parse('https://cdn.example/segment'),
       {},
       client: client,
     );
-    expect(res.$1, 200);
+    expect(res.status, 200);
     expect(calls, 2);
     calls = 0;
     final forbidden = MockClient((_) async {
@@ -52,11 +52,11 @@ void main() {
       return http.Response('', 403);
     });
     expect(
-      (await Net.get(
+      (await Net.fetch(
         Uri.parse('https://cdn.example/segment'),
         {},
         client: forbidden,
-      )).$1,
+      )).status,
       403,
     );
     expect(calls, 1);

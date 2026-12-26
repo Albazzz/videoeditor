@@ -341,7 +341,6 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: SubtitleLibraryScreen(
-              includeBookmarks: true,
               source: SubtitleLibrarySource(
                 loadSummaries: () async {
                   summariesCalls++;
@@ -392,7 +391,6 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: SubtitleLibraryScreen(
-              includeBookmarks: true,
               source: SubtitleLibrarySource(
                 loadSummaries: () async {
                   if (shouldFail) throw StateError('Lỗi đĩa giả lập');
@@ -586,7 +584,6 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: SubtitleLibraryScreen(
-              includeBookmarks: true,
               source: SubtitleLibrarySource(
                 loadSummaries: () async => subs,
                 loadStorageBytes: () async => 0,
