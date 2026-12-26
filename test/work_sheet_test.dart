@@ -95,4 +95,26 @@ void main() {
     expect(find.text('Câu thoại (2999)'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('the live lines tab filters to the original untranslated line', (
+    tester,
+  ) async {
+    final session = film(3);
+    session.applyCues([
+      session.cues[0],
+      const Cue(start: 2, end: 3.5, text: '原文', source: '原文'),
+      session.cues[2],
+    ]);
+    await open(tester, session);
+    await tester.tap(find.text('Câu thoại (3)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Chưa dịch (1)'));
+    await tester.pump();
+    expect(find.text('原文'), findsOneWidget);
+    expect(find.text('#2'), findsOneWidget);
+    expect(find.text('Câu 0'), findsNothing);
+    expect(find.text('Câu 2'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

@@ -9,7 +9,9 @@ import '../widgets/vercel_credits.dart';
 /// Chooses between the offline translator and a language model on an AI
 /// service (OpenRouter, Vercel AI Gateway), with the user's own key.
 class TranslationSettingsScreen extends StatefulWidget {
-  const TranslationSettingsScreen({super.key});
+  const TranslationSettingsScreen({super.key, this.pageOnly = false});
+
+  final bool pageOnly;
 
   @override
   State<TranslationSettingsScreen> createState() =>
@@ -34,6 +36,55 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
 
   void _refresh() {
     if (mounted) setState(() {});
+  }
+
+  Future<void> _choosePageSource() async {
+    final source = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Nguồn dịch trang web'),
+        children: [
+          for (final (id, label) in [
+            ('same', 'Theo nguồn dịch phụ đề'),
+            ('device', 'Google ML Kit'),
+            for (final p in kAiProviders) (p.id, p.name),
+          ])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, id),
+              child: Text(label),
+            ),
+        ],
+      ),
+    );
+    if (source != null) appSettings.setPageTranslateEngine(source);
+  }
+
+  List<Widget> _pageOptions(AiProvider? subtitleProvider) {
+    final target = appSettings.pageAiProvider;
+    return [
+      ListTile(
+        leading: const Icon(Icons.language),
+        title: const Text('Nguồn dịch trang web'),
+        subtitle: Text(
+          target?.name ??
+              (appSettings.pageTranslateEngine == 'device'
+                  ? 'Google ML Kit'
+                  : 'Theo nguồn dịch phụ đề'),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: _choosePageSource,
+      ),
+      if (target != null &&
+          (widget.pageOnly || target != subtitleProvider)) ...[
+        ..._buildKeyTiles(target, showCredits: false),
+        ListTile(
+          title: const Text('Model dịch trang'),
+          subtitle: Text(appSettings.modelFor(target)),
+          trailing: const Icon(Icons.edit),
+          onTap: () => _editCustomModel(target),
+        ),
+      ],
+    ];
   }
 
   Future<void> _editKey(AiProvider provider) async {
@@ -159,15 +210,24 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
         title: Text('Key ${target.name}'),
         subtitle: Text(
           total == 0
-              ? 'Chưa có key: chưa dịch bằng ${target.name} được'
+              ? primary.isEmpty && extras.isEmpty
+                    ? 'Chưa có key để dịch bằng ${target.name}'
+                    : 'Tất cả key ${target.name} đang tắt'
               : primary.isEmpty
-              ? 'Đang dùng ${extras.length} key phụ'
+              ? '$total key phụ đang bật'
               : '${_maskKey(primary)}${extras.isEmpty ? '' : ' · +${extras.length} key phụ'}',
           style: total == 0 ? const TextStyle(color: Colors.orange) : null,
         ),
         trailing: const Icon(Icons.edit),
         onTap: () => _editKey(target),
       ),
+      if (primary.isNotEmpty)
+        SwitchListTile(
+          value: appSettings.isAiKeyEnabled(primary),
+          onChanged: (on) => appSettings.setAiKeyEnabled(primary, on),
+          title: Text('Bật key chính ${target.name}'),
+          subtitle: Text(_maskKey(primary)),
+        ),
       ListTile(
         leading: const Icon(Icons.vpn_key_outlined),
         title: Text('Key phụ ${target.name} (song song)'),
@@ -179,22 +239,26 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
         trailing: const Icon(Icons.playlist_add),
         onTap: () => _editExtraKeys(target),
       ),
-      if (extras.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
+      for (var i = 0; i < extras.length; i++)
+        ListTile(
+          title: Text('Key phụ ${i + 1} ${target.name}'),
+          subtitle: Text(_maskKey(extras[i])),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              for (var i = 0; i < extras.length; i++)
-                InputChip(
-                  label: Text('Key phụ ${i + 1} (${_maskKey(extras[i])})'),
-                  onDeleted: () async {
-                    final next = List<String>.of(extras)..removeAt(i);
-                    await appSettings.setExtraKeys(target, next);
-                    if (mounted) setState(() => _testResult = null);
-                  },
-                ),
+              Switch(
+                value: appSettings.isAiKeyEnabled(extras[i]),
+                onChanged: (on) => appSettings.setAiKeyEnabled(extras[i], on),
+              ),
+              IconButton(
+                tooltip: 'Xoá key phụ ${i + 1}',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () async {
+                  final next = List<String>.of(extras)..removeAt(i);
+                  await appSettings.setExtraKeys(target, next);
+                  if (mounted) setState(() => _testResult = null);
+                },
+              ),
             ],
           ),
         ),
@@ -327,6 +391,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     });
     final first = slots.first;
     final t = OpenRouterTranslator(
+      keyEnabled: appSettings.isAiKeyEnabled,
       provider: first.provider,
       apiKey: first.apiKey,
       model: first.model,
@@ -356,6 +421,12 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     final slots = appSettings.translationSlots();
     final model = provider == null ? '' : appSettings.modelFor(provider);
     final preset = provider?.models.where((m) => m.id == model).firstOrNull;
+    if (widget.pageOnly) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Dịch trang web')),
+        body: ListView(children: _pageOptions(provider)),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Cách dịch')),
       body: ListView(
@@ -391,6 +462,17 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
               ],
             ),
           ),
+          const Divider(),
+          ..._pageOptions(provider),
+          const Divider(),
+          if (appSettings.summaryKey.isNotEmpty)
+            SwitchListTile(
+              title: const Text('Bật key tóm tắt nguồn riêng'),
+              subtitle: Text(_maskKey(appSettings.summaryKey)),
+              value: appSettings.isAiKeyEnabled(appSettings.summaryKey),
+              onChanged: (on) =>
+                  appSettings.setAiKeyEnabled(appSettings.summaryKey, on),
+            ),
           SwitchListTile(
             title: const Text('Tóm tắt phim trước khi dịch'),
             subtitle: const Text(

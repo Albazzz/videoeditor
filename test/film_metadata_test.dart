@@ -54,7 +54,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     expect(meta.suggestedTitle, 'ABC-121 - Nữ nhân viên mới - Yuna');
     expect(
       meta.suggestedTags,
-      ['ABC', 'Yuna', 'Công sở', 'Lãng mạn'],
+      ['ABC', 'Yuna', 'Công sở', 'Lãng mạn', 'Tâm lý', 'Hiện đại'],
     );
     expect(meta.filmContext, isNot(contains('Tiêu đề:')));
     expect(meta.filmContext, isNot(contains('Tags:')));
@@ -63,7 +63,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     expect(meta.filmContext, contains('3. Xưng hô lẫn nhau:'));
   });
 
-  test('parseFilmSummaryMetadata keeps legacy/custom context and extracts local code', () {
+  test('parseFilmSummaryMetadata keeps legacy context and extracts code and genre', () {
     const raw = '''
 1. Thể loại, thế giới, giọng điệu: Hành động.
 2. Nội dung chính: Điệp viên giải cứu con tin.
@@ -74,7 +74,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
       fallbackTitle: '[HD] ssis001 Tên phim ví dụ',
     );
     expect(meta.suggestedTitle, isEmpty);
-    expect(meta.suggestedTags, ['SSIS']);
+    expect(meta.suggestedTags, ['SSIS', 'Hành động']);
     expect(meta.filmContext, raw.trim());
     expect(
       extractMovieCodes('[Reducing Mosaic] adcm-231 Tiêu đề ví dụ'),

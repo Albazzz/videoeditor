@@ -372,6 +372,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         endpointOverride: exec.endpoint,
         promptOverride: exec.prompt,
         fresh: fresh,
+        includeMetadata: true,
       );
       if (_disposed || stopped) return;
       if (text.trim().isEmpty) throw StateError('Trống');
@@ -566,6 +567,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         endpointOverride: exec.endpoint,
         promptOverride: exec.prompt,
         fresh: true,
+        includeMetadata: true,
       );
       if (_disposed || stopped) return;
       if (text.isEmpty) throw StateError('Trống');
@@ -631,6 +633,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           apiKeyOverride: exec.apiKey,
           endpointOverride: exec.endpoint,
           promptOverride: exec.prompt,
+          includeMetadata: true,
         );
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
@@ -764,9 +767,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   final _covered = <(double, double)>[];
   final _runs = <int, _Run>{};
   final _retiring = <Future<void>>{};
-  final _translations = <String, Future<String?>>{};
+  final _translations = <String, Future<({String? text, bool failed})>>{};
   final _blockedTranslations = <String>{};
-  final _failedTranslations = <String>{};
+  final _failedTranslations = <(double, String)>{};
   final _pendingCues = <(double, String)>{};
   final _cueLanguages = <(double, String), String>{};
 
@@ -875,8 +878,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     _schedule();
   }
 
-  int get translatedCount =>
-      cues.where((c) => c.source.isEmpty || c.text != c.source).length;
+  int get translatedCount => cues.where((c) => !c.needsTranslation).length;
+
+  bool translationFailedFor(Cue cue) =>
+      cue.needsTranslation &&
+      _failedTranslations.contains((cue.start, cue.source));
   Future<String>? _resolving;
   String? _source;
   String _feedError = '';
@@ -1342,7 +1348,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
     final remaining = [
       for (final c in cues)
-        if (c.source.isNotEmpty && c.source == c.text) c,
+        if (c.needsTranslation) c,
     ];
     bool near(Cue c) => c.end >= _position && c.start < _position + 20;
     for (final c in [
@@ -1361,11 +1367,14 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (stopped ||
         !languageLocked ||
         !_translatorReady ||
-        _translator.status.state == TranslationState.disabled ||
-        _blockedTranslations.contains(key) ||
-        !_pendingCues.add(id)) {
+        _translator.status.state == TranslationState.disabled) {
       return;
     }
+    if (_blockedTranslations.contains(key)) {
+      _failedTranslations.add(id);
+      return;
+    }
+    if (!_pendingCues.add(id)) return;
     final engine = _translator;
     final translationEpoch = _translationEpoch;
     final requestKey = cue.source.length <= 4 ? key : '$key|${cue.start}';
@@ -1378,12 +1387,17 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       }),
     );
     unawaited(
-      future.then((text) {
+      future.then((result) {
         if (_disposed || stopped || translationEpoch != _translationEpoch) {
           return;
         }
         _pendingCues.remove(id);
-        if (text != null) _failedTranslations.remove(key);
+        if (result.failed) {
+          _failedTranslations.add(id);
+        } else if (result.text != null) {
+          _failedTranslations.remove(id);
+        }
+        final text = result.text;
         if (text != null && text != cue.source) {
           if (!_firstTranslation) {
             _firstTranslation = true;
@@ -1402,30 +1416,38 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  Future<String?> _doTranslate(Translator engine, Cue c, String lang) async {
+  Future<({String? text, bool failed})> _doTranslate(
+    Translator engine,
+    Cue c,
+    String lang,
+  ) async {
     final epoch = _translationEpoch;
     try {
+      final String text;
       if (engine is OpenRouterTranslator) {
         engine.position = _position;
-        return await engine.translate(c.source, lang, start: c.start);
-      }
-      if (engine is MlKitTranslator) {
+        text = await engine.translate(c.source, lang, start: c.start);
+      } else if (engine is MlKitTranslator) {
         engine.position = _position;
-        return await engine.translate(c.source, lang, start: c.start);
+        text = await engine.translate(c.source, lang, start: c.start);
+      } else {
+        text = await engine.translate(c.source, lang).timeout(engine.timeout);
       }
-      return await engine.translate(c.source, lang).timeout(engine.timeout);
+      return (
+        text: text.trim().isEmpty ? null : text,
+        failed: text.trim().isEmpty,
+      );
     } catch (e) {
       if (_disposed ||
           epoch != _translationEpoch ||
           e is TranslationCancelled ||
           engine != _translator) {
-        return null;
+        return (text: null, failed: false);
       }
       if (e is OpenRouterError && (e.blocked || e.permanent)) {
         _blockedTranslations.add('$lang|${c.source}');
       }
       _translateFailures++;
-      _failedTranslations.add('$lang|${c.source}');
       _lastTranslateError = '$e';
       if (_translateFailures <= 3 || _translateFailures % 25 == 0) {
         if (_lastTranslateError.toLowerCase().contains('bad file descriptor')) {
@@ -1445,7 +1467,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         unawaited(engine.dispose());
         _prepareTranslator();
       }
-      return null;
+      return (text: null, failed: true);
     }
   }
 
@@ -1876,7 +1898,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     _translations.clear();
     _failedTranslations.retainAll({
       for (final c in replacement)
-        if (c.source.isNotEmpty && c.text == c.source) '$language|${c.source}',
+        if (c.needsTranslation) (c.start, c.source),
     });
     cues
       ..clear()

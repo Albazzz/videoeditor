@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -41,29 +42,33 @@ void main() {
   });
 
   /// An AI that always answers [answer]; no network.
-  OpenRouterTranslator ai(String id, String answer) => OpenRouterTranslator(
-    apiKey: 'test',
-    model: kOpenRouter.defaultModel,
-    videoId: id,
-    client: MockClient((req) async {
-      final body = jsonDecode(req.body) as Map<String, dynamic>;
-      prompts.add('${((body['messages'] as List).first as Map)['content']}');
-      return http.Response.bytes(
-        utf8.encode(
-          jsonEncode({
-            'model': body['model'],
-            'choices': [
-              {
-                'message': {'content': answer},
-              },
-            ],
-          }),
-        ),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
+  OpenRouterTranslator ai(String id, String answer, {Future<void>? wait}) =>
+      OpenRouterTranslator(
+        apiKey: 'test',
+        model: kOpenRouter.defaultModel,
+        videoId: id,
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          prompts.add(
+            '${((body['messages'] as List).first as Map)['content']}',
+          );
+          await wait;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'model': body['model'],
+                'choices': [
+                  {
+                    'message': {'content': answer},
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
       );
-    }),
-  );
 
   SavedSubs film(String id) => SavedSubs(
     id: id,
@@ -98,6 +103,52 @@ void main() {
     expect(meta.filmContext, contains('dòng này thuộc phần tóm tắt'));
     expect(meta.tagged, isTrue);
   });
+
+  test(
+    'AI metadata work shows progress and saves genres from a summary',
+    () async {
+      await SubtitleStore.save(film('a'));
+      appSettings.setSummaryPrompt('Tóm tắt theo mẫu riêng.');
+      final response = Completer<void>();
+      BatchRetranslate.enqueueRetitle(
+        ['a'],
+        titles: {'a': 'Tên phim hiển thị'},
+        createSummarizer: (id) => ai(
+          id,
+          'Tiêu đề: ABC-121 - Phim mới\nTags: Yuna\n'
+          '1. Thể loại, thế giới, giọng điệu: Phim hài hước và tình cảm.\n'
+          '2. Nội dung chính: Nội dung phim.',
+          wait: response.future,
+        ),
+      );
+      expect(BatchRetranslate.metadataWork.value['a']?.running, isFalse);
+      expect(
+        BatchRetranslate.metadataWork.value['a']?.title,
+        'Tên phim hiển thị',
+      );
+      try {
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (prompts.isEmpty && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        final running = BatchRetranslate.metadataWork.value['a']!;
+        expect(running.running, isTrue);
+        expect((running.done, running.total), (0, 1));
+        expect(prompts.single, contains('Tóm tắt theo mẫu riêng.'));
+        expect(prompts.single, contains('Thể loại:'));
+      } finally {
+        response.complete();
+        await BatchRetranslate.idle();
+      }
+      expect(BatchRetranslate.metadataWork.value['a'], isNull);
+      expect((await SubtitleStore.load('a'))?.tags, [
+        'ABC',
+        'Yuna',
+        'Tình cảm',
+        'Hài',
+      ]);
+    },
+  );
 
   test('tags are told apart: genre, film code, others', () {
     expect(filmTagKind('hài hước'), FilmTagKind.genre);
@@ -161,6 +212,11 @@ void main() {
     );
     await BatchRetranslate.idle();
     expect(error, contains('không trả về tag'));
+    expect(
+      BatchRetranslate.metadataWork.value['a']?.error,
+      contains('không trả về tag'),
+    );
+    BatchRetranslate.dismissMetadataError('a');
     expect((await SubtitleStore.load('a'))!.tags, ['Tag cũ']);
   });
 

@@ -11,9 +11,15 @@ class CueList extends StatelessWidget {
     this.controller,
     this.shrinkWrap = false,
     this.onTap,
+    this.indices,
+    this.statusFor,
+    this.emptyMessage = 'Chưa có dòng phụ đề nào',
   });
 
   final List<Cue> cues;
+  final List<int>? indices;
+  final String? Function(Cue cue)? statusFor;
+  final String emptyMessage;
 
   /// Called with the index of a tapped line (for editing).
   final void Function(int index)? onTap;
@@ -23,19 +29,22 @@ class CueList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    if (cues.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(24),
-        child: Center(child: Text('Chưa có dòng phụ đề nào')),
+    final count = indices?.length ?? cues.length;
+    if (count == 0) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Center(child: Text(emptyMessage)),
       );
     }
     return ListView.separated(
       controller: controller,
       shrinkWrap: shrinkWrap,
-      itemCount: cues.length,
+      itemCount: count,
       separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (context, i) {
+      itemBuilder: (context, rowIndex) {
+        final i = indices?[rowIndex] ?? rowIndex;
         final c = cues[i];
+        final status = statusFor?.call(c);
         final showSource = c.source.isNotEmpty && c.source != c.text;
         final tap = onTap;
         final row = Padding(
@@ -62,8 +71,15 @@ class CueList extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SelectableText(c.text),
-                    if (showSource)
+                    if (status != null)
+                      Text(
+                        status,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                    SelectableText(c.text.isEmpty ? c.source : c.text),
+                    if (showSource && c.text.isNotEmpty)
                       SelectableText(
                         c.source,
                         style: theme.textTheme.bodySmall?.copyWith(

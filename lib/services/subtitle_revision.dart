@@ -285,6 +285,12 @@ class SubtitleRevisionJob {
   int get translatedCount => translated.where((c) => c != null).length;
   int get remainingCount => before.length - translatedCount;
   bool get hasIncomplete => remainingCount > 0;
+  List<Cue> get failedLines => [
+    for (var i = 0; i < before.length; i++)
+      if (translated[i]?.text.trim().isEmpty == true ||
+          (!running && paused && error != null && translated[i] == null))
+        before[i],
+  ];
   double get fraction => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
 
   CueRevision? buildDraft({bool allowPartial = false}) {

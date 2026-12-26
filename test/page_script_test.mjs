@@ -190,6 +190,20 @@ test('page translation retry keeps successful text and retries exhausted failure
   assert.deepEqual([...p.calls[3].data.texts], ['Hello', 'World']);
 });
 
+test('restarting page translation ignores responses from the old source', async () => {
+  const p = translatedPage([['P', 'Hello']]);
+  p.tr.start({});
+  p.tr.stop();
+  p.tr.start({});
+  assert.equal(p.calls.length, 2);
+  p.calls[0].resolve({ Hello: 'Bản dịch cũ' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(p.nodes[0].nodeValue, 'Hello');
+  p.calls[1].resolve({ Hello: 'Bản dịch mới' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(p.nodes[0].nodeValue, 'Bản dịch mới');
+});
+
 // A page of three blocks, 100 px apart, that can be drawn on.
 function pickPage() {
   const listeners = {};

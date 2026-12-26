@@ -252,6 +252,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
   String title = '';
   final parsedTags = <String>[], genres = <String>[];
   final contextLines = <String>[];
+  final contextualGenres = <String>{};
   var sawHeaderField = false;
 
   for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
@@ -289,22 +290,27 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       }
       continue;
     }
-    // Only before the summary itself, whose first part has a like name.
-    final genreMatch = contextLines.every((l) => l.trim().isEmpty)
-        ? RegExp(
-            r'^thể\s*loại\s*[:：]\s*(.*)$',
-            caseSensitive: false,
-          ).firstMatch(cleanLine)
-        : null;
-    if (genreMatch != null) {
+    final genreMatch = RegExp(
+      r'^(\d+[.)]\s*)?(?:thể\s*loại|genres?)(\s*,[^:：]+)?\s*[:：]\s*(.*)$',
+      caseSensitive: false,
+    ).firstMatch(cleanLine);
+    if (genreMatch != null &&
+        genreMatch.group(1) == null &&
+        genreMatch.group(2) == null &&
+        contextLines.every(
+          (l) => l.trim().isEmpty || l.trim().startsWith('```'),
+        )) {
       sawHeaderField = true;
       genres.addAll(
         genreMatch
-            .group(1)!
+            .group(3)!
             .split(RegExp(r'[,;|•/]+'))
             .map((g) => canonicalGenre(_stripWrappingDecorations(g))),
       );
       continue;
+    }
+    if (genreMatch != null) {
+      contextualGenres.addAll(genresInSummary(genreMatch.group(3)!));
     }
     contextLines.add(rawLine);
   }
@@ -316,9 +322,11 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     ...extractMovieCodes(title),
     ...extractMovieCodes(fallbackTitle),
   ];
+  final explicitGenres = normalizeFilmTags(genres);
   final named = normalizeFilmTags([
-    ...genres,
+    ...explicitGenres,
     for (final t in parsedTags) canonicalGenre(t),
+    if (explicitGenres.isEmpty) ...contextualGenres,
   ]);
   final tags = normalizeFilmTags([...codes, ...named]);
   return FilmSummaryMetadata(
@@ -579,6 +587,7 @@ class OpenRouterTranslator implements Translator {
     this.summaryApiKey,
     this.summaryEndpoint,
     this.summaryPrompt,
+    this.keyEnabled,
     http.Client? client,
     this.gatherFor = const Duration(milliseconds: 1500),
     this.holdFor = const Duration(seconds: 8),
@@ -615,7 +624,11 @@ class OpenRouterTranslator implements Translator {
   }
 
   final List<AiCredentialSlot> _credentialSlots;
+  final bool Function(String key)? keyEnabled;
   int _slotCursor = 0;
+
+  bool _keyIsEnabled(AiCredentialSlot slot) =>
+      keyEnabled?.call(slot.apiKey) ?? true;
 
   final OpenRouterTranslator? fallback;
   final String? summaryModel;
@@ -641,6 +654,8 @@ class OpenRouterTranslator implements Translator {
     String? endpointOverride,
     String? promptOverride,
     bool fresh = false,
+    bool includeMetadata = false,
+    void Function(int done, int total)? onProgress,
   }) async {
     final notes = <String>[];
     final useModel = modelOverride ?? summaryModel;
@@ -648,9 +663,15 @@ class OpenRouterTranslator implements Translator {
     final useKey = apiKeyOverride ?? summaryApiKey;
     final useEndpoint = endpointOverride ?? summaryEndpoint;
     final customPrompt = (promptOverride ?? summaryPrompt)?.trim();
-    final instruction = (customPrompt != null && customPrompt.isNotEmpty)
+    var instruction = (customPrompt != null && customPrompt.isNotEmpty)
         ? customPrompt
         : kDefaultSummaryPrompt;
+    if (includeMetadata && instruction != kDefaultSummaryPrompt) {
+      instruction +=
+          '\n\nBắt đầu câu trả lời bằng 3 dòng metadata: '
+          'Tiêu đề: <tựa phim chuẩn>\nTags: <tag cách nhau bằng dấu phẩy>\n'
+          '$_genreLine\nSau đó viết tóm tắt theo yêu cầu ở trên.';
+    }
     Future<String> digest(List<String> input) => askModel(
       instruction,
       {
@@ -666,11 +687,20 @@ class OpenRouterTranslator implements Translator {
       endpointOverride: useEndpoint,
     );
     final chunks = chunkByLength(lines, budget: 18000, maxLines: 700);
-    if (chunks.length <= 1) return digest(lines);
+    final total = chunks.length <= 1 ? 1 : chunks.length + 1;
+    onProgress?.call(0, total);
+    if (chunks.length <= 1) {
+      final result = await digest(lines);
+      onProgress?.call(1, total);
+      return result;
+    }
     for (final c in chunks) {
       notes.add(await digest(lines.sublist(c.$1, c.$2)));
+      onProgress?.call(notes.length, total);
     }
-    return digest(notes);
+    final result = await digest(notes);
+    onProgress?.call(total, total);
+    return result;
   }
 
   static const _maxTraces = 4000;
@@ -757,7 +787,9 @@ class OpenRouterTranslator implements Translator {
     final t = now ?? DateTime.now();
     return [
       for (var i = 0; i < _credentialSlots.length; i++)
-        if (!_gateForSlot(_credentialSlots[i]).deadUntil.isAfter(t)) i,
+        if (_keyIsEnabled(_credentialSlots[i]) &&
+            !_gateForSlot(_credentialSlots[i]).deadUntil.isAfter(t))
+          i,
     ];
   }
 
@@ -772,7 +804,10 @@ class OpenRouterTranslator implements Translator {
     final candidates = <int>[];
     for (var i = 0; i < _credentialSlots.length; i++) {
       if (exclude.contains(i) || cooling.contains(i)) continue;
-      if (_gateForSlot(_credentialSlots[i]).deadUntil.isAfter(now)) continue;
+      final slot = _credentialSlots[i];
+      if (!_keyIsEnabled(slot) || _gateForSlot(slot).deadUntil.isAfter(now)) {
+        continue;
+      }
       candidates.add(i);
     }
     if (candidates.isEmpty) return null;
@@ -1260,8 +1295,19 @@ class OpenRouterTranslator implements Translator {
           }
         }
         final slot = candidates[idx];
+        if (!_keyIsEnabled(slot)) {
+          if (hasOverride || !candidates.any(_keyIsEnabled)) {
+            throw const OpenRouterError('Key AI đã tắt');
+          }
+          tried.add(idx);
+          continue;
+        }
         final slotGate = hasOverride ? activeGate : _gateForSlot(slot);
         await _waitForTurn(slotGate);
+        if (!_keyIsEnabled(slot)) {
+          tried.add(idx);
+          continue;
+        }
         slotGate.inFlight++;
         final http.Response res;
         final abort = Completer<void>();
@@ -1524,6 +1570,9 @@ class OpenRouterTranslator implements Translator {
             cooling: coolingThisAttempt,
           );
           if (slotIdx == null) {
+            if (!_credentialSlots.any(_keyIsEnabled)) {
+              throw const OpenRouterError('Tất cả key AI của nguồn này đã tắt');
+            }
             if (_liveSlotIndices(pickNow).isEmpty && lastAccountError != null) {
               throw lastAccountError;
             }
@@ -1547,6 +1596,7 @@ class OpenRouterTranslator implements Translator {
             _checkActive();
           }
           _checkActive();
+          if (!_keyIsEnabled(slot)) continue;
           gate.next = DateTime.now().add(gate.spacing);
           gate.inFlight++;
           final started = DateTime.now();

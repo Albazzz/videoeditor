@@ -199,7 +199,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     void addTagsFrom(Iterable<String> tags, Set<String>? outKeys) {
       final seenInEntry = <String>{};
       for (final raw in tags) {
-        final clean = raw.trim();
+        final clean = canonicalGenre(raw);
         if (clean.isEmpty) continue;
         final key = clean.toLowerCase();
         labels.putIfAbsent(key, () => clean);
@@ -223,22 +223,23 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       if (_entryAudioIds(e).isNotEmpty) audioCount++;
       final tagKeys = <String>{};
       addTagsFrom(e.tags, tagKeys);
-      final rawText = [
-        e.title,
-        e.page,
-        e.folder,
-        ...e.subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
-        ...e.tags,
-      ].join(' ').toLowerCase();
+      final rawText = foldFilmSearch(
+        [
+          e.title,
+          e.page,
+          e.folder,
+          ...e.subtitles.map((s) => '${s.title} ${s.page} ${s.source}'),
+          for (final tag in e.tags) ...genreSearchTerms(tag),
+        ].join(' '),
+      );
       index[e.id] = (
         text: rawText,
         compact: rawText.replaceAll(RegExp(r'[-_\s]+'), ''),
         tagKeys: tagKeys,
       );
       final cleanTitle = e.title.trim();
-      if (cleanTitle.isNotEmpty &&
-          titleSeen.add(cleanTitle.toLowerCase())) {
-        final lowerTitle = cleanTitle.toLowerCase();
+      if (cleanTitle.isNotEmpty && titleSeen.add(cleanTitle.toLowerCase())) {
+        final lowerTitle = foldFilmSearch(cleanTitle);
         titlePool.add((
           title: cleanTitle,
           lower: lowerTitle,
@@ -282,12 +283,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   };
 
   void _recomputeVisibleEntries() {
-    final words = _query
-        .trim()
-        .toLowerCase()
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .toList();
+    final words = foldFilmSearch(
+      _query.trim(),
+    ).split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
     final compactWords = [for (final w in words) w.replaceAll('-', '')];
     final out = <SavedLibraryEntry>[];
     for (final e in _entries) {
@@ -1432,6 +1430,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       replaceTags: choice.replaceTags,
       tagsOnly: choice.tagsOnly,
       overwriteUserTitle: choice.overwriteUserTitle,
+      titles: {for (final s in films) s.id: _name(s)},
       onFilmDone: (id, error) {
         if (!mounted) return;
         if (error != null) {
@@ -1447,7 +1446,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       added == 0
           ? 'Các phim này đã đang trong hàng chờ xử lý'
           : 'Đã xếp $added phim để AI làm lại '
-                '${choice.tagsOnly ? 'tag' : 'tiêu đề & tag'} (chạy nền)',
+                '${choice.tagsOnly ? 'tag và thể loại' : 'tiêu đề, tag và thể loại'}. '
+                'Xem ở Đang xử lý.',
     );
   }
 
@@ -3293,7 +3293,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               onTap: _picking
                   ? null
                   : () => setState(() {
-                      final key = t.toLowerCase();
+                      final key = canonicalGenre(t).toLowerCase();
                       if (!_selectedTags.remove(key)) {
                         _selectedTags.add(key);
                       }
@@ -3302,7 +3302,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
-                  color: _selectedTags.contains(t.toLowerCase())
+                  color: _selectedTags.contains(canonicalGenre(t).toLowerCase())
                       ? Theme.of(context).colorScheme.primaryContainer
                       : Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
@@ -3482,18 +3482,24 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
 
   Widget _searchSuggestions() {
     if (!_showSuggestions) return const SizedBox.shrink();
-    final raw = _search.text.trim().toLowerCase();
+    final raw = foldFilmSearch(_search.text.trim());
     if (raw.isEmpty) return const SizedBox.shrink();
     final compactRaw = raw.replaceAll('-', '');
 
-    final tagMatches = <({String key, String label, int count})>[];
+    final tagMatches = <TagStat>[];
+    final codeMatches = <TagStat>[];
     for (final t in _cachedTagStats) {
       if (_selectedTags.contains(t.key)) continue;
-      final lower = t.label.toLowerCase();
-      if (lower.contains(raw) ||
+      final lower = foldFilmSearch(t.label);
+      if (matchesTagSearch(t.label, raw) ||
           lower.replaceAll(RegExp(r'[-_\s]+'), '').contains(compactRaw)) {
-        tagMatches.add(t);
-        if (tagMatches.length >= 4) break;
+        if (filmTagKind(t.label, custom: appSettings.customGenres) ==
+            FilmTagKind.code) {
+          if (codeMatches.length < 6) codeMatches.add(t);
+        } else if (tagMatches.length < 4) {
+          tagMatches.add(t);
+        }
+        if (tagMatches.length == 4 && codeMatches.length == 6) break;
       }
     }
 
@@ -3506,11 +3512,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       }
     }
 
-    if (tagMatches.isEmpty && titleMatches.isEmpty) {
+    if (codeMatches.isEmpty && tagMatches.isEmpty && titleMatches.isEmpty) {
       return const SizedBox.shrink();
     }
 
     final colors = Theme.of(context).colorScheme;
+    void selectTag(TagStat tag) {
+      _searchDebounce?.cancel();
+      _search.clear();
+      setState(() {
+        _selectedTags.add(tag.key);
+        _query = '';
+        _showSuggestions = false;
+        _recomputeVisibleEntries();
+      });
+    }
+
     return Container(
       margin: const EdgeInsets.only(top: 6),
       padding: const EdgeInsets.all(8),
@@ -3523,6 +3540,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          for (var start = 0; start < codeMatches.length; start += 3)
+            Row(
+              children: [
+                for (var i = start; i < start + 3; i++)
+                  Expanded(
+                    child: i >= codeMatches.length
+                        ? const SizedBox.shrink()
+                        : Align(
+                            alignment: Alignment.centerLeft,
+                            child: ActionChip(
+                              label: Text(
+                                '${codeMatches[i].label} (${codeMatches[i].count})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              onPressed: () => selectTag(codeMatches[i]),
+                            ),
+                          ),
+                  ),
+              ],
+            ),
           if (tagMatches.isNotEmpty) ...[
             Wrap(
               spacing: 6,
@@ -3532,16 +3570,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                   ActionChip(
                     avatar: const Icon(Icons.label_outline, size: 15),
                     label: Text('${t.label} (${t.count})'),
-                    onPressed: () {
-                      _searchDebounce?.cancel();
-                      _search.clear();
-                      setState(() {
-                        _selectedTags.add(t.key);
-                        _query = '';
-                        _showSuggestions = false;
-                        _recomputeVisibleEntries();
-                      });
-                    },
+                    onPressed: () => selectTag(t),
                   ),
               ],
             ),
@@ -3596,7 +3625,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final searchField = ClearableField(
       controller: _search,
       focusNode: _searchFocus,
-      hint: 'Tìm tên, mã, tag, link hoặc thư mục',
+      hint: 'Tìm tên, mã, thể loại, tag hoặc link',
       prefixIcon: const Icon(Icons.search),
       onChanged: _onSearchChanged,
       onSubmitted: (v) {

@@ -30,6 +30,7 @@ const String kTranslateScript = r'''
   var waiting = [], mine = [];
   var originals = new WeakMap();
   var inflight = 0, scanTimer = null, pumpTimer = null, observer = null;
+  var generation = 0;
   // Only the picked text is translated, not the whole page.
   var picked = false, sheet = null;
 
@@ -119,7 +120,10 @@ const String kTranslateScript = r'''
     inflight++;
     var lang = '';
     try { lang = String(document.documentElement.lang || ''); } catch (e) {}
-    var done = function (map) { got(map, batch); };
+    var requestedGeneration = generation;
+    var done = function (map) {
+      if (requestedGeneration === generation) got(map, batch);
+    };
     try {
       window.flutter_inappwebview.callHandler('vsubTr', {
         texts: batch, lang: lang, page: location.href, title: document.title
@@ -271,6 +275,9 @@ const String kTranslateScript = r'''
     stop: function () {
       endPick();
       on = false; picked = false;
+      generation++;
+      inflight = 0;
+      asked = {};
       if (observer) observer.disconnect();
       for (var i = 0; i < mine.length; i++) {
         var n = mine[i];
@@ -357,6 +364,10 @@ class PageTranslator {
   Translator? _engine;
 
   final _memo = <(String, String), String>{};
+  final _failedTexts = <String, Set<String>>{};
+
+  List<String> failedTextsFor(String page) =>
+      List.unmodifiable(_failedTexts[PageTranslations.key(page)] ?? const {});
 
   /// Lines being translated right now (for the bar on the page).
   final busy = ValueNotifier<int>(0);
@@ -382,6 +393,7 @@ class PageTranslator {
   }) async {
     if (_disposed) return {};
     final generation = _generation;
+    final pageKey = PageTranslations.key(page);
     final out = <String, String>{};
     final missing = <String>[];
     for (final t in texts) {
@@ -420,6 +432,17 @@ class PageTranslator {
       }
     }
     if (_disposed) return {};
+    if (missing.isNotEmpty) {
+      final failed = _failedTexts.putIfAbsent(pageKey, () => <String>{});
+      for (final original in missing) {
+        if (out.containsKey(original)) {
+          failed.remove(original);
+        } else {
+          failed.add(original);
+        }
+      }
+      if (failed.isEmpty) _failedTexts.remove(pageKey);
+    }
     if (_memo.length > 20000) _memo.clear();
     for (final e in out.entries) {
       _memo[(page, e.key)] = e.value;
@@ -432,6 +455,7 @@ class PageTranslator {
     if (_disposed) return;
     _disposed = true;
     _memo.clear();
+    _failedTexts.clear();
     busy.dispose();
     await _engine?.dispose();
   }

@@ -869,10 +869,11 @@ source: fresh.src,
     try {
       final text = (await summarizer.summarize(
         saved.title.isNotEmpty ? saved.title : q.job.title,
-        '',
+        saved.pageTitle == saved.title ? '' : saved.pageTitle,
         lines,
         promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
         fresh: true,
+        includeMetadata: !tagsOnly,
       )).trim();
       if (text.isEmpty) throw StateError('AI trả về tóm tắt trống');
       final meta = parseFilmSummaryMetadata(
@@ -887,9 +888,10 @@ source: fresh.src,
         replaceTags: replaceTags,
         tagsOnly: tagsOnly,
       ))!;
-      if (updated.replaceTags != replaceTags) {
+      final shouldReplace = replaceTags && meta.tagged;
+      if (updated.replaceTags != shouldReplace) {
         // The phone replaces its tags too when it fetches this film.
-        updated = updated.copyWith(replaceTags: replaceTags);
+        updated = updated.copyWith(replaceTags: shouldReplace);
         await SubtitleStore.save(updated);
       }
       q.job = q.job.copyWith(

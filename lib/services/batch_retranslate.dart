@@ -17,6 +17,15 @@ import 'video_library.dart';
 /// Makes a summarizer for one film, or null when none is set up.
 typedef BatchSummarizerFactory = OpenRouterTranslator? Function(String videoId);
 
+typedef MetadataWork = ({
+  String title,
+  bool tagsOnly,
+  bool running,
+  int done,
+  int total,
+  String? error,
+});
+
 /// "Dịch lại" for several saved subtitles at once, one film after another:
 /// keeps the recognized lines and the audio, summarizes first when a film
 /// has no summary yet (or when asked to redo every summary), then
@@ -30,6 +39,14 @@ class BatchRetranslate {
   static bool get running => pending.value > 0;
   static final _queued = <String, int>{};
   static Future<void> _chain = Future.value();
+  static final metadataWork = ValueNotifier<Map<String, MetadataWork>>(
+    const {},
+  );
+
+  static void dismissMetadataError(String id) {
+    if (metadataWork.value[id]?.error == null) return;
+    metadataWork.value = Map.unmodifiable({...metadataWork.value}..remove(id));
+  }
 
   /// Whether a summarizer is configured (needed for films with no summary).
   static bool get canSummarize =>
@@ -53,6 +70,7 @@ class BatchRetranslate {
     bool replaceTags = false,
     bool tagsOnly = false,
     bool overwriteUserTitle = false,
+    Map<String, String> titles = const {},
     BatchSummarizerFactory? createSummarizer,
     RevisionTranslatorFactory? createTranslator,
     void Function(String videoId, String? error)? onFilmDone,
@@ -69,11 +87,41 @@ class BatchRetranslate {
       }
     }
     if (fresh.isEmpty) return 0;
+    if (metadataOnly) {
+      metadataWork.value = Map.unmodifiable({
+        ...metadataWork.value,
+        for (final id in fresh)
+          id: (
+            title: titles[id] ?? 'Phim đã chọn',
+            tagsOnly: tagsOnly,
+            running: false,
+            done: 0,
+            total: 0,
+            error: null,
+          ),
+      });
+    }
     pending.value = _queued.length;
     for (final id in fresh) {
       _chain = _chain.then((_) async {
         String? error;
+        void progress(String? name, int done, int total) {
+          if (!metadataOnly) return;
+          metadataWork.value = Map.unmodifiable({
+            ...metadataWork.value,
+            id: (
+              title: name ?? titles[id] ?? 'Phim đã chọn',
+              tagsOnly: tagsOnly,
+              running: true,
+              done: done,
+              total: total,
+              error: null,
+            ),
+          });
+        }
+
         try {
+          progress(null, 0, 0);
           error = await _one(
             id,
             resummarize: resummarize || metadataOnly,
@@ -85,6 +133,7 @@ class BatchRetranslate {
             overwriteUserTitle: overwriteUserTitle,
             createSummarizer: createSummarizer ?? _defaultSummarizer,
             createTranslator: createTranslator,
+            onSummaryProgress: metadataOnly ? progress : null,
           );
         } catch (e) {
           error = '$e';
@@ -96,6 +145,21 @@ class BatchRetranslate {
             _queued[id] = left;
           }
           pending.value = _queued.length;
+          if (metadataOnly) {
+            final current = metadataWork.value[id]!;
+            final next = {...metadataWork.value}..remove(id);
+            if (error != null) {
+              next[id] = (
+                title: current.title,
+                tagsOnly: tagsOnly,
+                running: false,
+                done: current.done,
+                total: current.total,
+                error: AppLog.sanitize(error),
+              );
+            }
+            metadataWork.value = Map.unmodifiable(next);
+          }
         }
         if (error != null) AppLog.e('dịch lại', 'Bỏ qua $id: $error');
         onFilmDone?.call(id, error);
@@ -112,6 +176,7 @@ class BatchRetranslate {
     bool replaceTags = true,
     bool tagsOnly = false,
     bool overwriteUserTitle = false,
+    Map<String, String> titles = const {},
     BatchSummarizerFactory? createSummarizer,
     void Function(String videoId, String? error)? onFilmDone,
   }) => enqueue(
@@ -120,6 +185,7 @@ class BatchRetranslate {
     replaceTags: replaceTags,
     tagsOnly: tagsOnly,
     overwriteUserTitle: overwriteUserTitle,
+    titles: titles,
     createSummarizer: createSummarizer,
     onFilmDone: onFilmDone,
   );
@@ -139,6 +205,7 @@ class BatchRetranslate {
     required bool overwriteUserTitle,
     required BatchSummarizerFactory createSummarizer,
     RevisionTranslatorFactory? createTranslator,
+    void Function(String title, int done, int total)? onSummaryProgress,
   }) async {
     final manager = SubtitleRevisionManager.instance;
     if (replaceExisting && manager.jobFor(id) != null) {
@@ -192,13 +259,19 @@ class BatchRetranslate {
         if (requireSummary || metadataOnly) return 'chưa chọn nguồn tóm tắt';
       } else {
         try {
+          final summaryTitle = saved.title;
           final text = (await summarizer.summarize(
-            saved.title,
-            '',
+            summaryTitle,
+            saved.pageTitle == saved.title ? '' : saved.pageTitle,
             [for (final i in indices) cues[i].source.trim()],
             promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
             fresh: true,
+            includeMetadata: !tagsOnly,
+            onProgress: onSummaryProgress == null
+                ? null
+                : (done, total) => onSummaryProgress(summaryTitle, done, total),
           )).trim();
+          if (text.isEmpty && metadataOnly) return 'AI trả về kết quả trống';
           if (text.isNotEmpty) {
             final meta = parseFilmSummaryMetadata(
               text,
@@ -219,7 +292,7 @@ class BatchRetranslate {
               final item = VideoItem(File(id.substring(5)), false);
               await VideoLibrary.saveCues(
                 item,
-                cues,
+                rawCues,
                 language: saved.language,
                 filmContext: tagsOnly ? saved.filmContext : meta.filmContext,
                 tags: meta.tagsFor(saved.tags, replace: replaceTags),
@@ -230,6 +303,9 @@ class BatchRetranslate {
                 replaceTags: replaceTags,
                 tagsOnly: tagsOnly,
               );
+            }
+            if (metadataOnly && !meta.tagged) {
+              return 'AI không trả về tag hoặc thể loại';
             }
           }
         } catch (e) {

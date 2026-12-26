@@ -17,6 +17,10 @@ class Cue {
 
   /// Original recognised speech.
   final String source;
+
+  bool get needsTranslation =>
+      source.trim().isNotEmpty &&
+      (text.trim().isEmpty || text.trim() == source.trim());
 }
 
 String _stamp(double seconds) {

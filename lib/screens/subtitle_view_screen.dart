@@ -102,6 +102,7 @@ class SubtitleViewScreen extends StatefulWidget {
 class _SubtitleViewState extends State<SubtitleViewScreen> {
   late String title = widget.title;
   late List<Cue> cues = widget.cues;
+  bool _onlyMissing = false;
   late SavedSubs? saved = widget.saved;
   String get subtitle => widget.subtitle;
   Future<void> Function() get onDelete => widget.onDelete;
@@ -403,6 +404,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
       replaceTags: choice.replaceTags,
       tagsOnly: choice.tagsOnly,
       overwriteUserTitle: choice.overwriteUserTitle,
+      titles: {s.id: title},
       onFilmDone: (_, error) async {
         if (!mounted) return;
         if (error != null) {
@@ -421,7 +423,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
     if (added == 0 && mounted) {
       toast(context, 'Phim này đang trong hàng chờ xử lý');
     } else if (mounted) {
-      toast(context, 'AI đang làm lại tiêu đề & tag…');
+      toast(context, 'Đã xếp việc. Xem tiến trình ở Trang lưu → Đang xử lý.');
     }
   }
 
@@ -885,20 +887,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
                 );
               },
             ),
-          if ((saved?.untranslated ?? 0) > 0)
-            MaterialBanner(
-              content: Text(
-                '${saved!.untranslated} câu chưa dịch (lỗi hoặc quá lâu lúc '
-                'làm). Dịch lại bằng ${Translator.label}?',
-              ),
-              actions: [
-                TextButton(
-                  // Only the lines that failed, never the whole film.
-                  onPressed: () => _revise(onlyMissing: true),
-                  child: const Text('Dịch lại'),
-                ),
-              ],
-            ),
+          _missingFilter(),
           if (saved != null || widget.item != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
@@ -911,11 +900,42 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
           Expanded(
             child: CueList(
               cues: cues,
+              indices: _onlyMissing ? _missingIndices : null,
+              emptyMessage: _onlyMissing
+                  ? 'Không còn câu chưa dịch'
+                  : 'Chưa có dòng phụ đề nào',
+              statusFor: (cue) => cue.needsTranslation ? 'Chưa dịch' : null,
               onTap: saved == null && widget.item == null ? null : _lineActions,
             ),
           ),
         ],
       ),
+    );
+  }
+
+  List<int> get _missingIndices => [
+    for (var i = 0; i < cues.length; i++)
+      if (cues[i].needsTranslation) i,
+  ];
+
+  Widget _missingFilter() {
+    final missing = _missingIndices.length;
+    if (missing == 0 && !_onlyMissing) return const SizedBox.shrink();
+    return Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilterChip(
+          label: Text('Chưa dịch ($missing)'),
+          selected: _onlyMissing,
+          onSelected: (value) => setState(() => _onlyMissing = value),
+        ),
+        if (missing > 0 && (saved != null || widget.item != null))
+          TextButton(
+            onPressed: () => _revise(onlyMissing: true),
+            child: const Text('Dịch lại câu chưa dịch'),
+          ),
+      ],
     );
   }
 }

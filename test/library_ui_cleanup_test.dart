@@ -712,6 +712,70 @@ void main() {
   );
 
   testWidgets(
+    'search finds genre aliases and shows three code suggestions per row',
+    (tester) async {
+      setPhoneSize(tester);
+      final films = [
+        for (final (title, code, genre) in [
+          ('Phim thứ nhất', 'ABC', 'Horror'),
+          ('Phim thứ hai', 'ABD', 'Hài'),
+          ('Phim thứ ba', 'ABE', 'Tình cảm'),
+        ])
+          SubsInfo(
+            id: code,
+            title: title,
+            page: 'https://film.example/$code',
+            source: 'https://cdn.example/$code.mp4',
+            language: 'ja',
+            updated: DateTime(2026),
+            lines: 3,
+            untranslated: 0,
+            covered: const [],
+            tags: [code, genre],
+          ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SubtitleLibraryScreen(
+            source: SubtitleLibrarySource(
+              loadSummaries: () async => films,
+              loadStorageBytes: () async => 0,
+              loadSubtitleFolders: () async => const {},
+              loadBookmarks: () async => const [],
+              loadFolders: () async => const [],
+              loadAudio: () async => const [],
+              loadVideos: ({required hidden}) async => const [],
+              loadThumbDir: () async => null,
+            ),
+          ),
+        ),
+      );
+      await waitFor(tester, find.text('Phim thứ nhất'));
+      final search = find.byType(TextField).first;
+      await tester.enterText(search, 'kinh di');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Kinh dị (1)'), findsOneWidget);
+      expect(find.text('Phim thứ nhất'), findsOneWidget);
+      expect(find.text('Phim thứ hai'), findsNothing);
+      await tester.enterText(search, 'AB');
+      await tester.pump(const Duration(milliseconds: 250));
+      final codeRow = [
+        for (final code in ['ABC', 'ABD', 'ABE'])
+          tester.getTopLeft(find.widgetWithText(ActionChip, '$code (1)')),
+      ];
+      expect(codeRow.map((p) => p.dy).toSet(), hasLength(1));
+      expect(codeRow.map((p) => p.dx).toSet(), hasLength(3));
+      await tester.tap(find.text('Lọc'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chỉ thể loại'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tìm thể loại…'), findsOneWidget);
+      expect(find.widgetWithText(CheckboxListTile, 'Kinh dị'), findsOneWidget);
+      expect(find.widgetWithText(FilterChip, 'ABC (1)'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'Part 4 dropdown status filter, Lọc tag sheet, multi-tag filter, search suggestions, and 1000-entry/300-tag scale',
     (tester) async {
       setPhoneSize(tester);
@@ -794,6 +858,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Lọc theo tag (300)'), findsOneWidget);
 
+      tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+      addTearDown(tester.view.resetViewInsets);
       await tester.enterText(
         find.byWidgetPredicate(
           (w) => w is TextField && w.decoration?.hintText == 'Tìm tag…',
@@ -801,6 +867,7 @@ void main() {
         'Tag0',
       );
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Tag0').first);
       await tester.pumpAndSettle();
 
@@ -814,6 +881,7 @@ void main() {
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Tag1').first);
       await tester.pumpAndSettle();
 
+      tester.view.resetViewInsets();
       Navigator.of(tester.element(find.text('Tìm tag…'))).pop();
       await settle(tester);
 

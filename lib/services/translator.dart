@@ -92,16 +92,27 @@ abstract class Translator {
     http.Client? client,
   }) {
     if (!force && !appSettings.translate) return PassthroughTranslator();
-    final cloud = appSettings.aiProvider;
-    final slots = appSettings.translationSlots();
+    final pageOverride = forPage && appSettings.pageTranslateEngine != 'same';
+    final cloud = pageOverride
+        ? appSettings.pageAiProvider
+        : appSettings.aiProvider;
+    final slots = pageOverride
+        ? cloud == null
+              ? const <AiCredentialSlot>[]
+              : appSettings.credentialSlotsFor(cloud)
+        : appSettings.translationSlots();
+    if (pageOverride && cloud != null && slots.isEmpty) {
+      throw OpenRouterError('Chưa có key ${cloud.name} để dịch trang.');
+    }
     if (cloud != null && slots.isNotEmpty) {
-      VideoPipeline.configureTranslationConcurrency(slots.length);
+      if (!forPage) VideoPipeline.configureTranslationConcurrency(slots.length);
       final primary = slots.first;
       final other = cloud == kVercel ? kOpenRouter : kVercel;
       final otherKeys = appSettings.allKeysFor(other);
       final sumTarget = appSettings.resolveSummaryTarget();
       return OpenRouterTranslator(
         filmContext: filmContext,
+        keyEnabled: appSettings.isAiKeyEnabled,
         client: client,
         review: !forPage && appSettings.aiReview,
         summaryModel: sumTarget?.model,
@@ -116,17 +127,14 @@ abstract class Translator {
                 otherKeys.isNotEmpty
             ? OpenRouterTranslator(
                 provider: other,
+                keyEnabled: appSettings.isAiKeyEnabled,
                 filmContext: filmContext,
                 model: appSettings.modelFor(other),
                 apiKey: otherKeys.first,
-                slots: [
-                  for (final k in otherKeys)
-                    AiCredentialSlot(
-                      provider: other,
-                      model: appSettings.modelFor(other),
-                      apiKey: k,
-                    ),
-                ],
+                slots: appSettings.credentialSlotsFor(
+                  other,
+                  includeDisabled: true,
+                ),
                 videoId: videoId,
                 contextBefore: contextBefore,
                 additionalInstruction: additionalInstruction,
@@ -136,7 +144,9 @@ abstract class Translator {
         provider: primary.provider,
         apiKey: primary.apiKey,
         model: primary.model,
-        slots: slots,
+        slots: pageOverride
+            ? appSettings.credentialSlotsFor(cloud, includeDisabled: true)
+            : appSettings.translationSlots(includeDisabled: true),
         videoId: videoId,
         additionalInstruction: additionalInstruction,
         contextBefore: contextBefore,
@@ -189,6 +199,7 @@ abstract class Translator {
           ]
         : null;
     return OpenRouterTranslator(
+      keyEnabled: appSettings.isAiKeyEnabled,
       provider: baseProv,
       apiKey: target.apiKey,
       model: target.model,

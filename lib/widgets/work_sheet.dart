@@ -51,6 +51,7 @@ Future<void> reviseSession(
   SubtitleSession session, {
   int? index,
   Cue? cue,
+  bool onlyMissing = false,
 }) => showSubtitleRevision(
   context,
   videoId: session.videoId,
@@ -59,6 +60,7 @@ Future<void> reviseSession(
   title: session.audioTitle,
   initialIndex: index,
   initialCue: cue,
+  onlyMissing: onlyMissing,
   currentCues: () => List.of(session.cues),
   onContextChanged: (text) async {
     session.updateFilmContextOnly(text);
@@ -285,20 +287,57 @@ class _ProgressTabState extends State<_ProgressTab> {
   );
 }
 
-class _LinesTab extends StatelessWidget {
+class _LinesTab extends StatefulWidget {
   const _LinesTab({required this.session});
   final SubtitleSession session;
+
+  @override
+  State<_LinesTab> createState() => _LinesTabState();
+}
+
+class _LinesTabState extends State<_LinesTab> {
+  bool _onlyMissing = false;
+  SubtitleSession get session => widget.session;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
     builder: (context, _) {
       final cues = List.of(session.cues);
+      final missing = [
+        for (var i = 0; i < cues.length; i++)
+          if (cues[i].needsTranslation) i,
+      ];
+      final failed = missing
+          .where((i) => session.translationFailedFor(cues[i]))
+          .length;
       return Column(
         children: [
+          if (missing.isNotEmpty || _onlyMissing)
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilterChip(
+                  label: Text('Chưa dịch (${missing.length})'),
+                  selected: _onlyMissing,
+                  onSelected: (value) => setState(() => _onlyMissing = value),
+                ),
+                if (failed > 0) Text('$failed câu lỗi dịch'),
+              ],
+            ),
           Expanded(
             child: CueList(
               cues: cues,
+              indices: _onlyMissing ? missing : null,
+              emptyMessage: _onlyMissing
+                  ? 'Không còn câu chưa dịch'
+                  : 'Chưa có dòng phụ đề nào',
+              statusFor: (cue) => session.translationFailedFor(cue)
+                  ? 'Lỗi dịch'
+                  : cue.needsTranslation
+                  ? 'Chưa dịch'
+                  : null,
               onTap: (i) =>
                   reviseSession(context, session, index: i, cue: cues[i]),
             ),
@@ -308,8 +347,18 @@ class _LinesTab extends StatelessWidget {
               top: false,
               child: TextButton.icon(
                 icon: const Icon(Icons.translate),
-                label: const Text('Yêu cầu dịch lại…'),
-                onPressed: () => reviseSession(context, session),
+                label: Text(
+                  _onlyMissing
+                      ? 'Dịch lại câu chưa dịch…'
+                      : 'Yêu cầu dịch lại…',
+                ),
+                onPressed: _onlyMissing && missing.isEmpty
+                    ? null
+                    : () => reviseSession(
+                        context,
+                        session,
+                        onlyMissing: _onlyMissing,
+                      ),
               ),
             ),
         ],

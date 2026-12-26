@@ -95,10 +95,60 @@ String canonicalGenre(String raw) {
   return _known[key] ?? _sameGenre[key] ?? raw.trim();
 }
 
+final _genreTerms = {
+  for (final name in _known.values)
+    name: [
+      name,
+      ..._sameGenre.keys.where((alias) => _sameGenre[alias] == name),
+    ],
+};
+
+Iterable<String> genreSearchTerms(String tag) =>
+    _genreTerms[canonicalGenre(tag)] ?? [tag];
+
+final _vietnameseLetters = {
+  for (final (plain, accented) in const [
+    ('a', 'àáảãạăằắẳẵặâầấẩẫậ'),
+    ('d', 'đ'),
+    ('e', 'èéẻẽẹêềếểễệ'),
+    ('i', 'ìíỉĩị'),
+    ('o', 'òóỏõọôồốổỗộơờớởỡợ'),
+    ('u', 'ùúủũụưừứửữự'),
+    ('y', 'ỳýỷỹỵ'),
+  ])
+    for (final code in accented.codeUnits) code: plain,
+};
+
+String foldFilmSearch(String text) =>
+    text.toLowerCase().replaceAllMapped(RegExp(r'[à-ỹ]|[\u0300-\u036f]'), (m) {
+      final char = m[0]!;
+      final code = char.codeUnitAt(0);
+      if (code >= 0x0300 && code <= 0x036f) return '';
+      return _vietnameseLetters[code] ?? char;
+    });
+
+bool matchesTagSearch(String label, String foldedQuery) => genreSearchTerms(
+  label,
+).any((term) => foldFilmSearch(term).contains(foldedQuery));
+
+/// Extracts known genres from the genre part of a summary, including prose.
+Iterable<String> genresInSummary(String text) sync* {
+  final normalized =
+      ' ${foldFilmSearch(text).replaceAll(RegExp(r'[^a-z0-9]+'), ' ')} ';
+  for (final MapEntry(key: genre, value: terms) in _genreTerms.entries) {
+    if (terms.any((term) {
+      final words = foldFilmSearch(term).replaceAll('-', ' ');
+      return words.length > 2 && normalized.contains(' $words ');
+    })) {
+      yield genre;
+    }
+  }
+}
+
 /// What a tag is about, for grouping them on screen.
 enum FilmTagKind { genre, code, other }
 
-final _code = RegExp(r'^[A-Z]{2,6}$');
+final _code = RegExp(r'^[A-Z]{2,6}(?:[-_ ]?\d{3,5})?$');
 
 /// [custom]: genres the user added, in any case.
 FilmTagKind filmTagKind(String tag, {Iterable<String> custom = const []}) {

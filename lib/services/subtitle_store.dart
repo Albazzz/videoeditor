@@ -613,8 +613,7 @@ class SavedSubs implements SubsHeader {
 
   /// Lines still in the original language (translation failed or was
   /// off when they were made).
-  int get untranslated =>
-      cues.where((c) => c.source.isNotEmpty && c.text == c.source).length;
+  int get untranslated => cues.where((c) => c.needsTranslation).length;
 
   SavedSubs withCues(List<Cue> newCues) =>
       copyWith(cues: newCues, updated: DateTime.now());

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/active_work.dart';
 import '../services/ai_metadata.dart';
 import '../services/audio_source.dart';
+import '../services/batch_retranslate.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/open_page.dart';
 import '../services/pc_link.dart';
@@ -42,6 +43,7 @@ class _WorkCardState extends State<WorkCard> {
     ActiveWork.all,
     ActiveWork.stopped,
     SubtitleRevisionManager.instance,
+    BatchRetranslate.metadataWork,
     PcLink.instance.sent,
     PcLink.instance.status,
     PcLink.instance.problem,
@@ -76,10 +78,20 @@ class _WorkCardState extends State<WorkCard> {
           if (!w.hidden) w,
       ];
       final jobs = SubtitleRevisionManager.instance.jobs;
+      final metadata = BatchRetranslate.metadataWork.value;
+      final metadataErrors = metadata.values
+          .where((j) => j.error != null)
+          .length;
+      final metadataPending = metadata.length - metadataErrors;
       final sent = PcLink.instance.sent.value.values.toList()
         ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
       final stopped = ActiveWork.stopped.value;
-      final count = works.length + jobs.length + sent.length + stopped.length;
+      final count =
+          works.length +
+          jobs.length +
+          metadata.length +
+          sent.length +
+          stopped.length;
       if (count == 0) return const SizedBox.shrink();
       // Approval can begin or end without the list of works changing.
       return ListenableBuilder(
@@ -111,6 +123,8 @@ class _WorkCardState extends State<WorkCard> {
                       if (waiting.isNotEmpty) '${waiting.length} chờ duyệt',
                       if (sent.isNotEmpty) '${sent.length} trên máy tính',
                       if (jobs.isNotEmpty) '${jobs.length} dịch lại',
+                      if (metadataPending > 0) '$metadataPending làm tag',
+                      if (metadataErrors > 0) '$metadataErrors lỗi làm tag',
                       if (stopped.isNotEmpty) '${stopped.length} chờ làm tiếp',
                     ].join(' · '),
                   ),
@@ -168,6 +182,8 @@ class _WorkCardState extends State<WorkCard> {
                     ),
                   ),
                 for (final w in open ? works : waiting) _WorkRow(work: w),
+                for (final MapEntry(:key, :value) in metadata.entries)
+                  if (open || value.running) _MetadataRow(id: key, job: value),
                 if (open) ...[
                   for (final job in sent) PcJobRow(job: job),
                   for (final job in jobs) _RevisionRow(job: job),
@@ -181,6 +197,52 @@ class _WorkCardState extends State<WorkCard> {
       );
     },
   );
+}
+
+class _MetadataRow extends StatelessWidget {
+  const _MetadataRow({required this.id, required this.job});
+
+  final String id;
+  final MetadataWork job;
+
+  @override
+  Widget build(BuildContext context) {
+    final task = job.tagsOnly ? 'tag và thể loại' : 'tiêu đề, tag và thể loại';
+    final error = job.error;
+    final detail = error != null
+        ? 'Lỗi làm $task. $error'
+        : job.running
+        ? 'AI đang làm $task'
+        : 'Chờ AI làm $task';
+    final style = Theme.of(context).textTheme.bodySmall;
+    return _Row(
+      leading: const Icon(Icons.auto_awesome_outlined),
+      title: job.title,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            detail,
+            style: error == null
+                ? style
+                : style?.copyWith(color: Theme.of(context).colorScheme.error),
+          ),
+          if (job.running) ...[
+            if (job.total > 1)
+              Text('${job.done}/${job.total} lượt AI', style: style),
+            const SizedBox(height: 4),
+            LinearProgressIndicator(
+              value: job.total > 1 ? job.done / job.total : null,
+            ),
+          ],
+        ],
+      ),
+      menu: {
+        if (error != null)
+          'Bỏ thông báo lỗi': () => BatchRetranslate.dismissMetadataError(id),
+      },
+    );
+  }
 }
 
 /// The shape every row shares: an icon, words, one button and a menu.

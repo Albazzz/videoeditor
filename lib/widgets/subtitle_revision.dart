@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'cue_list.dart';
 import '../models/cue.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
@@ -92,7 +93,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
   // good lines, so these come first when there are any.
   static List<int> _missingIn(List<Cue> cues) => [
     for (var i = 0; i < cues.length; i++)
-      if (cues[i].source.isNotEmpty && cues[i].text == cues[i].source) i,
+      if (cues[i].needsTranslation) i,
   ];
   late final int _missingCount = _missingIn(_basis).length;
   late String _scope = widget.all
@@ -344,6 +345,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
   Widget build(BuildContext context) {
     final job = _job;
     final draft = job?.draft;
+    final failed = job?.failedLines ?? const <Cue>[];
     final applied = job?.applied ?? false;
     final error = _localError ?? job?.error;
     final running = job?.running ?? false;
@@ -502,6 +504,28 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.error,
                     ),
+                  ),
+                if (failed.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Câu không dịch được'),
+                        content: SizedBox(
+                          width: 500,
+                          height: MediaQuery.sizeOf(ctx).height * 0.44,
+                          child: CueList(cues: failed),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Đóng'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    icon: const Icon(Icons.error_outline, size: 18),
+                    label: Text('Xem ${failed.length} câu không dịch được'),
                   ),
                 SizedBox(
                   height: draft == null ? 64 : 220,

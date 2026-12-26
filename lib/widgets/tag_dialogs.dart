@@ -473,6 +473,7 @@ class TagFilterSheet extends StatefulWidget {
 
 class _TagFilterSheetState extends State<TagFilterSheet> {
   final _filterCtrl = TextEditingController();
+  bool _genresOnly = false;
 
   @override
   void dispose() {
@@ -492,12 +493,41 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
     dense: true,
   );
 
+  Widget _codes(List<TagStat> tags, int start) => Row(
+    children: [
+      for (var i = start; i < start + 3; i++)
+        Expanded(
+          child: i >= tags.length
+              ? const SizedBox.shrink()
+              : Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilterChip(
+                    label: Text(
+                      '${tags[i].label} (${tags[i].count})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    selected: widget.selectedTags.contains(tags[i].key),
+                    onSelected: (_) {
+                      widget.onToggle(tags[i].key);
+                      setState(() {});
+                    },
+                  ),
+                ),
+        ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
-    final q = _filterCtrl.text.trim().toLowerCase();
+    final q = foldFilmSearch(_filterCtrl.text.trim());
     final groups = {for (final kind in FilmTagKind.values) kind: <TagStat>[]};
     for (final t in widget.stats) {
-      if (t.label.toLowerCase().contains(q)) groups[tagKind(t.label)]!.add(t);
+      final kind = tagKind(t.label);
+      if ((!_genresOnly || kind == FilmTagKind.genre) &&
+          matchesTagSearch(t.label, q)) {
+        groups[kind]!.add(t);
+      }
     }
     groups.removeWhere((_, tags) => tags.isEmpty);
     final rows = <Widget>[
@@ -505,16 +535,17 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
         if (groups.length > 1)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
-            child: Text(
-              switch (key) {
-                FilmTagKind.genre => 'Thể loại',
-                FilmTagKind.code => 'Mã phim',
-                FilmTagKind.other => 'Tag khác',
-              },
-              style: Theme.of(context).textTheme.labelLarge,
-            ),
+            child: Text(switch (key) {
+              FilmTagKind.genre => 'Thể loại',
+              FilmTagKind.code => 'Mã phim',
+              FilmTagKind.other => 'Tag khác',
+            }, style: Theme.of(context).textTheme.labelLarge),
           ),
-        for (final t in value) _tile(t),
+        if (key == FilmTagKind.code)
+          for (var start = 0; start < value.length; start += 3)
+            _codes(value, start)
+        else
+          for (final t in value) _tile(t),
       ],
     ];
     final size = MediaQuery.sizeOf(context);
@@ -530,7 +561,7 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: SizedBox(
-          height: many ? available : null,
+          height: many ? available + bottomInset : null,
           child: Padding(
             padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + bottomInset),
             child: Column(
@@ -556,17 +587,36 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
                     ),
                   ],
                 ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Tất cả tag'),
+                      selected: !_genresOnly,
+                      onSelected: (_) => setState(() => _genresOnly = false),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Chỉ thể loại'),
+                      selected: _genresOnly,
+                      onSelected: (_) => setState(() => _genresOnly = true),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 8),
                 ClearableField(
                   controller: _filterCtrl,
-                  hint: 'Tìm tag…',
+                  hint: _genresOnly ? 'Tìm thể loại…' : 'Tìm tag…',
                   prefixIcon: const Icon(Icons.search),
                   onChanged: (_) => setState(() {}),
                 ),
                 if (widget.stats.isEmpty)
                   note('Chưa có tag nào trong thư viện.')
                 else if (rows.isEmpty)
-                  note('Không tìm thấy tag phù hợp.')
+                  note(
+                    _genresOnly
+                        ? 'Không tìm thấy thể loại phù hợp.'
+                        : 'Không tìm thấy tag phù hợp.',
+                  )
                 else
                   Flexible(
                     fit: many ? FlexFit.tight : FlexFit.loose,

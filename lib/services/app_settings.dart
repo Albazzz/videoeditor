@@ -1,6 +1,8 @@
 import 'dart:math' as math;
+import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -126,6 +128,7 @@ class AppSettings extends ChangeNotifier {
   /// 'device' (Google ML Kit, offline) or 'openrouter' (a language model,
   /// with the user's own key).
   String translateEngine = 'device';
+  String pageTranslateEngine = 'same';
   String openRouterModel = kDefaultOpenRouterModel;
 
   /// Kept in the Keychain, not with the other settings.
@@ -152,6 +155,7 @@ class AppSettings extends ChangeNotifier {
   String summaryModel = kDefaultSummaryModel;
   String summaryEndpoint = '';
   String summaryKey = '';
+  Set<String> _disabledAiKeys = {};
   String customSummaryPrompt = '';
 
   /// Genres the user added to the suggested ones.
@@ -241,7 +245,8 @@ class AppSettings extends ChangeNotifier {
       final endpoint = normalizeChatCompletionsEndpoint(
         cleanEndpoint.isNotEmpty ? cleanEndpoint : summaryEndpoint,
       );
-      final key = (apiKeyOverride ?? summaryKey).trim();
+      final candidate = (apiKeyOverride ?? summaryKey).trim();
+      final key = isAiKeyEnabled(candidate) ? candidate : '';
       final model = chosenModel.isNotEmpty
           ? chosenModel
           : summaryModelFor(aiProvider);
@@ -257,7 +262,10 @@ class AppSettings extends ChangeNotifier {
 
     final prov = providerOverride ?? summaryProviderFor(aiProvider);
     if (prov == null) return null;
-    final key = (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
+    final key =
+        (apiKeyOverride != null &&
+            apiKeyOverride.trim().isNotEmpty &&
+            isAiKeyEnabled(apiKeyOverride))
         ? apiKeyOverride.trim()
         : (allKeysFor(prov).firstOrNull ?? '');
     final model = chosenModel.isNotEmpty ? chosenModel : summaryModelFor(prov);
@@ -324,6 +332,7 @@ class AppSettings extends ChangeNotifier {
 
   /// The AI service chosen for translation, or null for the phone's own.
   AiProvider? get aiProvider => aiProviderById(translateEngine);
+  AiProvider? get pageAiProvider => aiProviderById(pageTranslateEngine);
 
   String keyFor(AiProvider p) => p == kVercel ? vercelKey : openRouterKey;
   List<String> extraKeysFor(AiProvider p) =>
@@ -342,7 +351,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Primary key followed by deduplicated extra keys for [p].
-  List<String> allKeysFor(AiProvider p) {
+  List<String> allKeysFor(AiProvider p, {bool includeDisabled = false}) {
     final seen = <String>{};
     final out = <String>[];
     final primary = keyFor(p).trim();
@@ -351,28 +360,38 @@ class AppSettings extends ChangeNotifier {
       final k = extra.trim();
       if (k.isNotEmpty && seen.add(k)) out.add(k);
     }
-    return out;
+    return includeDisabled ? out : out.where(isAiKeyEnabled).toList();
+  }
+
+  static String _keyFingerprint(String key) =>
+      sha256.convert(utf8.encode(key.trim())).toString();
+
+  bool isAiKeyEnabled(String key) =>
+      _disabledAiKeys.isEmpty ||
+      !_disabledAiKeys.contains(_keyFingerprint(key));
+
+  void setAiKeyEnabled(String key, bool enabled) {
+    if (key.trim().isEmpty) return;
+    final fingerprint = _keyFingerprint(key);
+    final changed = enabled
+        ? _disabledAiKeys.remove(fingerprint)
+        : _disabledAiKeys.add(fingerprint);
+    if (!changed) return;
+    _prefs?.setStringList('disabledAiKeys', _disabledAiKeys.toList());
+    notifyListeners();
   }
 
   /// Active credential slots for parallel translation.
   ///
   /// When [aiParallelProviders] is on, interleaves keys from the selected
   /// [aiProvider] and the other AI provider so both run concurrently.
-  List<AiCredentialSlot> translationSlots() {
+  List<AiCredentialSlot> translationSlots({bool includeDisabled = false}) {
     final primary = aiProvider;
     if (primary == null) return const [];
-    List<AiCredentialSlot> slotsOf(AiProvider p) {
-      final model = modelFor(p);
-      return [
-        for (final k in allKeysFor(p))
-          AiCredentialSlot(provider: p, model: model, apiKey: k),
-      ];
-    }
-
-    if (!aiParallelProviders) return slotsOf(primary);
+    final a = credentialSlotsFor(primary, includeDisabled: includeDisabled);
+    if (!aiParallelProviders) return a;
     final other = primary == kVercel ? kOpenRouter : kVercel;
-    final a = slotsOf(primary);
-    final b = slotsOf(other);
+    final b = credentialSlotsFor(other, includeDisabled: includeDisabled);
     if (b.isEmpty) return a;
     if (a.isEmpty) return b;
     final out = <AiCredentialSlot>[];
@@ -383,6 +402,18 @@ class AppSettings extends ChangeNotifier {
     }
     return out;
   }
+
+  List<AiCredentialSlot> credentialSlotsFor(
+    AiProvider provider, {
+    bool includeDisabled = false,
+  }) => [
+    for (final key in allKeysFor(provider, includeDisabled: includeDisabled))
+      AiCredentialSlot(
+        provider: provider,
+        model: modelFor(provider),
+        apiKey: key,
+      ),
+  ];
 
   /// Translation goes to an AI service (one is chosen and has at least one key).
   bool get useCloud => translationSlots().isNotEmpty;
@@ -429,6 +460,12 @@ class AppSettings extends ChangeNotifier {
     subBg = prefs.getDouble('subBg') ?? 0.72;
     subWhole = prefs.getBool('subWhole') ?? true;
     translateEngine = prefs.getString('translateEngine') ?? 'device';
+    pageTranslateEngine = prefs.getString('pageTranslateEngine') ?? 'same';
+    _disabledAiKeys = (prefs.getStringList('disabledAiKeys') ?? const [])
+        .toSet();
+    if (pageTranslateEngine != 'device' && pageAiProvider == null) {
+      pageTranslateEngine = 'same';
+    }
     aiFallback = prefs.getBool('aiFallback') ?? false;
     aiParallelProviders = prefs.getBool('aiParallelProviders') ?? false;
     aiReview = prefs.getBool('aiReview') ?? false;
@@ -643,6 +680,12 @@ class AppSettings extends ChangeNotifier {
   void setTranslateEngine(String value) {
     translateEngine = value;
     _prefs?.setString('translateEngine', value);
+    notifyListeners();
+  }
+
+  void setPageTranslateEngine(String value) {
+    pageTranslateEngine = value;
+    _prefs?.setString('pageTranslateEngine', value);
     notifyListeners();
   }
 

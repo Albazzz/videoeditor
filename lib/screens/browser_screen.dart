@@ -29,6 +29,8 @@ import '../services/open_page.dart';
 import '../services/playback_trace.dart';
 import '../services/startup_metrics.dart';
 import '../services/page_translation.dart';
+import '../services/openrouter_translator.dart' show AiCredentialSlot;
+import 'translation_settings_screen.dart';
 import '../services/subtitle_resume.dart';
 import '../services/retained_audio.dart';
 import '../services/subtitle_session.dart';
@@ -2866,6 +2868,32 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     } catch (_) {}
   }
 
+  Future<void> _choosePageTranslationSource() async {
+    final before = appSettings.pageTranslateEngine;
+    List<AiCredentialSlot> slots() {
+      final chosen = appSettings.pageAiProvider;
+      return chosen == null
+          ? appSettings.translationSlots()
+          : appSettings.credentialSlotsFor(chosen);
+    }
+
+    final beforeSlots = slots();
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => const TranslationSettingsScreen(pageOnly: true),
+      ),
+    );
+    if (!mounted || !_translating) return;
+    if (before == appSettings.pageTranslateEngine &&
+        listEquals(beforeSlots, slots())) {
+      return;
+    }
+    final wholePage = !_regionOnly;
+    await _stopTranslating();
+    if (mounted && wholePage) await _startTranslating(quiet: true);
+  }
+
   /// Continue translating while it is enabled in this open tab.
   Future<void> _translateIfWanted(String url) async {
     // Picked while the page was still loading: the rest stays as it is.
@@ -2898,6 +2926,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   Widget _translateBar() {
     final tr = _pageTr;
+    final failed = tr?.failedTextsFor(_pageUrl) ?? const <String>[];
     final theme = Theme.of(context);
     return Material(
       color: theme.colorScheme.surfaceContainerHigh,
@@ -2949,6 +2978,35 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   if (mounted) setState(() {});
                 },
                 child: const Text('Thử lại'),
+              ),
+            if (failed.isNotEmpty)
+              IconButton(
+                tooltip: 'Xem ${failed.length} đoạn chưa dịch',
+                icon: const Icon(Icons.error_outline, size: 18),
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text('${failed.length} đoạn chưa dịch'),
+                    content: SizedBox(
+                      width: 500,
+                      height: MediaQuery.sizeOf(ctx).height * 0.44,
+                      child: ListView.separated(
+                        itemCount: failed.length,
+                        itemBuilder: (_, i) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: SelectableText(failed[i]),
+                        ),
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                      ),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Đóng'),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             IconButton(
               tooltip: 'Tắt dịch trang',
@@ -3320,6 +3378,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                     ? _stopTranslating()
                     : _startTranslating(),
               'translateRegion' => _pickRegion(),
+              'translateSource' => _choosePageTranslationSource(),
               _ => null,
             },
             itemBuilder: (_) => [
@@ -3395,6 +3454,13 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                     ),
                   ),
                 ),
+              const PopupMenuItem(
+                value: 'translateSource',
+                child: ListTile(
+                  leading: Icon(Icons.language),
+                  title: Text('Nguồn dịch trang…'),
+                ),
+              ),
               const PopupMenuItem(
                 value: 'settings',
                 child: ListTile(
