@@ -14,6 +14,9 @@ import 'translator.dart';
 /// first (more as the page scrolls or grows); each distinct text is asked
 /// for once. The originals are kept, so the page can switch back and forth.
 /// The app answers through the 'vsubTr' handler with {original: Vietnamese}.
+///
+/// `pick()` instead lets the user draw a box over the page (or tap one
+/// block): only that text is translated, whatever the page adds later.
 const String kTranslateScript = r'''
 (function () {
   if (window.__vsubTr) return;
@@ -27,6 +30,8 @@ const String kTranslateScript = r'''
   var waiting = [], mine = [];
   var originals = new WeakMap();
   var inflight = 0, scanTimer = null, pumpTimer = null, observer = null;
+  // Only the picked text is translated, not the whole page.
+  var picked = false, sheet = null;
 
   function key(t) { return String(t).replace(/\s+/g, ' ').trim(); }
   function wanted(k) {
@@ -56,24 +61,27 @@ const String kTranslateScript = r'''
   }
   function scan() {
     scanTimer = null;
-    if (!on || !document.body) return;
+    if (!on || picked || !document.body) return;
     var walker = document.createTreeWalker(document.body, 4, null);
     var n;
-    while ((n = walker.nextNode())) {
-      if (ours(n) || n.__vsubWait) continue;
+    while ((n = walker.nextNode())) take(n);
+    pump();
+  }
+  // Queues one piece of text; true when it is worth translating.
+  function take(n) {
+      if (ours(n) || n.__vsubWait) return true;
       if (n.__vsubTr !== undefined) {
         // The page put new text in a node we had translated.
         originals.delete(n);
         n.__vsubTr = undefined;
       }
       var k = key(n.nodeValue || '');
-      if (!wanted(k) || !n.parentElement || skipped(n.parentElement)) continue;
+      if (!wanted(k) || !n.parentElement || skipped(n.parentElement)) return false;
       if (!apply(n, k)) { n.__vsubWait = true; waiting.push(n); }
-    }
-    pump();
+      return true;
   }
   function soon() {
-    if (on && !scanTimer) scanTimer = setTimeout(scan, 600);
+    if (on && !picked && !scanTimer) scanTimer = setTimeout(scan, 600);
   }
   function near(n) {
     var el = n.parentElement;
@@ -95,14 +103,14 @@ const String kTranslateScript = r'''
       keep.push(n);
     }
     waiting = keep;
-    var batch = [], chars = 0, picked = {};
+    var batch = [], chars = 0, chosen = {};
     for (i = 0; i < waiting.length && batch.length < 60; i++) {
       n = waiting[i];
       k = key(n.nodeValue || '');
-      if (asked[k] || picked[k] || (failed[k] || 0) >= 2) continue;
+      if (asked[k] || chosen[k] || (failed[k] || 0) >= 2) continue;
       if (batch.length && chars + k.length > 2500) continue;
-      if (!near(n)) continue;
-      picked[k] = true;
+      if (!picked && !near(n)) continue;
+      chosen[k] = true;
       batch.push(k);
       chars += k.length;
     }
@@ -133,9 +141,112 @@ const String kTranslateScript = r'''
   }
   window.addEventListener('scroll', later, { passive: true });
 
+  // ---- choosing a part of the page ----
+  function textIn(root) {
+    var walker = document.createTreeWalker(root, 4, null), out = [], n;
+    while ((n = walker.nextNode())) out.push(n);
+    return out;
+  }
+  function inBox(n, box) {
+    var range = document.createRange();
+    range.selectNodeContents(n);
+    var rects = range.getClientRects();
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i], middle = (r.top + r.bottom) / 2;
+      if (middle >= box.top && middle <= box.bottom &&
+          r.right > box.left && r.left < box.right) return true;
+    }
+    return false;
+  }
+  // The paragraph, cell or card a tap falls on.
+  function blockAt(x, y) {
+    var el = document.elementFromPoint(x, y);
+    while (el && el !== document.body) {
+      var inline = /^inline/.test(getComputedStyle(el).display);
+      if (!inline && key(el.textContent || '').length > 1) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function endPick() {
+    if (sheet) sheet.remove();
+    sheet = null;
+  }
+  function choose(nodes) {
+    // A first choice replaces nothing; the whole page may be on already.
+    if (!on) { on = true; picked = true; }
+    if (!showing) window.__vsubTr.show(true);
+    var n = 0;
+    for (var i = 0; i < nodes.length; i++) if (take(nodes[i])) n++;
+    if (!n && !mine.length) { on = false; picked = false; }
+    // The app gets ready to answer before the first request.
+    var go = function () { pump(); };
+    try {
+      window.flutter_inappwebview.callHandler('vsubTr', { picked: n }).then(go, go);
+    } catch (e) {}
+  }
+  function pick() {
+    endPick();
+    sheet = document.createElement('div');
+    sheet.setAttribute('translate', 'no');
+    sheet.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;' +
+      'background:rgba(0,0,0,.18);cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none';
+    var frame = document.createElement('div');
+    frame.style.cssText = 'position:fixed;display:none;box-sizing:border-box;pointer-events:none;' +
+      'border:2px solid #4c9aff;border-radius:6px;background:rgba(76,154,255,.22)';
+    sheet.appendChild(frame);
+    var from = null;
+    function box(e) {
+      return {
+        left: Math.min(from.x, e.clientX), right: Math.max(from.x, e.clientX),
+        top: Math.min(from.y, e.clientY), bottom: Math.max(from.y, e.clientY)
+      };
+    }
+    sheet.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      from = { x: e.clientX, y: e.clientY };
+      try { sheet.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    sheet.addEventListener('pointermove', function (e) {
+      if (!from) return;
+      e.preventDefault();
+      var b = box(e);
+      frame.style.display = 'block';
+      frame.style.left = b.left + 'px';
+      frame.style.top = b.top + 'px';
+      frame.style.width = (b.right - b.left) + 'px';
+      frame.style.height = (b.bottom - b.top) + 'px';
+    });
+    sheet.addEventListener('pointercancel', function () {
+      from = null;
+      frame.style.display = 'none';
+    });
+    sheet.addEventListener('pointerup', function (e) {
+      if (!from) return;
+      e.preventDefault();
+      var b = box(e);
+      var tap = b.right - b.left < 12 && b.bottom - b.top < 12;
+      from = null;
+      endPick();
+      var nodes;
+      if (tap) {
+        var block = blockAt(e.clientX, e.clientY);
+        nodes = block ? textIn(block) : [];
+      } else {
+        nodes = textIn(document.body).filter(function (n) { return inBox(n, b); });
+      }
+      choose(nodes);
+    });
+    // Older iOS scrolls the page under the finger without this.
+    sheet.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
+    document.documentElement.appendChild(sheet);
+  }
+
   window.__vsubTr = {
     start: function (map) {
       for (var k in map || {}) known[k] = map[k];
+      endPick();
+      picked = false;
       on = true;
       if (!showing) this.show(true);
       if (!observer && window.MutationObserver) {
@@ -151,12 +262,15 @@ const String kTranslateScript = r'''
       }
       scan();
     },
+    pick: pick,
+    cancelPick: endPick,
     retry: function () {
       failed = {};
       if (on) { scan(); pump(); }
     },
     stop: function () {
-      on = false;
+      endPick();
+      on = false; picked = false;
       if (observer) observer.disconnect();
       for (var i = 0; i < mine.length; i++) {
         var n = mine[i];

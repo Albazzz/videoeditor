@@ -190,6 +190,92 @@ test('page translation retry keeps successful text and retries exhausted failure
   assert.deepEqual([...p.calls[3].data.texts], ['Hello', 'World']);
 });
 
+// A page of three blocks, 100 px apart, that can be drawn on.
+function pickPage() {
+  const listeners = {};
+  const box = (i) => ({ top: i * 100, bottom: i * 100 + 20, left: 0, right: 200, width: 200, height: 20 });
+  const make = (tag, parent) => ({
+    nodeType: 1, tagName: tag, parentElement: parent, style: {}, isContentEditable: false,
+    getAttribute: () => null, setAttribute() {}, classList: { contains: () => false },
+    appendChild() {}, remove() { document.sheet = null; }, setPointerCapture() {},
+    addEventListener(name, f) { listeners[name] = f; },
+  });
+  const body = make('BODY', null);
+  const nodes = ['First line', 'Second line', 'Dòng thứ ba'].map((value, i) => {
+    const el = Object.assign(make('P', body), { textContent: value, getBoundingClientRect: () => box(i) });
+    return { nodeType: 3, nodeValue: value, parentElement: el, at: i };
+  });
+  const calls = [];
+  const window = {
+    addEventListener() {},
+    flutter_inappwebview: { callHandler: (name, data) => new Promise((resolve) => calls.push({ data, resolve })) },
+  };
+  const document = {
+    body, title: 'Trang', sheet: null,
+    documentElement: { lang: 'en', appendChild(el) { document.sheet = el; } },
+    createElement: (tag) => make(tag.toUpperCase(), null),
+    createRange: () => { let n; return { selectNodeContents(x) { n = x; }, getClientRects: () => [box(n.at)] }; },
+    elementFromPoint: (x, y) => (nodes[Math.floor(y / 100)] || { parentElement: body }).parentElement,
+    createTreeWalker: (root) => {
+      const list = nodes.filter((n) => root === body || n.parentElement === root);
+      let i = 0; return { nextNode: () => list[i++] || null };
+    },
+  };
+  runInNewContext(trScript, {
+    window, document, WeakMap, location: { href: 'https://page.test/a' },
+    getComputedStyle: () => ({ display: 'block' }), innerHeight: 800, setTimeout: () => 1,
+  });
+  const drag = (x1, y1, x2, y2) => {
+    const e = (x, y) => ({ clientX: x, clientY: y, pointerId: 1, preventDefault() {} });
+    window.__vsubTr.pick();
+    listeners.pointerdown(e(x1, y1)); listeners.pointermove(e(x2, y2)); listeners.pointerup(e(x2, y2));
+  };
+  return { tr: window.__vsubTr, nodes, calls, drag, document };
+}
+const settle = () => new Promise((r) => setImmediate(r));
+
+test('region translation: only the text in the box is asked for and changed', async () => {
+  const p = pickPage();
+  p.drag(5, 95, 150, 130);
+  assert.equal(p.document.sheet, null);
+  assert.equal(p.calls.length, 1);
+  assert.equal(p.calls[0].data.picked, 1);
+  p.calls[0].resolve({});
+  await settle();
+  assert.deepEqual([...p.calls[1].data.texts], ['Second line']);
+  p.calls[1].resolve({ 'Second line': 'Dòng hai' });
+  await settle();
+  assert.deepEqual(p.nodes.map((n) => n.nodeValue), ['First line', 'Dòng hai', 'Dòng thứ ba']);
+  // Another part, by a tap, while the original is shown: both turn Vietnamese.
+  p.tr.show(false);
+  assert.equal(p.nodes[1].nodeValue, 'Second line');
+  p.drag(20, 10, 22, 11);
+  p.calls[2].resolve({});
+  await settle();
+  assert.deepEqual([...p.calls[3].data.texts], ['First line']);
+  p.calls[3].resolve({ 'First line': 'Dòng một' });
+  await settle();
+  assert.deepEqual(p.nodes.map((n) => n.nodeValue), ['Dòng một', 'Dòng hai', 'Dòng thứ ba']);
+  p.tr.stop();
+  assert.deepEqual(p.nodes.map((n) => n.nodeValue), ['First line', 'Second line', 'Dòng thứ ba']);
+});
+
+test('region translation: nothing to translate, or cancelled, leaves the page alone', async () => {
+  const p = pickPage();
+  p.drag(5, 195, 150, 230);
+  assert.equal(p.calls[0].data.picked, 0);
+  p.calls[0].resolve({});
+  await settle();
+  assert.equal(p.calls.length, 1);
+  p.tr.pick();
+  assert.ok(p.document.sheet);
+  p.tr.cancelPick();
+  assert.equal(p.document.sheet, null);
+  // The whole page can still be translated afterwards.
+  p.tr.start({});
+  assert.deepEqual([...p.calls[1].data.texts], ['First line', 'Second line']);
+});
+
 test('background seq ignores stale foreground flips and restores mute without auto-play', () => {
   const p = page();
   p.videos[0].pause = function () { this.paused = true; };
