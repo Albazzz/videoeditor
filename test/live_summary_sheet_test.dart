@@ -14,7 +14,7 @@ import 'package:video/services/subtitle_revision.dart';
 import 'package:video/services/subtitle_session.dart';
 import 'package:video/services/subtitle_store.dart';
 import 'package:video/services/translator.dart';
-import 'package:video/widgets/live_summary_sheet.dart';
+import 'package:video/widgets/work_sheet.dart';
 
 class _FakeRevisionTranslator implements Translator {
   @override
@@ -154,9 +154,10 @@ void main() {
           body: Builder(
             builder: (context) => Center(
               child: FilledButton(
-                onPressed: () => showLiveFilmSummarySheet(
+                onPressed: () => showWorkSheet(
                   context,
                   session,
+                  tab: WorkTab.summary,
                   title: 'ABC121 - Original Title',
                   createRevisionTranslator: ({
                     required videoId,
@@ -175,7 +176,9 @@ void main() {
     );
 
     await tester.tap(find.text('Xem tóm tắt'));
-    await tester.pumpAndSettle();
+    // The icon of a film being made never stops turning.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     // Initially waiting (< 5 min: 150s = 2.5 minutes).
     expect(find.text('Tóm tắt khi nghe hết phim · đã nghe 2.5 phút'), findsOneWidget);
@@ -198,6 +201,8 @@ void main() {
       find.byType(TextField),
       '3. Xưng hô lẫn nhau: Sếp gọi em là Nhân viên, em gọi là Sếp.',
     );
+    await tester.ensureVisible(find.text('Lưu tóm tắt'));
+    await tester.pump();
     await tester.tap(find.text('Lưu tóm tắt'));
     await tester.pump();
     expect(
@@ -207,7 +212,10 @@ void main() {
     expect(otherSession.filmContext, 'Bối cảnh phim khác không đổi');
 
     // Retranslate translated lines for THIS session only (index 0, NOT untranslated index 1).
-    await tester.tap(find.text('Dịch lại các câu đã dịch theo tóm tắt này'));
+    final again = find.text('Dịch lại các câu đã dịch theo tóm tắt này');
+    await tester.ensureVisible(again);
+    await tester.pump();
+    await tester.tap(again);
     for (var i = 0; i < 40; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),

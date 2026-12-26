@@ -7,26 +7,11 @@ import '../services/app_settings.dart';
 import '../services/subtitle_revision.dart';
 import '../services/subtitle_session.dart';
 
-/// Opens a live summary & inline-context sheet bound strictly to [session]
-/// (`session.videoId`), independent of whichever browser tab is currently open.
-Future<void> showLiveFilmSummarySheet(
-  BuildContext context,
-  SubtitleSession session, {
-  String title = '',
-  RevisionTranslatorFactory? createRevisionTranslator,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  showDragHandle: true,
-  builder: (_) => _LiveFilmSummarySheet(
-    session: session,
-    title: title,
-    createRevisionTranslator: createRevisionTranslator,
-  ),
-);
-
-class _LiveFilmSummarySheet extends StatefulWidget {
-  const _LiveFilmSummarySheet({
+/// The summary of a film being made: read, corrected and used again for the
+/// lines already translated.
+class WorkSummaryTab extends StatefulWidget {
+  const WorkSummaryTab({
+    super.key,
     required this.session,
     required this.title,
     this.createRevisionTranslator,
@@ -37,10 +22,15 @@ class _LiveFilmSummarySheet extends StatefulWidget {
   final RevisionTranslatorFactory? createRevisionTranslator;
 
   @override
-  State<_LiveFilmSummarySheet> createState() => _LiveFilmSummarySheetState();
+  State<WorkSummaryTab> createState() => _WorkSummaryTabState();
 }
 
-class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
+class _WorkSummaryTabState extends State<WorkSummaryTab>
+    with AutomaticKeepAliveClientMixin {
+  // Words being typed survive a look at another tab.
+  @override
+  bool get wantKeepAlive => true;
+
   late final TextEditingController _contextCtrl = TextEditingController(
     text: widget.session.filmContext,
   );
@@ -156,14 +146,10 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final s = widget.session;
     final theme = Theme.of(context);
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final displayTitle = s.suggestedTitle.isNotEmpty
-        ? s.suggestedTitle
-        : (s.audioTitle.isNotEmpty
-              ? s.audioTitle
-              : (widget.title.isNotEmpty ? widget.title : s.videoId));
     final currentMins = s.recognizedSpeechMinutes;
     final basedMins = s.lastSummaryMinutes > 0
         ? s.lastSummaryMinutes
@@ -175,7 +161,7 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
 
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottomInset),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 16 + bottomInset),
         child: ListenableBuilder(
           listenable: SubtitleRevisionManager.instance,
           builder: (context, _) {
@@ -189,16 +175,12 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              displayTitle,
-                              style: theme.textTheme.titleMedium,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                        child: Text(
+                          s.filmContext.trim().isEmpty
+                              ? waitingLabel
+                              : '${s.lastSummaryAt != null ? 'Cập nhật lúc ${_formatClock(s.lastSummaryAt!)} · dựa trên' : 'Dựa trên'} '
+                                    '${_formatMinutes(basedMins)} phút lời thoại',
+                          style: theme.textTheme.bodySmall,
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -237,31 +219,6 @@ class _LiveFilmSummarySheetState extends State<_LiveFilmSummarySheet> {
                       ],
                     ),
                   ],
-                  const SizedBox(height: 10),
-                  if (s.filmContext.trim().isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        waitingLabel,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    )
-                  else
-                    Text(
-                      s.lastSummaryAt != null
-                          ? 'Cập nhật lúc ${_formatClock(s.lastSummaryAt!)} · dựa trên ${_formatMinutes(basedMins)} phút lời thoại'
-                          : 'Dựa trên ${_formatMinutes(basedMins)} phút lời thoại',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
                   if (s.summaryNote.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(

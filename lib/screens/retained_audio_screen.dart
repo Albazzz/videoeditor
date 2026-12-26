@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../widgets/work_sheet.dart';
 import '../services/active_work.dart';
 import '../services/retained_audio.dart';
 import '../services/subtitle_resume.dart';
 import '../services/subtitle_session.dart';
 import '../widgets/common.dart';
 import '../widgets/subtitle_resume.dart';
-import '../widgets/session_progress.dart';
-import '../widgets/subtitle_pipeline_progress.dart';
 import '../services/subtitle_store.dart';
 
 class RetainedAudioScreen extends StatefulWidget {
@@ -188,7 +187,7 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
     }
     final work = ActiveWork.find(audio.videoId);
     if (work != null) {
-      await showSessionProgress(context, work.session, title: work.title);
+      await showWorkSheet(context, work.session, title: work.title);
     }
     await _load();
   }
@@ -207,21 +206,7 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: work != null
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SubtitlePipelineProgress(session: work.session),
-                      TextButton.icon(
-                        onPressed: () => showSessionProgress(
-                          context,
-                          work.session,
-                          title: work.title,
-                        ),
-                        icon: const Icon(Icons.insights),
-                        label: const Text('Xem tiến trình đang chạy'),
-                      ),
-                    ],
-                  )
+                ? WorkLine(session: work.session, title: work.title)
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

@@ -284,7 +284,9 @@ void main() {
         ),
       );
       await waitFor(find.text('Dọn nhanh'));
-      await tester.tap(find.byTooltip('Dọn nhanh phụ đề'));
+      await tester.tap(find.byTooltip('Tuỳ chọn kho'));
+      await settle();
+      await tester.tap(find.text('Dọn phụ đề trùng / 0 dòng'));
       await settle();
 
       expect(find.text('Dọn 2 bản'), findsOneWidget);

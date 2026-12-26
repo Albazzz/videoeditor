@@ -84,8 +84,7 @@ Future<void> showGroupedActions(
     for (final g in groups)
       if (g.items.isNotEmpty) g,
   ];
-  final topActions = primary.take(3).toList();
-  if (topActions.isEmpty && nonEmptyGroups.isEmpty) return;
+  if (primary.isEmpty && nonEmptyGroups.isEmpty) return;
 
   final FutureOr<void> Function()? chosen;
   if (_useDesktopDialog(context)) {
@@ -101,7 +100,7 @@ Future<void> showGroupedActions(
           ),
           child: _GroupedActionsBody(
             header: header,
-            primary: topActions,
+            primary: primary,
             groups: nonEmptyGroups,
             isDialog: true,
           ),
@@ -120,7 +119,7 @@ Future<void> showGroupedActions(
           ),
           child: _GroupedActionsBody(
             header: header,
-            primary: topActions,
+            primary: primary,
             groups: nonEmptyGroups,
             isDialog: false,
           ),
@@ -219,17 +218,26 @@ class _GroupedActionsBody extends StatelessWidget {
             ),
           ],
           if (primary.isNotEmpty) ...[
-            Row(
-              children: [
-                for (var i = 0; i < primary.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  Expanded(
-                    child: _PrimaryActionButton(action: primary[i]),
-                  ),
-                ],
+            // Up to three side by side; more take a second row.
+            for (final row in [
+              if (primary.length <= 3)
+                primary
+              else ...[
+                primary.sublist(0, (primary.length + 1) ~/ 2),
+                primary.sublist((primary.length + 1) ~/ 2),
               ],
-            ),
-            const SizedBox(height: 10),
+            ]) ...[
+              Row(
+                children: [
+                  for (final (i, action) in row.indexed) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(child: _PrimaryActionButton(action: action)),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            const SizedBox(height: 2),
           ],
           for (var g = 0; g < groups.length; g++) ...[
             if (g > 0) const SizedBox(height: 12),

@@ -110,17 +110,22 @@ Future<ImportedSubtitles?> importSubtitleFile(
   BuildContext context, {
   CapturePicture? capture,
   AiLanguageDetector? detectLanguage,
+  String? path,
 }) async {
-  // Any type: iOS greys out .srt/.ass when filtering by extension.
-  final picked = await FilePicker.pickFiles(type: FileType.any);
-  final path = picked.isEmpty ? null : picked.first.path;
-  if (path == null || !context.mounted) return null;
+  var chosen = path;
+  if (chosen == null) {
+    // Any type: iOS greys out .srt/.ass when filtering by extension.
+    final picked = await FilePicker.pickFiles(type: FileType.any);
+    chosen = picked.isEmpty ? null : picked.first.path;
+  }
+  if (chosen == null || !context.mounted) return null;
+  final file = chosen;
 
   List<Cue> cues;
   try {
     // Subtitle files are small; a film picked by mistake must not be read
     // into memory.
-    if (await File(path).length() > 20 * 1024 * 1024) {
+    if (await File(file).length() > 20 * 1024 * 1024) {
       if (context.mounted) {
         toast(
           context,
@@ -129,7 +134,7 @@ Future<ImportedSubtitles?> importSubtitleFile(
       }
       return null;
     }
-    final text = decodeSubtitleBytes(await File(path).readAsBytes());
+    final text = decodeSubtitleBytes(await File(file).readAsBytes());
     cues = parseSubtitleFile(text);
   } catch (e) {
     if (context.mounted) toast(context, 'Không đọc được file: $e');
@@ -149,7 +154,7 @@ Future<ImportedSubtitles?> importSubtitleFile(
     isScrollControlled: true,
     showDragHandle: true,
     builder: (_) => SubtitleImportSheet(
-      fileName: p.basename(path),
+      fileName: p.basename(file),
       cues: cues,
       capture: capture,
       detectLanguage: detectLanguage,
@@ -165,7 +170,7 @@ Future<ImportedSubtitles?> importSubtitleFile(
   return ImportedSubtitles(
     cues: rawCues,
     language: language,
-    fileName: p.basename(path),
+    fileName: p.basename(file),
     picture: picture,
     translateInBackground: translate,
     summarizeContextInBackground: !translate && summarizeContext,

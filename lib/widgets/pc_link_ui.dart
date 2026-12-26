@@ -9,10 +9,10 @@ import '../services/active_work.dart';
 import '../services/audio_source.dart';
 import '../services/cloud/cloud_library.dart';
 import '../services/pc_link.dart';
-import '../services/pc_link_refresh.dart';
 import '../services/pc_sync.dart';
 import '../services/subtitle_store.dart';
 import 'common.dart';
+import 'work_cards.dart';
 
 /// Asks for the computer's address and pairing code (both shown in the
 /// computer app) and checks they work. True when paired.
@@ -812,17 +812,6 @@ class _PhoneQueueTransferCardState extends State<PhoneQueueTransferCard> {
 class PcWorkCard extends StatelessWidget {
   const PcWorkCard({super.key});
 
-  String _state(PcJobStatus? s) => switch (s?.state) {
-    null => 'Đã gửi, chờ máy tính trả lời',
-    PcJobState.queued => 'Đang chờ đến lượt',
-    PcJobState.working =>
-      'Đang làm${s!.progress == null ? '' : ' ${(s.progress! * 100).round()}%'}'
-          '${s.lines > 0 ? ' · ${s.lines} câu' : ''}'
-          '${s.detail.isEmpty ? '' : ' · ${s.detail}'}',
-    PcJobState.done => 'Xong, đang mang về',
-    PcJobState.failed => 'Lỗi: ${s!.detail}',
-  };
-
   @override
   Widget build(BuildContext context) {
     final link = PcLink.instance;
@@ -873,84 +862,7 @@ class PcWorkCard extends StatelessWidget {
                     link.problem.value,
                     style: TextStyle(color: theme.colorScheme.error),
                   ),
-                for (final job in sent) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              job.title.isEmpty ? 'Phim' : job.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              _state(link.status.value[job.id]),
-                              style: theme.textTheme.bodySmall,
-                            ),
-                            if (link.status.value[job.id]?.progress
-                                case final double p)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: LinearProgressIndicator(
-                                  value: p,
-                                  minHeight: 3,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Mở trang lấy lại link cho máy tính',
-                        icon: const Icon(Icons.open_in_browser),
-                        onPressed: () async {
-                          var page = job.page;
-                          var dur = job.duration;
-                          if (!page.startsWith('http')) {
-                            final saved = await SubtitleStore.load(job.id);
-                            if (saved != null) {
-                              page = saved.page;
-                              if (dur <= 0) dur = saved.duration;
-                            }
-                          }
-                          if (!context.mounted) return;
-                          if (!page.startsWith('http')) {
-                            toast(context, 'Không có địa chỉ trang web để mở');
-                            return;
-                          }
-                          final fresh = await openFilmWindow(context, page, dur);
-                          if (fresh == null || !context.mounted) return;
-                          try {
-                            final ok = await link.sendFreshLink(job.id, fresh);
-                            if (context.mounted) {
-                              toast(
-                                context,
-                                ok
-                                    ? 'Đã gửi link mới sang máy tính'
-                                    : 'Máy tính không còn giữ phim này',
-                              );
-                            }
-                          } catch (e) {
-                            if (context.mounted) toast(context, '$e');
-                          }
-                        },
-                      ),
-                      IconButton(
-                        tooltip: 'Lấy về làm trên điện thoại',
-                        icon: const Icon(Icons.phone_iphone),
-                        onPressed: () async {
-                          try {
-                            await link.cancel([job.id]);
-                          } catch (e) {
-                            if (context.mounted) toast(context, '$e');
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ],
+                for (final job in sent) PcJobRow(job: job),
               ],
             ),
           ),
@@ -1010,9 +922,11 @@ Future<bool> exportJobsFile(
 
 /// Opens the subtitles file the computer app saved and adds them to the
 /// store (the phone's own lines stay).
-Future<int> importResultsFile(BuildContext context) async {
-  final picked = await FilePicker.pickFiles(type: FileType.any);
-  final path = picked.isEmpty ? null : picked.first.path;
+Future<int> importResultsFile(BuildContext context, {String? path}) async {
+  if (path == null) {
+    final picked = await FilePicker.pickFiles(type: FileType.any);
+    path = picked.isEmpty ? null : picked.first.path;
+  }
   if (path == null) return 0;
   try {
     final file = File(path);

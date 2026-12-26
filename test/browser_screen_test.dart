@@ -375,7 +375,53 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Thêm').first);
     await tester.pumpAndSettle();
-    expect(find.text('Chụp ảnh đại diện…'), findsOneWidget);
+    expect(find.text('Ảnh đại diện của trang…'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a picked region is translated alone and ends with the page', (
+    tester,
+  ) async {
+    await open(tester);
+    final c = platform.views.single.controller;
+    c.visit('https://phim.example/1', 'Phim');
+    await tester.pumpAndSettle();
+    Future<void> menu(String item) async {
+      await tester.tap(find.byTooltip('Thêm').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    await menu('Dịch một vùng…');
+    expect(c.scripts.last, contains('__vsubTr.pick()'));
+    expect(find.text('Kéo để khoanh, hoặc chạm một đoạn'), findsOneWidget);
+    // The page finishing its load late does not end the choice.
+    c.events.onLoadStop?.call(c.facade, WebUri('https://phim.example/1'));
+    await tester.pumpAndSettle();
+    await c.handlers['vsubTr']!([
+      {'picked': 2},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Đã dịch vùng đã chọn'), findsOneWidget);
+    expect(find.byTooltip('Dịch thêm vùng khác'), findsOneWidget);
+    await tester.tap(find.byTooltip('Thêm').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Dịch cả trang'), findsOneWidget);
+    expect(find.text('Dịch thêm vùng khác…'), findsOneWidget);
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pumpAndSettle();
+    // The next page is not translated by itself.
+    c.scripts.clear();
+    c.visit('https://phim.example/2', 'Phim 2');
+    await tester.pumpAndSettle();
+    expect(find.text('Đã dịch vùng đã chọn'), findsNothing);
+    expect(c.scripts.where((s) => s.contains('__vsubTr.start')), isEmpty);
+    await menu('Dịch một vùng…');
+    await tester.tap(find.text('Huỷ'));
+    await tester.pumpAndSettle();
+    expect(c.scripts.last, contains('cancelPick'));
+    expect(find.text('Kéo để khoanh, hoặc chạm một đoạn'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -478,13 +524,9 @@ void main() {
     expect(platform.views.length, 1);
     await tester.tap(find.byType(PopupMenuButton<String>).first);
     await tester.pumpAndSettle();
-    final destination = find.widgetWithText(
-      CheckedPopupMenuItem<String>,
-      'Tab mới (chạy nền)',
-    );
-    await tester.ensureVisible(destination);
+    await tester.tap(find.text('Cài đặt duyệt web…'));
     await tester.pumpAndSettle();
-    await tester.tap(destination);
+    await tester.tap(find.text('Mở cửa sổ mới ở tab chạy nền'));
     await tester.pumpAndSettle();
     expect(appSettings.backgroundLinks, true);
     await tester.pumpWidget(const SizedBox());
@@ -899,15 +941,11 @@ void main() {
 
       await tester.tap(find.byTooltip('Thêm').first);
       await tester.pumpAndSettle();
-      expect(find.text('Chặn quảng cáo'), findsOneWidget);
-      expect(find.text('Chặn tự chuyển trang'), findsOneWidget);
-
-      final blockItem = find.byWidgetPredicate(
-        (w) => w is CheckedPopupMenuItem<String> && w.value == 'blockRedirects',
-      );
-      await tester.ensureVisible(blockItem);
+      await tester.tap(find.text('Cài đặt duyệt web…'));
       await tester.pumpAndSettle();
-      await tester.tap(blockItem);
+      expect(find.text('Chặn quảng cáo'), findsOneWidget);
+
+      await tester.tap(find.text('Chặn tự chuyển trang'));
       await tester.pumpAndSettle();
       expect(appSettings.blockRedirects, false);
       expect(appSettings.adBlock, true);

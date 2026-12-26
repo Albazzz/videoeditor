@@ -1,0 +1,322 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/models/cue.dart';
+import 'package:video/services/app_settings.dart';
+import 'package:video/services/batch_retranslate.dart';
+import 'package:video/services/bookmarks.dart';
+import 'package:video/services/film_genres.dart';
+import 'package:video/services/openrouter_translator.dart';
+import 'package:video/services/pc_queue.dart';
+import 'package:video/services/pc_sync.dart';
+import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/tag_dialogs.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late List<String> prompts;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    Bookmarks.resetForTest();
+    OpenRouterTranslator.resetRateLimits();
+    prompts = [];
+    root = await Directory.systemTemp.createTemp('vsub_genre_');
+    SubtitleStore.overrideDir = root;
+    await appSettings.load();
+  });
+
+  tearDown(() async {
+    SubtitleStore.overrideDir = null;
+    await root.delete(recursive: true);
+  });
+
+  /// An AI that always answers [answer]; no network.
+  OpenRouterTranslator ai(String id, String answer) => OpenRouterTranslator(
+    apiKey: 'test',
+    model: kOpenRouter.defaultModel,
+    videoId: id,
+    client: MockClient((req) async {
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      prompts.add('${((body['messages'] as List).first as Map)['content']}');
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'model': body['model'],
+            'choices': [
+              {
+                'message': {'content': answer},
+              },
+            ],
+          }),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }),
+  );
+
+  SavedSubs film(String id) => SavedSubs(
+    id: id,
+    title: 'ABC-121 - Tên cũ',
+    page: 'https://phim.example/$id',
+    source: 'https://cdn.example/$id.mp4',
+    language: 'ja',
+    updated: DateTime(2026),
+    cues: const [Cue(start: 1, end: 2, text: 'Chào', source: 'こんにちは')],
+    covered: const [(0, 10)],
+    duration: 10,
+    tags: const ['Tag cũ'],
+    filmContext: 'Bối cảnh cũ',
+  );
+
+  test('the summary names several genres, in one spelling', () {
+    final meta = parseFilmSummaryMetadata(
+      'Tiêu đề: ABC-121 - Phim\n'
+      'Tags: ABC, Yuna\n'
+      'Thể loại: Hài hước, tình cảm, Romance, Công sở\n'
+      '1. Thể loại, thế giới, giọng điệu: Công sở.\n'
+      'Thể loại: dòng này thuộc phần tóm tắt',
+    );
+    expect(meta.suggestedTags, [
+      'ABC',
+      'Hài',
+      'Tình cảm',
+      'Lãng mạn',
+      'Công sở',
+      'Yuna',
+    ]);
+    expect(meta.filmContext, contains('dòng này thuộc phần tóm tắt'));
+    expect(meta.tagged, isTrue);
+  });
+
+  test('tags are told apart: genre, film code, others', () {
+    expect(filmTagKind('hài hước'), FilmTagKind.genre);
+    expect(filmTagKind('SSIS'), FilmTagKind.code);
+    expect(filmTagKind('Yuna'), FilmTagKind.other);
+    expect(filmTagKind('Bếp núc', custom: ['bếp núc']), FilmTagKind.genre);
+    expect(genresFirst(['Yuna', 'ABC', 'Hài']), ['Hài', 'Yuna', 'ABC']);
+  });
+
+  test('a genre of one\'s own is kept between runs', () async {
+    appSettings
+      ..addGenre('Bếp núc')
+      ..addGenre('bếp núc')
+      ..addGenre('Hài');
+    expect(appSettings.customGenres, ['Bếp núc']);
+    final again = AppSettings();
+    await again.load();
+    expect(again.customGenres, ['Bếp núc']);
+    appSettings.removeGenre('Bếp núc');
+  });
+
+  test('redoing all tags of the chosen films keeps title and context', () async {
+    for (final id in ['a', 'b']) {
+      await SubtitleStore.save(film(id));
+      await Bookmarks.add('https://phim.example/$id', 'Tên cũ');
+      await Bookmarks.update('https://phim.example/$id', tags: ['Tag cũ']);
+    }
+    final errors = <String?>[];
+    final added = BatchRetranslate.enqueueRetitle(
+      ['a', 'b'],
+      tagsOnly: true,
+      createSummarizer: (id) => ai(id, 'Tags: Yuna\nThể loại: Hài, Công sở'),
+      onFilmDone: (_, e) => errors.add(e),
+    );
+    expect(added, 2);
+    await BatchRetranslate.idle();
+    expect(errors, [null, null]);
+    for (final id in ['a', 'b']) {
+      final now = (await SubtitleStore.load(id))!;
+      expect(now.tags, ['ABC', 'Hài', 'Công sở', 'Yuna']);
+      expect(now.title, 'ABC-121 - Tên cũ');
+      expect(now.filmContext, 'Bối cảnh cũ');
+      expect(now.cues.single.text, 'Chào');
+      final mark = (await Bookmarks.load()).firstWhere(
+        (b) => b.url.endsWith('/$id'),
+      );
+      expect(mark.tags, now.tags);
+      expect(mark.title, 'Tên cũ');
+    }
+    expect(prompts.toSet().single, contains('Trả lời ĐÚNG 2 dòng'));
+  });
+
+  test('old tags stay when the AI names none', () async {
+    await SubtitleStore.save(film('a'));
+    String? error;
+    BatchRetranslate.enqueueRetitle(
+      ['a'],
+      tagsOnly: true,
+      createSummarizer: (id) => ai(id, 'Xin lỗi, tôi không giúp được.'),
+      onFilmDone: (_, e) => error = e,
+    );
+    await BatchRetranslate.idle();
+    expect(error, contains('không trả về tag'));
+    expect((await SubtitleStore.load('a'))!.tags, ['Tag cũ']);
+  });
+
+  test('the computer redoes tags alone too', () async {
+    await SubtitleStore.save(film('a'));
+    final queue = PcQueue(file: File('${root.path}/q.json'))
+      ..makeSummarizer = (id) => ai(id, 'Tags: Yuna\nThể loại: Hài');
+    addTearDown(queue.dispose);
+    await queue.addJobs([
+      const PcJob(
+        id: 'a',
+        page: 'https://phim.example/a',
+        source: 'https://cdn.example/a.mp4',
+        title: 'ABC-121 - Tên cũ',
+        duration: 10,
+      ),
+    ]);
+    await queue.stopJob('a');
+    await queue.again('a', mode: PcRunMode.retag, replaceTags: true);
+    for (var i = 0; i < 400; i++) {
+      if (queue.items.single.detail.startsWith('Đã làm lại tag')) break;
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    // The queue file is written after the words on screen change.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final now = (await SubtitleStore.load('a'))!;
+    expect(now.tags, ['ABC', 'Hài', 'Yuna']);
+    expect(now.title, 'ABC-121 - Tên cũ');
+    expect(now.filmContext, 'Bối cảnh cũ');
+  });
+
+  group('on screen', () {
+    Future<Object?> run(
+      WidgetTester tester,
+      Future<Object?> Function(BuildContext) open,
+      Future<void> Function() act,
+    ) async {
+      tester.view.physicalSize = const Size(428, 926);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Object? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async => result = await open(context),
+                child: const Text('mở'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('mở'));
+      await tester.pumpAndSettle();
+      await act();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      return result;
+    }
+
+    Future<void> tapText(WidgetTester tester, String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('one film takes several genres', (tester) async {
+      final tags = await run(
+        tester,
+        (c) => showDialog<List<String>>(
+          context: c,
+          builder: (_) => const TagEditDialog(
+            initialTags: ['Yuna', 'hài hước'],
+            suggestions: ['SSIS'],
+          ),
+        ),
+        () async {
+          await tapText(tester, 'Công sở');
+          await tapText(tester, 'Hài');
+          await tapText(tester, 'Lãng mạn');
+          await tapText(tester, 'Lưu');
+        },
+      );
+      expect(tags, ['Yuna', 'Công sở', 'Lãng mạn']);
+    });
+
+    testWidgets('many films: every old tag can be replaced', (tester) async {
+      final change =
+          await run(
+                tester,
+                (c) => showDialog<TagChange>(
+                  context: c,
+                  builder: (_) =>
+                      const BatchTagEditDialog(existingTags: ['Cũ', 'Yuna']),
+                ),
+                () async {
+                  await tester.enterText(find.byType(TextField), 'Yuna');
+                  await tapText(tester, 'Hài');
+                  await tapText(
+                    tester,
+                    'Bỏ hết tag cũ, chỉ giữ tag chọn ở trên',
+                  );
+                  await tapText(tester, 'Áp dụng');
+                },
+              )
+              as TagChange;
+      expect(change.apply(['Cũ', 'Khác']), ['Yuna', 'Hài']);
+    });
+
+    testWidgets('redo can be narrowed to the tags', (tester) async {
+      final choice =
+          await run(
+                tester,
+                (c) => askRetitle(c, count: 3, hasUserTitle: true),
+                () async {
+                  expect(
+                    find.text('AI làm lại tiêu đề & tag cho 3 phim?'),
+                    findsOneWidget,
+                  );
+                  await tapText(tester, 'Chỉ tag');
+                  expect(
+                    find.text('AI làm lại toàn bộ tag cho 3 phim?'),
+                    findsOneWidget,
+                  );
+                  await tapText(tester, 'Làm lại');
+                },
+              )
+              as RetitleChoice;
+      expect(choice.tagsOnly, isTrue);
+      expect(choice.replaceTags, isTrue);
+    });
+
+    testWidgets('the filter lists genres first', (tester) async {
+      await run(
+        tester,
+        (c) => showModalBottomSheet<void>(
+          context: c,
+          builder: (_) => TagFilterSheet(
+            stats: const [
+              (key: 'yuna', label: 'Yuna', count: 9),
+              (key: 'hài', label: 'Hài', count: 2),
+            ],
+            selectedTags: const {},
+            onToggle: (_) {},
+            onClear: () {},
+          ),
+        ),
+        () async {
+          expect(
+            tester.getTopLeft(find.text('Hài')).dy,
+            lessThan(tester.getTopLeft(find.text('Yuna')).dy),
+          );
+          expect(find.text('Thể loại'), findsOneWidget);
+        },
+      );
+    });
+  });
+}

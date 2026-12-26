@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import '../widgets/work_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -10,6 +11,7 @@ import '../widgets/session_retry.dart';
 import '../services/bookmarks.dart';
 import '../models/cue.dart';
 import '../services/active_work.dart';
+import '../services/ai_metadata.dart';
 import '../services/app_log.dart';
 import '../services/app_settings.dart';
 import '../services/cloud/media_probe.dart';
@@ -17,7 +19,6 @@ import '../services/cloud/storage_quota.dart';
 import '../services/crash_trail.dart';
 import '../services/keep_awake.dart';
 import '../services/open_page.dart';
-import '../services/openrouter_translator.dart';
 import '../services/playback_trace.dart';
 import '../services/subtitle_session.dart';
 import '../services/subtitle_store.dart';
@@ -26,7 +27,6 @@ import '../services/video_library.dart';
 import '../services/watch_position.dart';
 import '../widgets/activity_icon.dart';
 import '../widgets/common.dart';
-import '../widgets/subtitle_details.dart';
 import '../widgets/subtitle_import.dart';
 import '../widgets/subtitle_style.dart';
 import '../widgets/subtitle_revision.dart';
@@ -568,36 +568,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       },
       onMetadataChanged: (meta) async {
-        _session?.applySummaryMetadata(meta);
-        if (widget.item == null) {
-          final latest = await SubtitleStore.load(id);
-          if (latest != null) {
-            final nextTitle =
-                !latest.userTitled && meta.suggestedTitle.isNotEmpty
-                ? meta.suggestedTitle
-                : latest.title;
-            final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
-            await SubtitleStore.save(
-              latest.withMetadata(
-                filmContext: meta.filmContext,
-                title: nextTitle,
-                tags: nextTags,
-                aiTitled: meta.suggestedTitle.isNotEmpty && !latest.userTitled
-                    ? true
-                    : latest.aiTitled,
-              ),
-            );
-            if (latest.page.startsWith('http') &&
-                ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
-                    meta.suggestedTags.isNotEmpty)) {
-              await Bookmarks.applyAiMetadata(
-                latest.page,
-                suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
-                suggestedTags: meta.suggestedTags,
-              );
-            }
-          }
-        }
+        await saveAiMetadata(id, meta);
       },
       onApply: (next) async {
         if (!mounted) return;
@@ -1231,10 +1202,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
                 'resume' => _startSubtitles(),
                 'import' => _importFile(),
-                'style' => showSubtitleStyle(context),
-                'earlier' => _shift(-0.5),
-                'later' => _shift(0.5),
-                'details' when session != null => showSessionDetails(
+                'style' => showSubtitleStyle(
+                  context,
+                  onShift: _fromFile && _cues.isNotEmpty ? _shift : null,
+                ),
+                'details' when session != null => showWorkSheet(
                   context,
                   session,
                 ),
@@ -1274,22 +1246,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
                 const PopupMenuItem(
                   value: 'style',
-                  child: Text('Kiểu phụ đề…'),
+                  child: Text('Kiểu & độ lệch phụ đề…'),
                 ),
-                if (_fromFile && _cues.isNotEmpty) ...[
-                  const PopupMenuItem(
-                    value: 'earlier',
-                    child: Text('Phụ đề sớm hơn 0,5 giây'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'later',
-                    child: Text('Phụ đề muộn hơn 0,5 giây'),
-                  ),
-                ],
                 if (session != null)
                   const PopupMenuItem(
                     value: 'details',
-                    child: Text('Chi tiết phụ đề'),
+                    child: Text('Tiến trình, tóm tắt, câu thoại…'),
                   ),
               ],
             ),

@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'work_sheet.dart';
 import '../services/subtitle_session.dart';
 import 'context_approval_sheet.dart';
-import 'session_progress.dart';
 
 /// Shows at a glance whether subtitles are being made: a turning circle
 /// while work moves on, an hourglass when nothing has happened for 20
@@ -34,7 +34,7 @@ class ActivityIcon extends StatefulWidget {
     SessionActivity.awaitingApproval =>
       'Đã tóm tắt xong — chạm để duyệt bối cảnh trước khi dịch',
     SessionActivity.done => 'Xong',
-    SessionActivity.failed => 'Đã dừng vì lỗi, xem Chi tiết phụ đề',
+    SessionActivity.failed => 'Đã dừng vì lỗi, chạm để xem',
   };
 }
 
@@ -100,7 +100,7 @@ class _ActivityIconState extends State<ActivityIcon> {
       radius: s,
       onTap: () => widget.session.awaitingApproval
           ? showContextApproval(context, widget.session, title: widget.title)
-          : showSessionProgress(context, widget.session, title: widget.title),
+          : showWorkSheet(context, widget.session, title: widget.title),
       child: Tooltip(message: ActivityIcon.describe(a), child: child),
     );
   }

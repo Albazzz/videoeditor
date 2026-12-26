@@ -251,6 +251,8 @@ void main() {
 
       expect(find.text('Ưu tiên'), findsOneWidget);
       expect(find.text('Dừng'), findsOneWidget);
+      // Four buttons and more: none of them is dropped.
+      expect(find.text('Làm lại…'), findsOneWidget);
       expect(find.text('Gửi / xuất'), findsNothing);
 
       Navigator.of(tester.element(find.text('Thông tin'))).pop();
@@ -698,8 +700,9 @@ void main() {
       await tester.tap(find.byTooltip('Thêm'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Làm lại'), findsOneWidget);
-      expect(find.text('Dịch lại'), findsOneWidget);
+      // Redoing has its own button beside this one.
+      expect(find.byTooltip('Làm lại nhanh'), findsOneWidget);
+      expect(find.text('Làm lại toàn bộ tag'), findsOneWidget);
       expect(find.text('Thông tin'), findsOneWidget);
       expect(find.text('Gắn / sửa tag hàng loạt…'), findsOneWidget);
       expect(find.text('Chuyển vào thư mục…'), findsOneWidget);

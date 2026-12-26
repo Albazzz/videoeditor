@@ -1,0 +1,511 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../services/active_work.dart';
+import '../services/ai_metadata.dart';
+import '../services/audio_source.dart';
+import '../services/cloud/cloud_library.dart';
+import '../services/open_page.dart';
+import '../services/pc_link.dart';
+import '../services/pc_link_refresh.dart';
+import '../services/pc_sync.dart';
+import '../services/subtitle_revision.dart';
+import '../services/subtitle_store.dart';
+import 'activity_icon.dart';
+import 'common.dart';
+import 'context_approval_sheet.dart';
+import 'pc_link_ui.dart';
+import 'subtitle_resume.dart';
+import 'subtitle_revision.dart';
+import 'work_sheet.dart';
+
+/// Every film being worked on, in one card that folds: made on this phone,
+/// on the computer, translated again, or stopped halfway. Films waiting for
+/// the user's approval stay in sight when folded.
+class WorkCard extends StatefulWidget {
+  const WorkCard({super.key});
+
+  /// Up to this many films the card starts unfolded.
+  static const openUpTo = 3;
+
+  @override
+  State<WorkCard> createState() => _WorkCardState();
+}
+
+class _WorkCardState extends State<WorkCard> {
+  /// The user's own choice, kept while the app runs.
+  static bool? _open;
+
+  static final _watched = Listenable.merge([
+    ActiveWork.all,
+    ActiveWork.stopped,
+    SubtitleRevisionManager.instance,
+    PcLink.instance.sent,
+    PcLink.instance.status,
+    PcLink.instance.problem,
+  ]);
+
+  bool _canSendStopped(StoppedWork w) =>
+      w.page.startsWith('http') || isCloudPage(w.page);
+
+  Future<void> _refreshPc() async {
+    final link = PcLink.instance;
+    final n = await link.refresh();
+    if (!mounted) return;
+    toast(
+      context,
+      n > 0
+          ? 'Đã nhận $n phụ đề từ máy tính'
+          : link.problem.value.isNotEmpty
+          ? link.problem.value
+          : 'Chưa có phim nào xong',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _watched,
+    builder: (context, _) {
+      final works = [
+        for (final w in ActiveWork.all.value)
+          if (!w.hidden) w,
+      ];
+      final jobs = SubtitleRevisionManager.instance.jobs;
+      final sent = PcLink.instance.sent.value.values.toList()
+        ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
+      final stopped = ActiveWork.stopped.value;
+      final count = works.length + jobs.length + sent.length + stopped.length;
+      if (count == 0) return const SizedBox.shrink();
+      // Approval can begin or end without the list of works changing.
+      return ListenableBuilder(
+        listenable: Listenable.merge([for (final w in works) w.session]),
+        builder: (context, _) {
+          final waiting = [
+            for (final w in works)
+              if (w.session.awaitingApproval) w,
+          ];
+          final open = _open ?? count <= WorkCard.openUpTo;
+          final theme = Theme.of(context);
+          final problem = PcLink.instance.problem.value;
+          return Card(
+            margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(left: 16, right: 4),
+                  title: Text(
+                    'Đang xử lý ($count)',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  subtitle: Text(
+                    [
+                      if (works.length > waiting.length)
+                        '${works.length - waiting.length} đang làm',
+                      if (waiting.isNotEmpty) '${waiting.length} chờ duyệt',
+                      if (sent.isNotEmpty) '${sent.length} trên máy tính',
+                      if (jobs.isNotEmpty) '${jobs.length} dịch lại',
+                      if (stopped.isNotEmpty) '${stopped.length} chờ làm tiếp',
+                    ].join(' · '),
+                  ),
+                  onTap: () => setState(() => _open = !open),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (stopped.isNotEmpty || sent.isNotEmpty)
+                        PopupMenuButton<VoidCallback>(
+                          tooltip: 'Tất cả phim đang xử lý',
+                          onSelected: (act) => act(),
+                          itemBuilder: (_) => [
+                            if (stopped.isNotEmpty)
+                              PopupMenuItem(
+                                value: () => unawaited(
+                                  resumeManySubtitles(context, [
+                                    for (final w in stopped)
+                                      (id: w.id, page: w.page),
+                                  ]),
+                                ),
+                                child: const Text('Làm tiếp tất cả'),
+                              ),
+                            if (stopped.any(_canSendStopped))
+                              PopupMenuItem(
+                                value: () => unawaited(
+                                  sendStoppedWorksToPc(
+                                    context,
+                                    stopped.where(_canSendStopped).toList(),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Chuyển phim đã dừng sang máy tính',
+                                ),
+                              ),
+                            if (sent.isNotEmpty)
+                              PopupMenuItem(
+                                value: () => unawaited(_refreshPc()),
+                                child: const Text('Cập nhật từ máy tính'),
+                              ),
+                          ],
+                        ),
+                      Icon(open ? Icons.expand_less : Icons.expand_more),
+                      const SizedBox(width: 8),
+                    ],
+                  ),
+                ),
+                if (problem.isNotEmpty && sent.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Text(
+                      problem,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                  ),
+                for (final w in open ? works : waiting) _WorkRow(work: w),
+                if (open) ...[
+                  for (final job in sent) PcJobRow(job: job),
+                  for (final job in jobs) _RevisionRow(job: job),
+                  for (final w in stopped)
+                    _StoppedRow(work: w, canSend: _canSendStopped(w)),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+/// The shape every row shares: an icon, words, one button and a menu.
+class _Row extends StatelessWidget {
+  const _Row({
+    required this.leading,
+    required this.title,
+    required this.body,
+    this.button,
+    this.menu = const {},
+  });
+
+  final Widget leading;
+  final String title;
+  final Widget body;
+  final Widget? button;
+  final Map<String, VoidCallback> menu;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 0, 4, 8),
+    child: Column(
+      children: [
+        const Divider(height: 9),
+        Row(
+          children: [
+            SizedBox(width: 32, child: Center(child: leading)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  body,
+                ],
+              ),
+            ),
+            ?button,
+            if (menu.isNotEmpty)
+              PopupMenuButton<VoidCallback>(
+                tooltip: 'Việc khác với phim này',
+                onSelected: (act) => act(),
+                itemBuilder: (_) => [
+                  for (final MapEntry(:key, :value) in menu.entries)
+                    PopupMenuItem(value: value, child: Text(key)),
+                ],
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+class _WorkRow extends StatelessWidget {
+  const _WorkRow({required this.work});
+  final ActiveWork work;
+
+  /// The kept audio stops short: the page gives a fresh address for the rest.
+  Future<void> _fetchRest(BuildContext context) async {
+    final session = work.session;
+    final page = work.saver!.page;
+    final duration = session.duration, language = session.language;
+    await ActiveWork.stop(session);
+    if (!context.mounted) return;
+    if (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS) {
+      requestResume(page);
+      return;
+    }
+    final fresh = await openFilmWindow(context, page, duration);
+    if (fresh == null || !context.mounted) return;
+    await AudioSource(
+      fresh.src,
+      fresh.headers,
+      duration: fresh.duration > 0 ? fresh.duration : duration,
+      language: language,
+    ).remember(work.id);
+    final saved = await SubtitleStore.load(work.id);
+    if (saved != null) await SubtitleStore.save(saved.forSource(fresh.src));
+    if (context.mounted) await resumeStoredSubtitles(context, work.id);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: work.session,
+    builder: (context, _) {
+      final s = work.session;
+      return _Row(
+        leading: ActivityIcon(session: s, title: work.title),
+        title: work.title,
+        body: WorkLine(session: s, title: work.title),
+        button: s.awaitingApproval
+            ? FilledButton.tonal(
+                onPressed: () =>
+                    showContextApproval(context, s, title: work.title),
+                child: const Text('Duyệt'),
+              )
+            : s.canRetry || s.retrying
+            ? TextButton(
+                onPressed: s.retrying ? null : s.retry,
+                child: Text(s.retrying ? 'Đang thử…' : 'Thử lại'),
+              )
+            : null,
+        menu: {
+          'Dừng (giữ phần đã có)': () => unawaited(ActiveWork.stop(s)),
+          s.preferred ? 'Bỏ ưu tiên' : 'Ưu tiên phim này': () =>
+              s.preferred = !s.preferred,
+          'Xem tóm tắt': () => unawaited(
+            showWorkSheet(
+              context,
+              s,
+              title: work.title,
+              tab: WorkTab.summary,
+            ),
+          ),
+          if (canSendWorkToPc(work))
+            'Chuyển sang máy tính': () =>
+                unawaited(sendActiveWorkToPc(context, work)),
+          if (s.canFetchMissingAudio &&
+              (work.saver?.page.startsWith('http') ?? false))
+            'Lấy âm thanh còn thiếu từ web': () =>
+                unawaited(_fetchRest(context)),
+        },
+      );
+    },
+  );
+}
+
+/// Work stopped, or cut short when the app closed: it can carry on.
+class _StoppedRow extends StatelessWidget {
+  const _StoppedRow({required this.work, required this.canSend});
+  final StoppedWork work;
+  final bool canSend;
+
+  @override
+  Widget build(BuildContext context) => _Row(
+    leading: Icon(
+      work.waiting ? Icons.hourglass_top : Icons.pause_circle_outline,
+    ),
+    title: work.title,
+    body: Text(
+      '${work.waiting ? 'Đang chờ' : 'Đã dừng'}'
+      '${work.label.isEmpty ? '' : ' · ${work.label}'}',
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
+    button: TextButton(
+      onPressed: () => resumeStoredSubtitles(context, work.id),
+      child: const Text('Làm tiếp'),
+    ),
+    menu: {
+      if (canSend)
+        'Chuyển sang máy tính làm từ đầu': () =>
+            unawaited(sendStoppedWorksToPc(context, [work])),
+      'Ẩn khỏi danh sách': () => ActiveWork.forgetStopped(work.id),
+    },
+  );
+}
+
+/// A film the computer is making for this phone.
+class PcJobRow extends StatelessWidget {
+  const PcJobRow({super.key, required this.job});
+  final PcSent job;
+
+  static String _state(PcJobStatus? s) => switch (s?.state) {
+    null => 'Máy tính: đã gửi, chờ trả lời',
+    PcJobState.queued => 'Máy tính: đang chờ đến lượt',
+    PcJobState.working =>
+      'Máy tính: đang làm'
+          '${s!.progress == null ? '' : ' ${(s.progress! * 100).round()}%'}'
+          '${s.lines > 0 ? ' · ${s.lines} câu' : ''}'
+          '${s.detail.isEmpty ? '' : ' · ${s.detail}'}',
+    PcJobState.done => 'Máy tính: xong, đang mang về',
+    PcJobState.failed => 'Máy tính: lỗi, ${s!.detail}',
+  };
+
+  Future<void> _freshLink(BuildContext context) async {
+    var page = job.page;
+    var duration = job.duration;
+    if (!page.startsWith('http')) {
+      final saved = await SubtitleStore.load(job.id);
+      if (saved != null) {
+        page = saved.page;
+        if (duration <= 0) duration = saved.duration;
+      }
+    }
+    if (!context.mounted) return;
+    if (!page.startsWith('http')) {
+      toast(context, 'Không có địa chỉ trang web để mở');
+      return;
+    }
+    final fresh = await openFilmWindow(context, page, duration);
+    if (fresh == null || !context.mounted) return;
+    try {
+      final ok = await PcLink.instance.sendFreshLink(job.id, fresh);
+      if (!context.mounted) return;
+      toast(
+        context,
+        ok
+            ? 'Đã gửi link mới sang máy tính'
+            : 'Máy tính không còn giữ phim này',
+      );
+    } catch (e) {
+      if (context.mounted) toast(context, '$e');
+    }
+  }
+
+  Future<void> _takeBack(BuildContext context) async {
+    try {
+      await PcLink.instance.cancel([job.id]);
+    } catch (e) {
+      if (context.mounted) toast(context, '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final status = PcLink.instance.status.value[job.id];
+    return _Row(
+      leading: const Icon(Icons.computer),
+      title: job.title.isEmpty ? 'Phim' : job.title,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_state(status), style: Theme.of(context).textTheme.bodySmall),
+          if (status?.progress case final double p) ...[
+            const SizedBox(height: 4),
+            LinearProgressIndicator(value: p),
+          ],
+        ],
+      ),
+      menu: {
+        'Mở trang lấy lại link cho máy tính': () =>
+            unawaited(_freshLink(context)),
+        'Lấy về làm trên điện thoại': () => unawaited(_takeBack(context)),
+      },
+    );
+  }
+}
+
+/// Lines being translated again in the background, or the draft they left.
+class _RevisionRow extends StatelessWidget {
+  const _RevisionRow({required this.job});
+  final SubtitleRevisionJob job;
+
+  Future<void> _open(BuildContext context) async {
+    final id = job.videoId;
+    final saved = await SubtitleStore.load(id);
+    if (!context.mounted) return;
+    await showSubtitleRevision(
+      context,
+      videoId: id,
+      language: job.language,
+      title: job.title,
+      filmContext: saved?.filmContext ?? job.filmContext,
+      all: job.scope == 'all',
+      onlyMissing: job.scope == 'missing',
+      currentCues: () => List.of(
+        ActiveWork.find(id)?.session.cues ?? saved?.cues ?? job.before,
+      ),
+      onContextChanged: (text) async {
+        final latest = await SubtitleStore.load(id) ?? saved;
+        if (latest != null) {
+          await SubtitleStore.save(latest.withContext(text));
+        }
+        ActiveWork.find(id)?.session.editContext(text);
+      },
+      onMetadataChanged: (meta) async {
+        await saveAiMetadata(id, meta, fallback: saved);
+      },
+      onApply: (next) async {
+        final latest = await SubtitleStore.load(id) ?? saved;
+        if (latest != null) await SubtitleStore.save(latest.withCues(next));
+        ActiveWork.find(id)?.session.applyCues(next);
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final manager = SubtitleRevisionManager.instance;
+    final style = Theme.of(context).textTheme.bodySmall;
+    final lines = job.draft?.before.length ?? 0;
+    return _Row(
+      leading: Icon(
+        job.running
+            ? Icons.translate
+            : job.applied
+            ? Icons.check_circle_outline
+            : Icons.edit_note_outlined,
+      ),
+      title: 'Dịch lại: ${job.title.isEmpty ? job.videoId : job.title}',
+      body: job.running
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Đang dịch lại ${job.done}/${job.total} câu…',
+                  style: style,
+                ),
+                const SizedBox(height: 4),
+                LinearProgressIndicator(
+                  value: job.total > 0 ? job.fraction : null,
+                ),
+              ],
+            )
+          : Text(
+              job.error ??
+                  (job.paused && job.hasIncomplete
+                      ? 'Tạm dừng ở ${job.translatedCount}/${job.total} câu'
+                      : job.applied
+                      ? 'Đã áp dụng bản dịch mới ($lines câu)'
+                      : 'Bản nháp sẵn sàng ($lines câu · Chờ áp dụng)'),
+              style: job.error == null
+                  ? style
+                  : style?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+      button: TextButton(
+        onPressed: () => unawaited(_open(context)),
+        child: Text(job.running ? 'Xem' : 'Mở nháp'),
+      ),
+      menu: {
+        if (job.running)
+          'Huỷ dịch lại': () => unawaited(manager.cancel(job.videoId))
+        else ...{
+          if (job.hasIncomplete)
+            'Thử lại phần còn thiếu': () =>
+                unawaited(manager.retry(job.videoId)),
+          'Bỏ nháp': () => unawaited(manager.dismiss(job.videoId)),
+        },
+      },
+    );
+  }
+}

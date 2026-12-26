@@ -6,15 +6,23 @@ final _backgrounds = {0.0: 'Không nền', 0.4: 'Nhạt', 0.72: 'Vừa', 0.9: '�
 
 /// Size, height, background and original line of the subtitles. Changes
 /// apply at once; the sheet leaves the video visible above it.
-Future<void> showSubtitleStyle(BuildContext context) => showModalBottomSheet(
+///
+/// [onShift] moves lines that came from a file by some seconds, when they do
+/// not fit the video.
+Future<void> showSubtitleStyle(
+  BuildContext context, {
+  Future<void> Function(double seconds)? onShift,
+}) => showModalBottomSheet(
   context: context,
   showDragHandle: true,
   barrierColor: Colors.transparent,
-  builder: (_) => const _StyleSheet(),
+  isScrollControlled: true,
+  builder: (_) => _StyleSheet(onShift: onShift),
 );
 
 class _StyleSheet extends StatelessWidget {
-  const _StyleSheet();
+  const _StyleSheet({this.onShift});
+  final Future<void> Function(double seconds)? onShift;
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +103,20 @@ class _StyleSheet extends StatelessWidget {
                   value: appSettings.showSource,
                   onChanged: appSettings.setShowSource,
                 ),
+                if (onShift case final shift?)
+                  Row(
+                    children: [
+                      const Expanded(child: Text('Phụ đề lệch tiếng')),
+                      TextButton(
+                        onPressed: () => shift(-0.5),
+                        child: const Text('Sớm 0,5 giây'),
+                      ),
+                      TextButton(
+                        onPressed: () => shift(0.5),
+                        child: const Text('Muộn 0,5 giây'),
+                      ),
+                    ],
+                  ),
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(

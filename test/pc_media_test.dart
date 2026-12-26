@@ -77,7 +77,16 @@ void main() {
   tearDown(() async {
     phone.close();
     await server.close();
-    await tmp.delete(recursive: true);
+    // Windows may hold a file a moment after it is closed.
+    for (var i = 0; ; i++) {
+      try {
+        await tmp.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        if (i == 20) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   });
 
   test('ranges are read the way players ask', () {

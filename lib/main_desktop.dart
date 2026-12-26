@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'widgets/work_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,7 +26,7 @@ import 'widgets/avatar_frame_settings.dart';
 import 'widgets/common.dart';
 import 'widgets/context_approval_sheet.dart';
 import 'widgets/desktop_media.dart';
-import 'widgets/live_summary_sheet.dart';
+import 'widgets/tag_dialogs.dart';
 
 /// Video Sub for the computer: makes subtitles for films the phone sends
 /// over Wi-Fi and sends them back; shares video folders with the phone,
@@ -445,47 +446,13 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
         }
         return;
       }
-      var replaceTags = true;
       if (!mounted) return;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialog) => AlertDialog(
-            title: const Text('AI làm lại tiêu đề & tag?'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Giữ nguyên các câu phụ đề đã có; dùng AI tóm tắt lại bối cảnh, '
-                  'tiêu đề chuẩn và tag từ lời thoại.',
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: replaceTags,
-                  onChanged: (v) => setDialog(() => replaceTags = v ?? true),
-                  title: const Text('Thay tag cũ bằng tag AI mới'),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Huỷ'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Làm lại'),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (ok != true) return;
+      final choice = await askRetitle(context);
+      if (choice == null) return;
       await _queue.again(
         q.job.id,
-        mode: PcRunMode.retitle,
-        replaceTags: replaceTags,
+        mode: choice.tagsOnly ? PcRunMode.retag : PcRunMode.retitle,
+        replaceTags: choice.replaceTags,
       );
       return;
     }
@@ -564,47 +531,13 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
       toast(context, 'Chưa có phim nào có lời thoại để làm lại tiêu đề & tag');
       return;
     }
-    var replaceTags = true;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Text('AI làm lại tiêu đề & tag cho ${ready.length} phim?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Giữ nguyên các câu phụ đề; AI sẽ đọc lời thoại để tạo lại tiêu đề, '
-                'tag và bối cảnh phim.',
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: replaceTags,
-                onChanged: (v) => setDialog(() => replaceTags = v ?? true),
-                title: const Text('Thay tag cũ bằng tag AI mới'),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Huỷ'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Bắt đầu'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (ok != true) return;
+    final choice = await askRetitle(context, count: ready.length);
+    if (choice == null) return;
     for (final q in ready) {
       await _queue.again(
         q.job.id,
-        mode: PcRunMode.retitle,
-        replaceTags: replaceTags,
+        mode: choice.tagsOnly ? PcRunMode.retag : PcRunMode.retitle,
+        replaceTags: choice.replaceTags,
       );
     }
   }
@@ -720,6 +653,115 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
     );
   }
 
+  PopupMenuItem<VoidCallback> _menuItem(
+    IconData icon,
+    String text,
+    VoidCallback run,
+  ) => PopupMenuItem(
+    value: run,
+    child: ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(text),
+    ),
+  );
+
+  /// The one thing this film needs now; everything else is in [_jobMenu].
+  Widget? _mainAction(PcQueued q, PcJobStatus s) {
+    if (q.session?.awaitingApproval == true) {
+      return FilledButton.tonalIcon(
+        icon: const Icon(Icons.rate_review_outlined, size: 18),
+        label: const Text('Duyệt & Dịch'),
+        onPressed: () =>
+            showContextApproval(context, q.session!, title: q.job.title),
+      );
+    }
+    if (q.job.page.startsWith('http') && _needsRelink(s)) {
+      return FilledButton.tonalIcon(
+        icon: const Icon(Icons.open_in_browser, size: 18),
+        label: const Text('Mở trang lấy link'),
+        onPressed: () => _openForFreshLink(q),
+      );
+    }
+    return switch (s.state) {
+      PcJobState.failed => FilledButton.tonalIcon(
+        icon: const Icon(Icons.play_arrow, size: 18),
+        label: const Text('Làm tiếp'),
+        onPressed: () => _again(q, PcRunMode.make),
+      ),
+      PcJobState.working || PcJobState.queued => IconButton(
+        tooltip: 'Dừng (giữ phần đã có)',
+        icon: const Icon(Icons.stop_circle_outlined),
+        onPressed: () => _queue.stopJob(q.job.id),
+      ),
+      PcJobState.done => null,
+    };
+  }
+
+  Widget _jobMenu(PcQueued q, PcJobStatus s) {
+    final idle = s.state == PcJobState.done || s.state == PcJobState.failed;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: 'Tuỳ chọn phim này',
+      onSelected: (run) => run(),
+      itemBuilder: (_) => [
+        if (q.session case final session?)
+          _menuItem(
+            Icons.summarize_outlined,
+            'Tiến trình, tóm tắt, câu thoại…',
+            () => showWorkSheet(
+              context,
+              session,
+              tab: WorkTab.summary,
+              title: q.job.title,
+            ),
+          ),
+        // With a link that ran out, the main button opens the page: going on
+        // without it, or stopping, is still offered here.
+        if (s.state == PcJobState.failed)
+          _menuItem(
+            Icons.play_arrow,
+            'Làm tiếp (giữ phần đã có)',
+            () => _again(q, PcRunMode.make),
+          ),
+        if (!idle)
+          _menuItem(
+            Icons.stop_circle_outlined,
+            'Dừng (giữ phần đã có)',
+            () => _queue.stopJob(q.job.id),
+          ),
+        if (q.job.page.startsWith('http'))
+          _menuItem(
+            Icons.open_in_browser,
+            'Mở trang lấy lại link',
+            () => _openForFreshLink(q),
+          ),
+        const PopupMenuDivider(),
+        if (idle && s.lines > 0) ...[
+          _menuItem(
+            Icons.translate,
+            'Dịch lại (giữ câu gốc)',
+            () => _again(q, PcRunMode.retranslate),
+          ),
+          _menuItem(
+            Icons.auto_awesome,
+            'AI làm lại tiêu đề & tag…',
+            () => _again(q, PcRunMode.retitle),
+          ),
+        ],
+        _menuItem(
+          Icons.restart_alt,
+          'Làm lại từ đầu',
+          () => _again(q, PcRunMode.redo),
+        ),
+        _menuItem(
+          Icons.close,
+          'Bỏ phim này',
+          () => _queue.forget([q.job.id]),
+        ),
+      ],
+    );
+  }
+
   Widget _queueCard(ThemeData theme) {
     final items = _queue.items;
     return Card(
@@ -792,15 +834,21 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                             icon: const Icon(Icons.replay),
                             label: const Text('Làm tiếp các phim lỗi'),
                           ),
-                        TextButton.icon(
-                          onPressed: _openJobsFile,
-                          icon: const Icon(Icons.file_open_outlined),
-                          label: const Text('Mở file việc'),
-                        ),
-                        TextButton.icon(
-                          onPressed: _saveResultsFile,
-                          icon: const Icon(Icons.save_alt),
-                          label: const Text('Lưu file phụ đề'),
+                        PopupMenuButton<VoidCallback>(
+                          tooltip: 'File việc và phụ đề',
+                          onSelected: (run) => run(),
+                          itemBuilder: (_) => [
+                            _menuItem(
+                              Icons.file_open_outlined,
+                              'Mở file việc…',
+                              _openJobsFile,
+                            ),
+                            _menuItem(
+                              Icons.save_alt,
+                              'Lưu file phụ đề…',
+                              _saveResultsFile,
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -857,93 +905,9 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
                           ),
                       ],
                     ),
-                    trailing: Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 2,
-                      runSpacing: 4,
-                      children: [
-                        if (q.session != null)
-                          IconButton(
-                            tooltip: 'Xem tóm tắt',
-                            icon: const Icon(Icons.summarize_outlined),
-                            onPressed: () => showLiveFilmSummarySheet(
-                              context,
-                              q.session!,
-                              title: q.job.title,
-                            ),
-                          ),
-                        if (q.session?.awaitingApproval == true)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: FilledButton.tonalIcon(
-                              icon: const Icon(
-                                Icons.rate_review_outlined,
-                                size: 18,
-                              ),
-                              label: const Text('Duyệt & Dịch'),
-                              onPressed: () => showContextApproval(
-                                context,
-                                q.session!,
-                                title: q.job.title,
-                              ),
-                            ),
-                          ),
-                        if (q.job.page.startsWith('http'))
-                          _needsRelink(s)
-                              ? Padding(
-                                  padding: const EdgeInsets.only(right: 6),
-                                  child: FilledButton.tonalIcon(
-                                    icon: const Icon(
-                                      Icons.open_in_browser,
-                                      size: 18,
-                                    ),
-                                    label: const Text('Mở trang lấy link'),
-                                    onPressed: () => _openForFreshLink(q),
-                                  ),
-                                )
-                              : IconButton(
-                                  tooltip: 'Mở trang lấy lại link',
-                                  icon: const Icon(Icons.open_in_browser),
-                                  onPressed: () => _openForFreshLink(q),
-                                ),
-                        if (s.state == PcJobState.working ||
-                            s.state == PcJobState.queued)
-                          IconButton(
-                            tooltip: 'Dừng (giữ phần đã có)',
-                            icon: const Icon(Icons.stop_circle_outlined),
-                            onPressed: () => _queue.stopJob(q.job.id),
-                          ),
-                        if (s.state == PcJobState.failed)
-                          IconButton(
-                            tooltip: 'Làm tiếp (giữ phần đã có)',
-                            icon: const Icon(Icons.play_arrow),
-                            onPressed: () => _again(q, PcRunMode.make),
-                          ),
-                        IconButton(
-                          tooltip: 'Làm lại từ đầu',
-                          icon: const Icon(Icons.restart_alt),
-                          onPressed: () => _again(q, PcRunMode.redo),
-                        ),
-                        if ((s.state == PcJobState.done ||
-                                s.state == PcJobState.failed) &&
-                            s.lines > 0) ...[
-                          IconButton(
-                            tooltip: 'AI làm lại tiêu đề & tag',
-                            icon: const Icon(Icons.auto_awesome),
-                            onPressed: () => _again(q, PcRunMode.retitle),
-                          ),
-                          IconButton(
-                            tooltip: 'Dịch lại (giữ câu gốc)',
-                            icon: const Icon(Icons.translate),
-                            onPressed: () => _again(q, PcRunMode.retranslate),
-                          ),
-                        ],
-                        IconButton(
-                          tooltip: 'Bỏ phim này',
-                          icon: const Icon(Icons.close),
-                          onPressed: () => _queue.forget([q.job.id]),
-                        ),
-                      ],
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [?_mainAction(q, s), _jobMenu(q, s)],
                     ),
                   );
                 },

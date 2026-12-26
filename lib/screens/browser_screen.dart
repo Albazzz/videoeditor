@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import '../widgets/work_sheet.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -17,6 +18,7 @@ import '../models/cue.dart';
 import '../models/subtitle_file.dart';
 import '../services/ad_block.dart';
 import '../services/active_work.dart';
+import '../services/ai_metadata.dart';
 import '../services/background_subtitles.dart';
 import '../services/app_log.dart';
 import '../services/app_settings.dart';
@@ -24,7 +26,6 @@ import '../services/bookmarks.dart';
 import '../services/browser_tabs.dart';
 import '../services/browsing_history.dart';
 import '../services/open_page.dart';
-import '../services/openrouter_translator.dart';
 import '../services/playback_trace.dart';
 import '../services/startup_metrics.dart';
 import '../services/page_translation.dart';
@@ -40,17 +41,13 @@ import '../widgets/activity_icon.dart';
 import '../widgets/bookmarks_sheet.dart';
 import '../widgets/browser_history_sheet.dart';
 import '../widgets/context_approval_sheet.dart';
-import '../widgets/live_summary_sheet.dart';
 import '../widgets/browser_tabs_sheet.dart';
 import '../widgets/common.dart';
 import '../widgets/link_menu.dart';
-import '../widgets/subtitle_details.dart';
 import '../widgets/subtitle_import.dart';
 import '../widgets/picture_picker.dart';
 import '../widgets/crop_picture.dart';
 import '../widgets/subtitle_picker.dart';
-import '../widgets/session_progress.dart';
-import '../widgets/subtitle_pipeline_progress.dart';
 import '../widgets/subtitle_resume.dart';
 import '../widgets/subtitle_style.dart';
 import '../widgets/subtitle_revision.dart';
@@ -781,10 +778,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     await _checkBookmark();
   }
 
-  Future<void> _openBookmarks() async {
-    openSubtitleLibrary.value++;
-  }
-
   double _speed = 1;
   DateTime _lastBlockNotice = DateTime(0);
 
@@ -829,6 +822,9 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _seen.clear();
     _logged.clear();
     _loadStarted = DateTime.now();
+    // The box was drawn on the page that is gone.
+    if (_regionOnly) _translating = _showOriginal = false;
+    _pickingRegion = _regionOnly = false;
     if (url.isNotEmpty && url != 'about:blank') _pageUrl = url;
     AppLog.i('web', 'Mở ${AppLog.url(url)}');
     _slowLoad?.cancel();
@@ -2137,33 +2133,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         }
       },
       onMetadataChanged: (meta) async {
-        _session?.applySummaryMetadata(meta);
-        final latest = await SubtitleStore.load(id);
-        if (latest != null) {
-          final nextTitle = !latest.userTitled && meta.suggestedTitle.isNotEmpty
-              ? meta.suggestedTitle
-              : latest.title;
-          final nextTags = mergeFilmTags(latest.tags, meta.suggestedTags);
-          await SubtitleStore.save(
-            latest.withMetadata(
-              filmContext: meta.filmContext,
-              title: nextTitle,
-              tags: nextTags,
-              aiTitled: meta.suggestedTitle.isNotEmpty && !latest.userTitled
-                  ? true
-                  : latest.aiTitled,
-            ),
-          );
-          if (latest.page.startsWith('http') &&
-              ((!latest.userTitled && meta.suggestedTitle.isNotEmpty) ||
-                  meta.suggestedTags.isNotEmpty)) {
-            await Bookmarks.applyAiMetadata(
-              latest.page,
-              suggestedTitle: !latest.userTitled ? meta.suggestedTitle : '',
-              suggestedTags: meta.suggestedTags,
-            );
-          }
-        }
+        await saveAiMetadata(id, meta);
       },
       onApply: (next) async {
         if (!mounted || _video?.src != video.src || _pageUrl != page) {
@@ -2433,9 +2403,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (_translating) _translateBar(),
+                      if (_pickingRegion)
+                        _pickRegionBar()
+                      else if (_translating)
+                        _translateBar(),
                       if (_session == null) ...[
-                        if (_translating) const SizedBox(height: 6),
+                        if (_translating || _pickingRegion) const SizedBox(height: 6),
                         _pageWorkBar(),
                       ],
                     ],
@@ -2725,10 +2698,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   PageTranslator? _pageTr;
   bool _translating = false, _showOriginal = false;
 
+  /// Only the parts the user drew a box around are translated; while
+  /// [_pickingRegion] the page waits for that box.
+  bool _regionOnly = false, _pickingRegion = false;
+
   /// Pages on which the user turned translation off in this tab.
   final _untranslated = <String>{};
 
   Future<Map<String, String>> _onTranslateRequest(Object? raw) async {
+    if (raw is Map && raw['picked'] is num) {
+      _onRegionPicked((raw['picked'] as num).toInt());
+      return const {};
+    }
     if (raw is! Map || !_translating) return const {};
     final texts = [
       for (final t in (raw['texts'] as List? ?? const [])) '$t',
@@ -2745,6 +2726,45 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     return out;
   }
 
+  /// "Dịch một vùng…": the page dims and waits for a box or a tap.
+  Future<void> _pickRegion() async {
+    final web = _web;
+    if (web == null || !_pageUrl.startsWith('http')) return;
+    setState(() => _pickingRegion = true);
+    try {
+      await web.evaluateJavascript(
+        source: '$kTranslateScript\nwindow.__vsubTr.pick();',
+      );
+    } catch (e) {
+      AppLog.e('dịch trang', 'Không khoanh được vùng: $e');
+      if (!mounted) return;
+      setState(() => _pickingRegion = false);
+      toast(context, 'Trang này không cho dịch');
+    }
+  }
+
+  Future<void> _cancelPickRegion() async {
+    setState(() => _pickingRegion = false);
+    try {
+      await _web?.evaluateJavascript(
+        source: 'window.__vsubTr && window.__vsubTr.cancelPick();',
+      );
+    } catch (_) {}
+  }
+
+  void _onRegionPicked(int found) {
+    if (!mounted || !_pickingRegion) return;
+    setState(() {
+      _pickingRegion = false;
+      if (found == 0) return;
+      if (!_translating) _regionOnly = true;
+      _translating = true;
+      _showOriginal = false;
+      _pageTr ??= PageTranslator();
+    });
+    if (found == 0) toast(context, 'Vùng này không có chữ cần dịch');
+  }
+
   Future<void> _startTranslating({bool quiet = false}) async {
     final web = _web;
     if (web == null || !_pageUrl.startsWith('http')) return;
@@ -2752,6 +2772,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _pageTr ??= PageTranslator();
     setState(() {
       _translating = true;
+      _regionOnly = false;
+      _pickingRegion = false;
       _showOriginal = false;
     });
     const known = <String, String>{};
@@ -2781,9 +2803,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     setState(() {
       _pageTr = null;
       _translating = false;
+      _pickingRegion = false;
       _showOriginal = false;
     });
-    _untranslated.add(PageTranslations.key(_pageUrl));
+    // One part of a page says nothing about the rest of it.
+    if (!_regionOnly) _untranslated.add(PageTranslations.key(_pageUrl));
+    _regionOnly = false;
     try {
       await _web?.evaluateJavascript(
         source: 'window.__vsubTr && window.__vsubTr.stop();',
@@ -2803,6 +2828,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   /// Continue translating while it is enabled in this open tab.
   Future<void> _translateIfWanted(String url) async {
+    // Picked while the page was still loading: the rest stays as it is.
+    if (_pickingRegion || _regionOnly) return;
     if (!url.startsWith('http')) return;
     if (_untranslated.contains(PageTranslations.key(url))) {
       if (_translating) setState(() => _translating = false);
@@ -2812,6 +2839,22 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     if (!again || !mounted || url != _pageUrl) return;
     await _startTranslating(quiet: true);
   }
+
+  Widget _pickRegionBar() => Material(
+    color: Theme.of(context).colorScheme.primaryContainer,
+    borderRadius: BorderRadius.circular(20),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 4, 0),
+      child: Row(
+        children: [
+          const Icon(Icons.highlight_alt, size: 18),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('Kéo để khoanh, hoặc chạm một đoạn')),
+          TextButton(onPressed: _cancelPickRegion, child: const Text('Huỷ')),
+        ],
+      ),
+    ),
+  );
 
   Widget _translateBar() {
     final tr = _pageTr;
@@ -2837,6 +2880,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                             ? 'Đang dịch trang… $busy câu'
                             : tr.lastError.isNotEmpty
                             ? 'Dịch trang lỗi: ${tr.lastError}'
+                            : _regionOnly
+                            ? 'Đã dịch vùng đã chọn'
                             : 'Đã dịch trang sang tiếng Việt',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -2844,6 +2889,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                       ),
                     ),
             ),
+            if (_regionOnly)
+              IconButton(
+                tooltip: 'Dịch thêm vùng khác',
+                icon: const Icon(Icons.highlight_alt, size: 18),
+                onPressed: _pickRegion,
+              ),
             TextButton(
               onPressed: _toggleOriginal,
               child: Text(_showOriginal ? 'Bản dịch' : 'Bản gốc'),
@@ -2879,7 +2930,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       borderRadius: BorderRadius.circular(20),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => showSessionProgress(context, s, title: work.title),
+        onTap: () => showWorkSheet(context, s, title: work.title),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(6, 2, 12, 2),
           child: Row(
@@ -2941,7 +2992,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 tooltip: 'Kiểu phụ đề',
                 color: Colors.white,
                 icon: const Icon(Icons.text_fields, size: 20),
-                onPressed: () => showSubtitleStyle(context),
+                onPressed: () => showSubtitleStyle(
+                        context,
+                        onShift: _fileCues == null ? null : _shiftFileCues,
+                      ),
               ),
             IconButton(
               tooltip: 'Phụ đề',
@@ -2991,6 +3045,54 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   /// Clears cache, cookies and site storage: the cure for pages stuck on
   /// a broken copy or an endless "checking your browser".
+  /// What is set once, out of the everyday menu.
+  Future<void> _showWebSettings() => showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile(
+                value: appSettings.adBlock,
+                onChanged: (_) => _toggleAdBlock(),
+                title: const Text('Chặn quảng cáo'),
+              ),
+              SwitchListTile(
+                value: appSettings.blockRedirects,
+                onChanged: (_) => _toggleBlockRedirects(),
+                title: const Text('Chặn tự chuyển trang'),
+              ),
+              SwitchListTile(
+                value: appSettings.backgroundLinks,
+                onChanged: appSettings.setBackgroundLinks,
+                title: const Text('Mở cửa sổ mới ở tab chạy nền'),
+                subtitle: const Text('Tắt: mở ngay trong tab hiện tại'),
+              ),
+              SwitchListTile(
+                value: appSettings.bottomNotifications,
+                onChanged: (_) => toggleBottomNotifications(this.context),
+                title: const Text('Thông báo nổi ở dưới'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('Xoá dữ liệu web…'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  _clearWebData();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
   Future<void> _clearWebData() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -3159,28 +3261,25 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   : Colors.orange,
             ),
             onSelected: (v) => switch (v) {
-              'currentLinks' => appSettings.setBackgroundLinks(false),
-              'backgroundLinks' => appSettings.setBackgroundLinks(true),
-              'adblock' => _toggleAdBlock(),
-              'blockRedirects' => _toggleBlockRedirects(),
-              'bottomNotifications' => toggleBottomNotifications(context),
-              'home' => _go(kHomePage),
-              'save' => _toggleBookmark(),
-              'bookmarks' => _openBookmarks(),
-              'capturePicture' => _captureThumbnail(),
-              'bookmarkPicture' => editStoredPicture(
-                context,
-                _pageUrl,
-                capture: _captureRegion,
-              ),
-              'clear' => _clearWebData(),
+              'capturePicture' =>
+                _bookmarked
+                    ? editStoredPicture(
+                        context,
+                        _pageUrl,
+                        capture: _captureRegion,
+                      )
+                    : _captureThumbnail(),
+              'settings' => _showWebSettings(),
               'newtab' => widget.onNewTab(),
               'duplicate' => widget.onNewTab(url: _pageUrl),
               'history' => _showHistory(),
               'reload' => _web?.reload(),
               'panel' => setState(() => _panelHidden = !_panelHidden),
               'translatePage' =>
-                _translating ? _stopTranslating() : _startTranslating(),
+                _translating && !_regionOnly
+                    ? _stopTranslating()
+                    : _startTranslating(),
+              'translateRegion' => _pickRegion(),
               _ => null,
             },
             itemBuilder: (_) => [
@@ -3198,17 +3297,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   title: Text('Mở trang này trong tab mới'),
                 ),
               ),
-              if (_bookmarked)
-                const PopupMenuItem(
-                  value: 'bookmarkPicture',
-                  child: Text('Đổi ảnh trang đã lưu…'),
-                ),
               if (_pageUrl.startsWith('http'))
                 const PopupMenuItem(
                   value: 'capturePicture',
                   child: ListTile(
                     leading: Icon(Icons.crop),
-                    title: Text('Chụp ảnh đại diện…'),
+                    title: Text('Ảnh đại diện của trang…'),
                   ),
                 ),
               const PopupMenuItem(
@@ -3240,85 +3334,32 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 value: 'translatePage',
                 child: ListTile(
                   leading: Icon(
-                    _translating ? Icons.translate : Icons.g_translate,
+                    _translating && !_regionOnly
+                        ? Icons.translate
+                        : Icons.g_translate,
                   ),
                   title: Text(
-                    _translating ? 'Tắt dịch trang' : 'Dịch cả trang',
+                    _translating && !_regionOnly
+                        ? 'Tắt dịch trang'
+                        : 'Dịch cả trang',
                   ),
                 ),
               ),
-              const PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'save',
-                child: ListTile(
-                  leading: Icon(
-                    _bookmarked ? Icons.star : Icons.star_border,
-                    color: _bookmarked ? Colors.amber : null,
-                  ),
-                  title: Text(
-                    _bookmarked ? 'Bỏ lưu trang này' : 'Lưu trang này',
+              if (_pageUrl.startsWith('http') && (!_translating || _regionOnly))
+                PopupMenuItem(
+                  value: 'translateRegion',
+                  child: ListTile(
+                    leading: const Icon(Icons.highlight_alt),
+                    title: Text(
+                      _regionOnly ? 'Dịch thêm vùng khác…' : 'Dịch một vùng…',
+                    ),
                   ),
                 ),
-              ),
               const PopupMenuItem(
-                value: 'bookmarks',
+                value: 'settings',
                 child: ListTile(
-                  leading: Icon(Icons.bookmarks_outlined),
-                  title: Text('Trang đã lưu…'),
-                ),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                enabled: false,
-                child: Text('Liên kết mở cửa sổ mới'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'currentLinks',
-                checked: !appSettings.backgroundLinks,
-                child: const Text('Tab hiện tại'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'backgroundLinks',
-                checked: appSettings.backgroundLinks,
-                child: const Text('Tab mới (chạy nền)'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'adblock',
-                checked: appSettings.adBlock,
-                child: const Text('Chặn quảng cáo'),
-              ),
-              CheckedPopupMenuItem(
-                value: 'blockRedirects',
-                checked: appSettings.blockRedirects,
-                child: const Text('Chặn tự chuyển trang'),
-              ),
-              PopupMenuItem(
-                value: 'bottomNotifications',
-                child: ListTile(
-                  leading: Icon(
-                    appSettings.bottomNotifications
-                        ? Icons.notifications_active_outlined
-                        : Icons.notifications_off_outlined,
-                  ),
-                  title: Text(
-                    appSettings.bottomNotifications
-                        ? 'Tắt thông báo nổi ở dưới'
-                        : 'Bật thông báo nổi ở dưới',
-                  ),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'home',
-                child: ListTile(
-                  leading: Icon(Icons.home_outlined),
-                  title: Text('Về trang Google'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'clear',
-                child: ListTile(
-                  leading: Icon(Icons.cleaning_services_outlined),
-                  title: Text('Xoá dữ liệu web'),
+                  leading: Icon(Icons.tune),
+                  title: Text('Cài đặt duyệt web…'),
                 ),
               ),
             ],
@@ -3335,7 +3376,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final style = theme.textTheme.labelSmall;
     return [
       const SizedBox(height: 4),
-      SubtitlePipelineProgress(session: session),
       Text(
         '${subtitleProgressLabel(covered: session.covered, duration: video.duration, whole: whole)}'
         ' · ${session.cues.length} dòng',
@@ -3354,8 +3394,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           height: 5,
         ),
       ],
-      Text(session.stage, style: style),
-      Text(session.languageNotice, style: style),
     ];
   }
 
@@ -3420,7 +3458,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall,
                         ),
-                        if (session != null) ..._progress(session, video),
+                        if (session != null)
+                          InkWell(
+                            onTap: () => showWorkSheet(
+                              context,
+                              session,
+                              title: widget.tab.label,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: _progress(session, video),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -3512,22 +3561,11 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                       'library' => _useFromLibrary(),
                       'player' => _openInPlayer(),
                       'remove' => _stopSubtitles(),
-                      'prefer' when session != null =>
-                        session.preferred = !session.preferred,
-                      'details' when session != null => showSessionDetails(
+                      'details' when session != null => showWorkSheet(
                         context,
                         session,
                       ),
-                      'summary' when session != null =>
-                        showLiveFilmSummarySheet(
-                          context,
-                          session,
-                          title: widget.tab.label,
-                        ),
-                      'earlier' => _shiftFileCues(-0.5),
-                      'whole' => appSettings.setSubWhole(true),
-                      'follow' => appSettings.setSubWhole(false),
-                      'later' => _shiftFileCues(0.5),
+                      'whole' => appSettings.setSubWhole(!appSettings.subWhole),
                       _ => null,
                     },
                     itemBuilder: (_) => [
@@ -3536,16 +3574,23 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                           value: 'picture',
                           child: Text('Đổi ảnh phụ đề…'),
                         ),
-                      const PopupMenuItem(
-                        value: 'audio',
-                        child: Text('Âm thanh lưu riêng…'),
-                      ),
-                      if (active)
+                      // While being made, all of these are in one sheet.
+                      if (session != null)
+                        const PopupMenuItem(
+                          value: 'details',
+                          child: Text('Tiến trình, tóm tắt, câu thoại…'),
+                        )
+                      else
+                        const PopupMenuItem(
+                          value: 'audio',
+                          child: Text('Âm thanh lưu riêng…'),
+                        ),
+                      if (fileCues != null)
                         const PopupMenuItem(
                           value: 'language',
                           child: Text('Ngôn ngữ của video…'),
                         ),
-                      if (active)
+                      if (fileCues != null)
                         const PopupMenuItem(
                           value: 'revise',
                           child: Text('Yêu cầu dịch lại…'),
@@ -3562,45 +3607,14 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                         value: 'library',
                         child: Text('Dùng phụ đề từ kho…'),
                       ),
-                      if (fileCues != null) ...[
-                        const PopupMenuItem(
-                          value: 'earlier',
-                          child: Text('Phụ đề sớm hơn 0,5 giây'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'later',
-                          child: Text('Phụ đề muộn hơn 0,5 giây'),
-                        ),
-                      ],
-                      if (video.playable && fileCues == null) ...[
-                        const PopupMenuDivider(),
+                      if (video.playable && fileCues == null)
                         CheckedPopupMenuItem(
                           value: 'whole',
                           checked: appSettings.subWhole,
-                          child: const Text('Làm hết cả phim'),
+                          child: const Text(
+                            'Làm hết cả phim (tắt: chỉ trước chỗ xem)',
+                          ),
                         ),
-                        CheckedPopupMenuItem(
-                          value: 'follow',
-                          checked: !appSettings.subWhole,
-                          child: const Text('Chỉ làm trước chỗ đang xem'),
-                        ),
-                      ],
-                      if (session != null)
-                        CheckedPopupMenuItem(
-                          value: 'prefer',
-                          checked: session.preferred,
-                          child: const Text('Ưu tiên phim này'),
-                        ),
-                      if (session != null) ...[
-                        const PopupMenuItem(
-                          value: 'summary',
-                          child: Text('Xem tóm tắt'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'details',
-                          child: Text('Chi tiết phụ đề'),
-                        ),
-                      ],
                       if (video.playable)
                         const PopupMenuItem(
                           value: 'player',
@@ -3621,7 +3635,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                     IconButton(
                       tooltip: 'Kiểu phụ đề',
                       icon: const Icon(Icons.text_fields, size: 20),
-                      onPressed: () => showSubtitleStyle(context),
+                      onPressed: () => showSubtitleStyle(
+                        context,
+                        onShift: _fileCues == null ? null : _shiftFileCues,
+                      ),
                     ),
                   // Making subtitles: stop (keeping the lines) or carry on.
                   if (session != null)

@@ -81,7 +81,7 @@ void main() {
     expect(find.text('Hidden notice'), findsNothing);
   });
 
-  testWidgets('SubtitleLibraryScreen toolbar includes 1-tap bell toggle', (tester) async {
+  testWidgets('SubtitleLibraryScreen menu turns the floating notices on', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: SubtitleLibraryScreen(
@@ -96,11 +96,11 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byIcon(Icons.notifications_off_outlined), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.notifications_off_outlined));
+    await tester.tap(find.byTooltip('Tuỳ chọn kho'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đang tắt'), findsOneWidget);
+    await tester.tap(find.text('Thông báo nổi ở dưới'));
     await tester.pump();
-
     expect(appSettings.bottomNotifications, isTrue);
-    expect(find.byIcon(Icons.notifications_active_outlined), findsOneWidget);
   });
 }
