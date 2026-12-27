@@ -995,34 +995,52 @@ class SubtitleStore {
   static Future<void> save(SavedSubs subs, {int? ifEpoch}) =>
       _serial(subs.id, () async {
         if (ifEpoch != null && ifEpoch != epochOf(subs.id)) return;
-        final file = await _file(subs.id);
-        final tmp = File('${file.path}.${pid}_${_tmpCounter++}.tmp');
-        try {
-          await tmp.writeAsBytes(
-            gzip.encode(utf8.encode(jsonEncode(subs.toJson()))),
-            flush: true,
-          );
-          for (var attempt = 0; ; attempt++) {
-            try {
-              await tmp.rename(file.path);
-              break;
-            } on FileSystemException {
-              if (!Platform.isWindows || attempt >= 5) rethrow;
-              await Future<void>.delayed(
-                Duration(milliseconds: 10 * (attempt + 1)),
-              );
-            }
-          }
-        } catch (_) {
-          if (await tmp.exists()) await tmp.delete();
-          rethrow;
-        }
-        final old = await _oldFile(subs.id);
-        if (await old.exists()) await old.delete();
-        final info = SubsInfo.of(subs);
-        await _writeInfo(file, info);
-        _changed(id: subs.id, info: info, dir: p.dirname(file.path));
+        await _saveEntry(subs);
       });
+
+  static Future<void> updateTags(
+    String id,
+    List<String> Function(List<String>) transform, {
+    int? ifEpoch,
+  }) => _serial(id, () async {
+    if (ifEpoch != null && ifEpoch != epochOf(id)) return;
+    final current = await load(id);
+    if (current == null) return;
+    final tags = transform(current.tags);
+    if (!listEquals(current.tags, tags)) {
+      await _saveEntry(current.withTags(tags));
+    }
+  });
+
+  static Future<void> _saveEntry(SavedSubs subs) async {
+    final file = await _file(subs.id);
+    final tmp = File('${file.path}.${pid}_${_tmpCounter++}.tmp');
+    try {
+      await tmp.writeAsBytes(
+        gzip.encode(utf8.encode(jsonEncode(subs.toJson()))),
+        flush: true,
+      );
+      for (var attempt = 0; ; attempt++) {
+        try {
+          await tmp.rename(file.path);
+          break;
+        } on FileSystemException {
+          if (!Platform.isWindows || attempt >= 5) rethrow;
+          await Future<void>.delayed(
+            Duration(milliseconds: 10 * (attempt + 1)),
+          );
+        }
+      }
+    } catch (_) {
+      if (await tmp.exists()) await tmp.delete();
+      rethrow;
+    }
+    final old = await _oldFile(subs.id);
+    if (await old.exists()) await old.delete();
+    final info = SubsInfo.of(subs);
+    await _writeInfo(file, info);
+    _changed(id: subs.id, info: info, dir: p.dirname(file.path));
+  }
 
   /// Tells the lists, and keeps the ready-made list current: an autosave
   /// changes one film, the others need not be looked at again.
@@ -1427,6 +1445,17 @@ class SessionSaver {
   Future<void> _pending = Future.value();
   Future<void> save() {
     final saving = _pending.then((_) => _save());
+    _pending = saving.catchError((Object _) {});
+    return saving;
+  }
+
+  Future<void> updateTags(List<String> Function(List<String>) transform) {
+    final saving = _pending.then((_) async {
+      await SubtitleStore.updateTags(id, transform, ifEpoch: _epoch);
+      if (SubtitleStore.epochOf(id) == _epoch) {
+        session.editTags(transform(session.tags));
+      }
+    });
     _pending = saving.catchError((Object _) {});
     return saving;
   }

@@ -435,6 +435,90 @@ class _BatchTagEditDialogState extends State<BatchTagEditDialog> {
   }
 }
 
+/// Picks existing tags to remove from the selected films.
+class BatchTagRemoveDialog extends StatefulWidget {
+  const BatchTagRemoveDialog({super.key, required this.tags});
+
+  final Map<String, String> tags;
+
+  @override
+  State<BatchTagRemoveDialog> createState() => _BatchTagRemoveDialogState();
+}
+
+class _BatchTagRemoveDialogState extends State<BatchTagRemoveDialog> {
+  final _picked = <String>{};
+  late final _tags = widget.tags.entries.toList()
+    ..sort(
+      (a, b) => foldFilmSearch(a.value).compareTo(foldFilmSearch(b.value)),
+    );
+
+  @override
+  Widget build(BuildContext context) {
+    final allPicked = _picked.length == _tags.length;
+    return AlertDialog(
+      title: const Text('Xoá tag của các mục đã chọn'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() {
+                  _picked.clear();
+                  if (!allPicked) _picked.addAll(widget.tags.keys);
+                }),
+                icon: Icon(allPicked ? Icons.deselect : Icons.select_all),
+                label: Text(
+                  allPicked ? 'Bỏ chọn tất cả tag' : 'Chọn tất cả tag',
+                ),
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: _tags.length,
+                itemBuilder: (context, index) {
+                  final tag = _tags[index];
+                  return CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    title: Text(tag.value),
+                    value: _picked.contains(tag.key),
+                    onChanged: (on) => setState(() {
+                      if (on == true) {
+                        _picked.add(tag.key);
+                      } else {
+                        _picked.remove(tag.key);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Huỷ'),
+        ),
+        FilledButton(
+          onPressed: _picked.isEmpty
+              ? null
+              : () => Navigator.pop(context, Set<String>.of(_picked)),
+          child: Text(
+            _picked.isEmpty ? 'Xoá tag' : 'Xoá ${_picked.length} tag',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// How the AI should describe films again.
 typedef RetitleChoice = ({
   bool tagsOnly,

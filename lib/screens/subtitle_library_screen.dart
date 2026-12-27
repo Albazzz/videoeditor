@@ -1874,6 +1874,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (!_picked.remove(id)) _picked.add(id);
   });
 
+  void _selectAllVisible() => setState(() {
+    if (_searchDebounce?.isActive ?? false) {
+      _searchDebounce?.cancel();
+      _query = _search.text;
+      _recomputeVisibleEntries();
+    }
+    _showSuggestions = false;
+    _picked
+      ..clear()
+      ..addAll(_visibleEntries.map((e) => e.id));
+  });
+
   Future<void> _manyAction(String action) async {
     final chosen = _pickedEntries;
     final saved = _pickedBookmarks;
@@ -3499,26 +3511,60 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       context: context,
       builder: (_) => BatchTagEditDialog(existingTags: existingTags),
     );
-    if (delta == null || delta.isEmpty) return;
-    final applyDelta = delta.apply;
+    if (delta == null || delta.isEmpty || !mounted) return;
+    await _applyBatchTags(chosen, saved, delta.apply);
+  }
 
-    for (final s in chosen) {
-      final latest = await SubtitleStore.load(s.id);
-      if (latest == null) continue;
-      final next = applyDelta(latest.tags);
-      await SubtitleStore.save(latest.withTags(next));
-      ActiveWork.find(s.id)?.session.editTags(next);
+  Future<void> _removeBatchTags(
+    List<SubsInfo> chosen,
+    List<Bookmark> saved,
+  ) async {
+    final tags = {
+      for (final t in [
+        ...saved.expand((b) => b.tags),
+        ...chosen.expand((s) => s.tags),
+      ])
+        filmTagKey(t): _tagFilterLabel(t),
+    }..remove('');
+    if (tags.isEmpty) return;
+    final removed = await showDialog<Set<String>>(
+      context: context,
+      builder: (_) => BatchTagRemoveDialog(tags: tags),
+    );
+    if (removed == null || !mounted) return;
+    await _applyBatchTags(
+      chosen,
+      saved,
+      (current) => [
+        for (final t in current)
+          if (!removed.contains(filmTagKey(t))) t,
+      ],
+    );
+  }
+
+  Future<void> _applyBatchTags(
+    List<SubsInfo> chosen,
+    List<Bookmark> saved,
+    List<String> Function(List<String>) transform,
+  ) async {
+    try {
+      for (final s in chosen) {
+        final active = ActiveWork.find(s.id);
+        final saver = active?.saver;
+        if (saver != null) {
+          await saver.updateTags(transform);
+        } else {
+          await SubtitleStore.updateTags(s.id, transform);
+          final session = active?.session;
+          if (session != null) session.editTags(transform(session.tags));
+        }
+      }
+      await Bookmarks.updateTagsMany(saved.map((b) => b.url), transform);
+      if (mounted) setState(_clearSelection);
+    } catch (e) {
+      if (mounted) toast(context, 'Chưa cập nhật được hết tag. $e');
     }
-    if (saved.isNotEmpty) {
-      await Bookmarks.updateTagsMany(
-        saved.map((b) => b.url),
-        applyDelta,
-      );
-    }
-    if (mounted) {
-      setState(_clearSelection);
-      await _reload(includeVideos: false);
-    }
+    if (mounted) await _reload(includeVideos: false);
   }
 
   Future<void> _editVideoLinkFor({
@@ -4072,6 +4118,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               icon: Icons.label_outline,
               onTap: () => _manyAction('tags'),
             ),
+            if (chosen.any((s) => s.tags.isNotEmpty) ||
+                saved.any((b) => b.tags.isNotEmpty))
+              GroupedActionItem(
+                label: 'Xoá tag…',
+                icon: Icons.label_off_outlined,
+                onTap: () => _removeBatchTags(chosen, saved),
+              ),
             if (chosen.any((s) => s.lines > 0))
               GroupedActionItem(
                 label: 'Làm lại toàn bộ tag',
@@ -4243,6 +4296,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   PreferredSizeWidget _appBar(List<SubsInfo>? web) {
     if (_picking) {
       final chosen = _pickedEntries;
+      final saved = _pickedBookmarks;
+      final hasTags =
+          chosen.any((s) => s.tags.isNotEmpty) ||
+          saved.any((b) => b.tags.isNotEmpty);
       final canResume = chosen.any(
         (s) =>
             s.page.startsWith('http') &&
@@ -4254,15 +4311,28 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         context,
         count: _picked.length,
         onDone: () => setState(_clearSelection),
-        onAll: () =>
-            setState(() => _picked.addAll(_visibleEntries.map((e) => e.id))),
+        onAll: _picked.isEmpty ? null : _selectAllVisible,
         actions: [
-          if (chosen.isNotEmpty || _pickedBookmarks.isNotEmpty)
+          if (_picked.isEmpty)
+            Tooltip(
+              message: 'Chọn tất cả',
+              child: TextButton.icon(
+                onPressed: _selectAllVisible,
+                icon: const Icon(Icons.select_all),
+                label: const Text('Chọn tất cả'),
+              ),
+            ),
+          if (!running && hasTags)
+            IconButton(
+              tooltip: 'Xoá tag',
+              icon: const Icon(Icons.label_off_outlined),
+              onPressed: () => _removeBatchTags(chosen, saved),
+            ),
+          if (chosen.isNotEmpty || saved.isNotEmpty)
             IconButton(
               tooltip: 'Làm lại nhanh',
               icon: const Icon(Icons.replay),
-              onPressed: () =>
-                  _openQuickRedoSheet(chosen, saved: _pickedBookmarks),
+              onPressed: () => _openQuickRedoSheet(chosen, saved: saved),
             ),
           if (canResume)
             IconButton(

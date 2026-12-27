@@ -221,6 +221,87 @@ void main() {
     expect(find.text('ABC-122 - Phim Ba'), findsNothing);
   });
 
+  testWidgets('select all matches the current search and removes chosen tags', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const firstPage = 'https://phim.example/selected';
+    const otherPage = 'https://phim.example/other';
+    await tester.runAsync(() async {
+      await Bookmarks.add(firstPage, 'Nhóm Alpha');
+      await Bookmarks.update(firstPage, tags: ['Comedy', 'Yuna']);
+      await Bookmarks.add(otherPage, 'Nhóm Beta');
+      await Bookmarks.update(otherPage, tags: ['Hài']);
+      await SubtitleStore.save(
+        makeSub(
+          id: 'selected-sub',
+          title: 'Nhóm Alpha',
+          page: firstPage,
+          tags: ['Hài', 'Yuna'],
+        ),
+      );
+      await SubtitleStore.save(
+        makeSub(
+          id: 'selected-file',
+          title: 'Nhóm Alpha - file nhập',
+          page: 'file:sample.srt',
+          tags: ['Hài'],
+        ),
+      );
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SubtitleLibraryScreen(
+          source: SubtitleLibrarySource(
+            loadAudio: () async => const [],
+            loadVideos: ({required bool hidden}) async => const [],
+            loadThumbDir: () async => root,
+          ),
+        ),
+      ),
+    );
+    await waitFor(tester, find.text('Nhóm Alpha'));
+
+    await tester.tap(find.byTooltip('Chọn nhiều'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn 0'), findsOneWidget);
+    await tester.tap(find.byTooltip('Chọn tất cả'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn 3'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, 'Alpha');
+    await settle(tester);
+    await tester.tap(find.byTooltip('Chọn tất cả'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Xoá tag'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chọn tất cả tag'));
+    await tester.pumpAndSettle();
+    expect(find.text('Xoá 2 tag'), findsOneWidget);
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Yuna'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xoá 1 tag'));
+    await waitFor(tester, find.byTooltip('Chọn nhiều'));
+
+    final bookmarks = (await tester.runAsync(Bookmarks.load))!;
+    expect(bookmarks.firstWhere((b) => b.url == firstPage).tags, ['Yuna']);
+    expect(bookmarks.firstWhere((b) => b.url == otherPage).tags, ['Hài']);
+    final sub = (await tester.runAsync(
+      () => SubtitleStore.load('selected-sub'),
+    ))!;
+    expect(sub.tags, ['Yuna']);
+    expect(sub.excludedTagKeys, contains('hài'));
+    expect(sub.cues.single.text, 'Xin chào');
+    final imported = (await tester.runAsync(
+      () => SubtitleStore.load('selected-file'),
+    ))!;
+    expect(imported.tags, isEmpty);
+    expect(imported.cues.single.text, 'Xin chào');
+  });
+
   testWidgets('manual tag edit and edit video link update Bookmark + SavedSubs + thumb key', (
     tester,
   ) async {
