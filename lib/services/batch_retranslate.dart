@@ -340,7 +340,9 @@ class BatchRetranslate {
           });
         };
         try {
-          final summaryTitle = saved.title;
+          final summaryTitle = saved.pageTitle.isNotEmpty
+              ? saved.pageTitle
+              : saved.title;
           final text = (await summarizer.summarize(
             summaryTitle,
             saved.metadataDescription,
@@ -359,10 +361,27 @@ class BatchRetranslate {
           if (text.isNotEmpty) {
             final meta = parseFilmSummaryMetadata(
               text,
-              fallbackTitle: '${saved.title}\n${saved.pageTitle}',
+              fallbackTitle: '${saved.pageTitle}\n${saved.title}',
               description: saved.pageDescription,
             );
-            if (tagsOnly && !meta.tagged) return 'AI không trả về tag nào';
+            if (tagsOnly && !meta.hasTagFields) {
+              AppLog.i(
+                'dịch lại',
+                'Phản hồi AI thiếu các trường tag (${text.length} ký tự)',
+              );
+              return 'AI không trả về tag theo định dạng yêu cầu';
+            }
+            if (tagsOnly && !meta.tagged) return null;
+            if (metadataOnly &&
+                !meta.hasTagFields &&
+                !meta.tagged &&
+                meta.suggestedTitle.isEmpty) {
+              AppLog.i(
+                'dịch lại',
+                'Phản hồi AI thiếu tiêu đề và trường tag (${text.length} ký tự)',
+              );
+              return 'AI không trả về tiêu đề hoặc tag theo định dạng yêu cầu';
+            }
             context = meta.filmContext;
             if (isStoreEntry) {
               await saveAiMetadata(
@@ -380,7 +399,9 @@ class BatchRetranslate {
                 item,
                 rawCues,
                 language: saved.language,
-                filmContext: tagsOnly ? saved.filmContext : meta.filmContext,
+                filmContext: tagsOnly || context.isEmpty
+                    ? saved.filmContext
+                    : context,
                 tags: meta.tagsFor(saved.tags, replace: replaceTags),
               );
               await saveAiMetadata(
@@ -390,9 +411,6 @@ class BatchRetranslate {
                 tagsOnly: tagsOnly,
                 isCancelled: () => task.cancelled,
               );
-            }
-            if (metadataOnly && !meta.tagged) {
-              return 'AI không trả về tag hoặc thể loại';
             }
           }
         } catch (e) {
@@ -404,7 +422,7 @@ class BatchRetranslate {
           await summarizer.dispose();
         }
       }
-      if (context.isEmpty && (requireSummary || metadataOnly)) {
+      if (context.isEmpty && requireSummary && !metadataOnly) {
         return 'tóm tắt trống';
       }
     }

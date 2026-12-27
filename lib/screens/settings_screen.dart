@@ -291,7 +291,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 value: appSettings.bottomNotifications,
                 onChanged: (v) {
                   appSettings.setBottomNotifications(v);
-                  if (!v) ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+                  if (!v) {
+                    ScaffoldMessenger.maybeOf(context)
+                      ?..clearSnackBars()
+                      ..removeCurrentSnackBar();
+                  }
                   setState(() {});
                 },
               ),

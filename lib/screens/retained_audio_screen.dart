@@ -114,6 +114,7 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
     try {
       // Re-read after confirmation: another view may have started a writer.
       await ActiveWork.stop(ActiveWork.find(audio.videoId)?.session);
+      await ActiveWork.waitForAudio(audio.videoId);
       await store.deleteConfirmed(audio.videoId);
       if (mounted) toast(context, 'Đã xóa âm thanh sau xác nhận');
       await _load();
@@ -144,6 +145,7 @@ class _RetainedAudioScreenState extends State<RetainedAudioScreen> {
     try {
       for (final a in chosen) {
         await ActiveWork.stop(ActiveWork.find(a.videoId)?.session);
+        await ActiveWork.waitForAudio(a.videoId);
         await store.deleteConfirmed(a.videoId);
       }
       if (mounted) toast(context, 'Đã xóa ${chosen.length} âm thanh');

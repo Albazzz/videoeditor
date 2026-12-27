@@ -88,17 +88,41 @@ void main() {
             body: MediaBrowser(
               screen: 'saved',
               fitCardHeight: true,
-              rows: MediaRows()..card(() => const SavedThumbnailCard(
-                key: cardKey,
-                picture: SizedBox(),
-                picking: false,
-                selected: false,
-                onTap: null,
-                onLongPress: null,
-                badge: 'Đủ cả phim',
-                duration: '16:37',
-                child: ListTile(title: Text('Tên phim'), subtitle: Text('Có phụ đề')),
-              )),
+              rows: MediaRows()
+                ..card(
+                  () => const SavedThumbnailCard(
+                    key: cardKey,
+                    picture: SizedBox(),
+                    picking: false,
+                    selected: false,
+                    onTap: null,
+                    onLongPress: null,
+                    badge: 'Đủ cả phim',
+                    duration: '16:37',
+                    child: ListTile(
+                      title: Text('Tên phim'),
+                      subtitle: Text('Có phụ đề'),
+                    ),
+                  ),
+                )
+                ..card(
+                  () => const SavedThumbnailCard(
+                    key: ValueKey('long-title-film'),
+                    picture: SizedBox(),
+                    picking: false,
+                    selected: false,
+                    onTap: null,
+                    onLongPress: null,
+                    progress: 0.5,
+                    child: ListTile(
+                      title: Text(
+                        'Tiêu đề phim dài đủ để xuống dòng',
+                        maxLines: 2,
+                      ),
+                      subtitle: Text('Chưa có phụ đề'),
+                    ),
+                  ),
+                ),
             ),
           ),
         ),
@@ -106,6 +130,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getSize(find.byKey(cardKey)).height, lessThan(130));
       expect(find.text('Có phụ đề'), findsOneWidget);
+      final longCard = find.byKey(const ValueKey('long-title-film'));
+      expect(
+        tester.getSize(find.byKey(cardKey)).height,
+        tester.getSize(longCard).height,
+      );
+      expect(
+        tester.getTopLeft(find.text('Có phụ đề')).dy,
+        closeTo(tester.getTopLeft(find.text('Chưa có phụ đề')).dy, 1),
+      );
     },
   );
 

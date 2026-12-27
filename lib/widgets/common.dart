@@ -2,33 +2,25 @@ import 'package:flutter/material.dart';
 
 import '../models/cue.dart';
 import '../services/app_settings.dart';
+import '../services/app_log.dart';
 import '../services/model_store.dart';
 import '../services/subtitle_store.dart';
 
 void toast(BuildContext context, String message, {bool important = false}) {
-  final isError =
-      important ||
-      message.contains('Lỗi') ||
-      message.contains('lỗi') ||
-      message.contains('Không ') ||
-      message.contains('Chưa ') ||
-      message.contains('thất bại');
-  if (!isError && !appSettings.bottomNotifications) return;
-  showAppSnackBar(context, SnackBar(content: Text(message)), important: isError);
+  if (important) AppLog.e('giao diện', message);
+  showAppSnackBar(context, SnackBar(content: Text(message)));
 }
 
 void toastError(BuildContext context, String message) =>
     toast(context, message, important: true);
 
-/// Shows a floating bottom [SnackBar]. Non-error notifications obey
-/// [AppSettings.bottomNotifications]; important error banners still show.
+/// Shows a bottom [SnackBar] when notifications are enabled.
 void showAppSnackBar(
   BuildContext context,
   SnackBar snackBar, {
   bool replace = true,
-  bool important = false,
 }) {
-  if (!important && !appSettings.bottomNotifications) return;
+  if (!appSettings.bottomNotifications) return;
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
   if (replace) messenger.hideCurrentSnackBar();
@@ -42,6 +34,7 @@ void toggleBottomNotifications(BuildContext context) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (!next) {
     messenger?.clearSnackBars();
+    messenger?.removeCurrentSnackBar();
   } else {
     showAppSnackBar(
       context,

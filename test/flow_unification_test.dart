@@ -589,9 +589,9 @@ void main() {
     );
   });
 
-  group('U2 + B12: Cài đặt Cơ bản/Nâng cao và luôn hiện lỗi', () {
+  group('Cài đặt Cơ bản/Nâng cao và thông báo dưới', () {
     testWidgets(
-      'SettingsScreen chia Cơ bản & Nâng cao; toastError vẫn hiện khi tắt bottomNotifications',
+      'SettingsScreen chia Cơ bản & Nâng cao và tắt cả thông báo lỗi dưới',
       (tester) async {
         await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
         await tester.pumpAndSettle();
@@ -612,7 +612,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Làm phụ đề song song'), findsOneWidget);
 
-        // B12 + U2: Lỗi quan trọng luôn hiển thị dù bottomNotifications đang tắt.
         appSettings.setBottomNotifications(false);
         await tester.pumpWidget(
           MaterialApp(
@@ -628,7 +627,7 @@ void main() {
         );
         await tester.tap(find.text('BaoLoi'));
         await tester.pump();
-        expect(find.text('Lỗi kết nối thử nghiệm'), findsOneWidget);
+        expect(find.text('Lỗi kết nối thử nghiệm'), findsNothing);
       },
     );
   });

@@ -237,7 +237,7 @@ void main() {
       final text = switch (model) {
         'context-model' =>
           'Tiêu đề: Tiêu đề cũ\nThể loại: Hài\n2. Một chuyến đi.',
-        'title-model' => 'Tiêu đề: Tiêu đề mới',
+        'title-model' => 'Tiêu đề: Tiêu đề mới\nDiễn viên: Yuna',
         'tags-model' => 'Tags: ABC\nDiễn viên: \nThể loại: Hành động',
         _ => throw StateError('Unexpected model $model'),
       };
@@ -256,12 +256,16 @@ void main() {
     });
     final t = Translator.createSummarizer(client: client)!;
     addTearDown(t.dispose);
-    final raw = await t.summarize('ABC-123', '', [
+    final raw = await t.summarize('ABC-123', 'Thông tin phim có Yuna', [
       'Lời thoại',
     ], includeMetadata: true);
-    final meta = parseFilmSummaryMetadata(raw, fallbackTitle: 'ABC-123');
-    expect(meta.suggestedTitle, 'Tiêu đề mới');
-    expect(meta.suggestedTags, ['ABC', 'Hành động']);
+    final meta = parseFilmSummaryMetadata(
+      raw,
+      fallbackTitle: 'ABC-123',
+      description: 'Thông tin phim có Yuna',
+    );
+    expect(meta.suggestedTitle, 'ABC-123 - Tiêu đề mới - Yuna');
+    expect(meta.suggestedTags, ['ABC', 'Hành động', 'Yuna']);
     expect(meta.filmContext, contains('Một chuyến đi'));
     expect(requests, [
       ('openrouter.ai', 'context-model'),

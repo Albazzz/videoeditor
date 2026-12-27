@@ -169,23 +169,25 @@ class _MediaBrowserState extends State<MediaBrowser> {
                         padding: EdgeInsets.only(
                           bottom: (row + 1) * cols < length ? 10 : 0,
                         ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (var col = 0; col < cols; col++) ...[
-                              if (col > 0) const SizedBox(width: 10),
-                              Expanded(
-                                child: row * cols + col < length
-                                    ? GridCard(
-                                        child: item(
-                                          context,
-                                          start + row * cols + col,
-                                        ),
-                                      )
-                                    : const SizedBox.shrink(),
-                              ),
+                        child: IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var col = 0; col < cols; col++) ...[
+                                if (col > 0) const SizedBox(width: 10),
+                                Expanded(
+                                  child: row * cols + col < length
+                                      ? GridCard(
+                                          child: item(
+                                            context,
+                                            start + row * cols + col,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     )

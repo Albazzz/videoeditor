@@ -342,6 +342,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   bool _appliedAdBlock = appSettings.adBlock;
   bool _appliedBlockRedirects = appSettings.blockRedirects;
   bool _loadFailed = false;
+  String? _pageLoadError;
   bool _processTerminated = false;
   int _bgSeq = 0;
   bool _appPaused = false;
@@ -2433,6 +2434,15 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           if (!landscape) _addressBar(),
           if (!landscape && _loading > 0 && _loading < 1)
             LinearProgressIndicator(value: _loading, minHeight: 2),
+          if (_pageLoadError case final String error when !landscape)
+            ListTile(
+              dense: true,
+              title: Text(error),
+              trailing: TextButton(
+                onPressed: () => _web?.reload(),
+                child: const Text('Tải lại'),
+              ),
+            ),
           Expanded(
             child: Stack(
               fit: StackFit.expand,
@@ -2635,7 +2645,10 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       if (_session != null || _fileCues != null) {
         _detachSubtitles();
       }
-      setState(() => _video = null);
+      setState(() {
+        _video = null;
+        _pageLoadError = null;
+      });
       _titleNow = '';
       _onLoadStart('${url ?? ''}');
       widget.onPage(url: url?.toString(), title: '');
@@ -2643,6 +2656,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     onPageCommitVisible: (_, _) => _clearPendingTrust(),
     onLoadStop: (_, url) {
       _clearPendingTrust();
+      if (_pageLoadError != null) return;
       if (widget.active) {
         StartupMetrics.instance.markWebReady(
           tabCount: widget.tabCount,
@@ -2694,23 +2708,24 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         'Không tải được ${AppLog.url('${request.url}')}: '
             '${error.type} ${error.description}',
       );
-      if (mounted && widget.active) {
-        toast(
-          context,
-          'Không tải được trang: ${error.type}. Thử tải lại hoặc kiểm tra mạng.',
-        );
+      if (mounted) {
+        setState(() => _pageLoadError = 'Không kết nối được với trang web');
       }
     },
     onReceivedHttpError: (_, request, response) {
       if (request.isForMainFrame != true) return;
-      if ((response.statusCode ?? 0) >= 400) _loadFailed = true;
+      if ((response.statusCode ?? 0) < 400) return;
+      _loadFailed = true;
+      _slowLoad?.cancel();
       AppLog.e(
         'web',
         'Máy chủ trả lỗi ${response.statusCode} cho '
             '${AppLog.url('${request.url}')}',
       );
-      if (mounted && widget.active) {
-        toast(context, 'Trang web trả lỗi ${response.statusCode}');
+      if (mounted) {
+        setState(
+          () => _pageLoadError = 'Trang web trả lỗi ${response.statusCode}',
+        );
       }
     },
     // iOS kills a page that uses too much memory and leaves it

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'app_identity.dart';
 import 'app_log.dart';
+import 'app_settings.dart';
 import 'film_genres.dart';
 import 'translator.dart';
 import 'video_pipeline.dart';
@@ -63,51 +64,48 @@ const retiredOpenRouterSummaryModels = {
 };
 const kCustomSummaryEngine = 'custom';
 
-/// How the AI names the genres: a film may have several.
 const _genreLine =
-    'Thể loại: <1–5 nhãn đúng với phim, phân tách bằng dấu phẩy; ưu tiên chọn trong: '
-    'Tình cảm, Lãng mạn, Tâm lý, Hài, Hành động, Phiêu lưu, Hình sự, Trinh thám, Bí ẩn, Giật gân, Kinh dị, '
-    'Viễn tưởng, Kỳ ảo, Võ thuật, Kiếm hiệp, Tiên hiệp, Xuyên không, Chiến tranh, Lịch sử, Âm nhạc, Thể thao, '
-    'Hoạt hình, Tài liệu, Người lớn, Hiện đại, Cổ trang, Cung đấu, Gia đình, Công sở, Học đường, Y khoa, '
-    'Pháp đình, Quân đội, Giải trí, Nông thôn, Phim lẻ, Phim bộ, Phim ngắn, Chương trình>';
+    'Thể loại: <comma-separated labels copied exactly from allowed_genres. '
+    'Select every relevant label. Leave blank if none apply. Never invent or rename a genre.>';
 
 const _tagLines =
-    'Tags: <chỉ ghi phần chữ của mã phim có trong dữ liệu, ví dụ ABC-121 ghi ABC; để trống nếu không có>\n'
-    'Diễn viên: <từng tên diễn viên có trong tiêu đề hoặc mô tả, giữ nguyên tên, cách nhau bằng dấu phẩy; '
-    'không lấy tên nhân vật hay suy đoán, để trống nếu không có>\n'
+    'Tags: <only film-code letter prefixes from the source title, e.g. ABC from ABC-121; otherwise blank>\n'
+    'Diễn viên: <comma-separated performer names credited in the original title or description. '
+    'Preserve spelling. Do not guess, use character names, or create keyword tags. Leave blank if none.>\n'
     '$_genreLine';
 
-const _filmTitleLine =
-    'Tiêu đề: <Dịch tiêu đề gốc sang tiếng Việt tự nhiên, giữ tên riêng. '
-    'Chỉ giữ mã phim khi mã xuất hiện trong tiêu đề gốc. '
-    'Nếu tiêu đề gốc không có mã, chỉ dịch nội dung tiêu đề. '
-    'Bỏ tên website, quảng cáo và nhãn chất lượng video>';
+const kFilmTitlePrompt =
+    'Tiêu đề: <Translate the original film title into natural Vietnamese. '
+    'Put the complete original code, including letters and digits, first. '
+    'Put every credited performer from the original title or description last, comma-separated. '
+    'Use FULL-CODE - Vietnamese title - Performer names. Omit missing parts and their separators. '
+    'Keep names as written, avoid duplicates, and never guess codes or performers or use character names. '
+    'Remove site names, advertising and quality labels. Do not add plot details.>';
+
+const kFilmTitleTaskPrompt =
+    '$kFilmTitlePrompt\nReturn two lines only: Tiêu đề and Diễn viên. '
+    'Copy the original credited names to Diễn viên, or leave that field blank.';
 
 /// Asks for the tags and genres alone: short, and independent of a summary
 /// prompt the user rewrote.
 const kTagPrompt =
-    'Dựa trên dữ liệu JSON của ĐÚNG MỘT bộ phim gồm `title`, `description` và `dialogue` (lời thoại nhận dạng '
-    'bằng máy, có thể nghe nhầm), hãy gắn tag cho phim. Chỉ dùng thông tin có thật trong dữ liệu, không bịa mã '
-    'phim hay tên diễn viên.\n\n'
-    'Trả lời ĐÚNG 3 dòng, không thêm gì khác:\n'
+    'Tag exactly one film using the supplied JSON title, description and dialogue. '
+    'The dialogue is an automatic transcript and may contain errors. Use only the supplied evidence.\n\n'
+    'Return exactly three lines, using these field names. Do not add any other text.\n'
     '$_tagLines';
 
 /// Default system prompt used when summarizing a film's setting, title,
 /// tags, and plot/pronouns.
 const kDefaultSummaryPrompt =
-    'Phân tích thông tin của ĐÚNG MỘT bộ phim dựa trên dữ liệu JSON được cung cấp gồm '
-    '`title` (tiêu đề trang hiện tại), `description` (mô tả nếu có) và `dialogue` '
-    '(lời thoại do nhận dạng giọng nói nên có thể có từ nghe nhầm). '
-    'Chỉ sử dụng thông tin có thật trong dữ liệu của phim này; TUYỆT ĐỐI không suy đoán từ phim khác, '
-    'mã phim và tên diễn viên phải có trong `title` hoặc `description`.\n\n'
-    'Trả lời bằng tiếng Việt theo đúng cấu trúc dưới đây:\n\n'
-    '$_filmTitleLine\n'
+    'Analyze exactly one film using the supplied JSON title, description and dialogue. '
+    'The automatic transcript may contain errors. Use only evidence about this film. '
+    'Write in Vietnamese and keep the following field names and structure.\n\n'
+    '$kFilmTitlePrompt\n'
     '$_tagLines\n'
-    '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
-    '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
-    '3. Xưng hô lẫn nhau: <Với từng cặp nhân vật hay nói chuyện với nhau, ghi rõ họ xưng hô tiếng Việt thế nào '
-    'dựa trên tuổi, quan hệ và thái độ, ví dụ: "A ↔ B: A gọi B là \'anh\', xưng \'em\'; B gọi A là \'em\', xưng \'anh\'". '
-    'Dùng tên nhân vật nếu biết, không thì mô tả vai ngắn gọn>';
+    '1. Thể loại, thế giới, giọng điệu: <genre, setting, period and tone>\n'
+    '2. Nội dung chính: <brief story grounded in the dialogue>\n'
+    '3. Xưng hô lẫn nhau: <Vietnamese forms of address in each direction for recurring character pairs, '
+    'based on age, relationship and attitude. Use their names if known, or describe their roles briefly.>';
 
 /// Structured metadata extracted from a film summary response.
 class FilmSummaryMetadata {
@@ -116,6 +114,8 @@ class FilmSummaryMetadata {
     this.suggestedTitle = '',
     this.suggestedTags = const [],
     this.tagged = true,
+    this.hasTagFields = false,
+    this.creditedPerformers = const [],
   });
 
   final String filmContext;
@@ -125,17 +125,23 @@ class FilmSummaryMetadata {
   /// The AI named tags itself; false when they only come from the film's
   /// code, too little to replace what the user has.
   final bool tagged;
+  final bool hasTagFields;
+  final List<String> creditedPerformers;
 
   FilmSummaryMetadata onlyTags({required String keptContext}) =>
       FilmSummaryMetadata(
         filmContext: keptContext,
         suggestedTags: suggestedTags,
         tagged: tagged,
+        hasTagFields: hasTagFields,
+        creditedPerformers: creditedPerformers,
       );
 
   /// The tags after this summary, for a film that has [current].
   List<String> tagsFor(List<String> current, {bool replace = false}) =>
-      replace && tagged && suggestedTags.isNotEmpty
+      hasTagFields && !tagged
+      ? current
+      : replace && tagged && suggestedTags.isNotEmpty
       ? normalizeFilmTags(suggestedTags)
       : mergeFilmTags(current, suggestedTags);
 }
@@ -200,8 +206,19 @@ List<String> extractMovieCodes(String text) {
 String _codeId(String code) =>
     code.toUpperCase().replaceAll(RegExp(r'[-_\s]'), '');
 
+RegExp _performerPattern(String name) => RegExp(
+  '(?<![a-z0-9])${RegExp.escape(name.trim().replaceAll(RegExp(r'\s+'), ' '))}(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+List<String> get aiFilmGenres => [
+  for (final genre in appSettings.sharedTags(const []))
+    if (filmTagKind(genre, custom: appSettings.customGenres) ==
+        FilmTagKind.genre)
+      genre,
+];
+
 String _withoutInventedCodes(String title, String original) {
-  if (original.trim().isEmpty) return title;
   final known = {
     for (final match in _movieCodePattern.allMatches(original))
       _codeId(match[0]!),
@@ -259,7 +276,8 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
   final contextLines = <String>[];
   final contextualGenres = <String>{};
   var sawHeaderField = false;
-  var sawActorField = false;
+  var hasTagFields = false;
+  var sawGenreField = false;
 
   for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
     final cleanLine = rawLine
@@ -288,6 +306,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     ).firstMatch(cleanLine);
     if (tagsMatch != null) {
       sawHeaderField = true;
+      hasTagFields = true;
       final body = tagsMatch.group(1)!.trim();
       if (body.isNotEmpty) {
         parsedTags.addAll(
@@ -299,7 +318,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     final actorsMatch = _actorLine.firstMatch(cleanLine);
     if (actorsMatch != null && contextLines.every(_isSummaryFenceOrBlank)) {
       sawHeaderField = true;
-      sawActorField = true;
+      hasTagFields = true;
       actors.addAll(_actorNames(actorsMatch[1]!));
       continue;
     }
@@ -312,6 +331,8 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
         genreMatch.group(2) == null &&
         contextLines.every(_isSummaryFenceOrBlank)) {
       sawHeaderField = true;
+      hasTagFields = true;
+      sawGenreField = true;
       genres.addAll(
         genreMatch
             .group(3)!
@@ -328,31 +349,74 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
 
   final context = sawHeaderField ? contextLines.join('\n').trim() : trimmed;
   title = _withoutInventedCodes(title, fallbackTitle);
-  final codes = extractMovieCodes(
-    fallbackTitle.trim().isEmpty && !sawActorField ? title : fallbackTitle,
+  final codes = extractMovieCodes(fallbackTitle);
+  final evidence = '$fallbackTitle\n$description'.toLowerCase().replaceAll(
+    RegExp(r'\s+'),
+    ' ',
   );
-  final evidence = '$fallbackTitle\n$description'.toLowerCase();
-  final explicitGenres = normalizeFilmTags(genres);
-  final named = normalizeFilmTags([
-    ...explicitGenres,
-    if (!sawActorField)
-      for (final t in parsedTags)
-        if (fallbackTitle.trim().isEmpty ||
-            filmTagKind(t) != FilmTagKind.code ||
-            codes.contains(t.toUpperCase()) ||
-            evidence.contains(t.toLowerCase()))
-          canonicalGenre(t),
+  final allowed = {for (final genre in aiFilmGenres) filmTagKey(genre): genre};
+  final performers = normalizeFilmTags([
     ...credits,
     for (final actor in actors)
-      if (actor.isNotEmpty && evidence.contains(actor.toLowerCase())) actor,
-    if (explicitGenres.isEmpty) ...contextualGenres,
+      if (actor.isNotEmpty &&
+          filmTagKind(actor, custom: appSettings.customGenres) ==
+              FilmTagKind.other &&
+          _performerPattern(actor).hasMatch(evidence))
+        actor,
   ]);
-  final tags = normalizeFilmTags([...codes, ...named]);
+  if (title.isNotEmpty) {
+    final originalCode = _movieCodePattern
+        .allMatches(fallbackTitle)
+        .map((match) => match[0]!)
+        .where((code) => normalizeMovieCodeTag(code).isNotEmpty)
+        .firstOrNull;
+    if (originalCode != null) {
+      final code = _codeId(originalCode).replaceFirstMapped(
+        RegExp(r'^([A-Z]+)(\d+)$'),
+        (match) => '${match[1]}-${match[2]}',
+      );
+      title = title.replaceAllMapped(
+        _movieCodePattern,
+        (match) => _codeId(match[0]!) == _codeId(originalCode) ? '' : match[0]!,
+      );
+      title = title.replaceAll(RegExp(r'^[\s:|–—\-]+|[\s:|–—\-]+$'), '');
+      title = title.isEmpty ? code : '$code - $title';
+    }
+    if (performers.isNotEmpty) {
+      for (final performer in performers) {
+        title = title.replaceAll(_performerPattern(performer), '');
+      }
+      title = title
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(RegExp(r'^[\s,:|–—\-]+|[\s,:|–—\-]+$'), '');
+      title = [if (title.isNotEmpty) title, performers.join(', ')].join(' - ');
+    }
+  }
+  final named = normalizeFilmTags([
+    for (final genre in genres) ?allowed[filmTagKey(genre)],
+    if (!sawGenreField)
+      for (final t in parsedTags) ?allowed[filmTagKey(t)],
+    ...performers,
+    if (!sawGenreField)
+      for (final genre in contextualGenres) ?allowed[filmTagKey(genre)],
+  ]);
+  final tags = normalizeFilmTags(
+    [...codes, ...named].where(appSettings.isSharedTagVisible),
+  );
   return FilmSummaryMetadata(
-    filmContext: context.isNotEmpty ? context : trimmed,
+    filmContext: context,
     suggestedTitle: title,
     suggestedTags: tags,
-    tagged: named.isNotEmpty || (sawActorField && codes.isNotEmpty),
+    tagged:
+        tags.isNotEmpty &&
+        (named.any(appSettings.isSharedTagVisible) ||
+            parsedTags.any(
+              (tag) =>
+                  codes.contains(tag.toUpperCase()) &&
+                  appSettings.isSharedTagVisible(tag),
+            )),
+    hasTagFields: hasTagFields,
+    creditedPerformers: performers,
   );
 }
 
@@ -508,6 +572,23 @@ const kDefaultAiPrompt =
     'mistakes: translate what was most likely said. Never add '
     'notes or explanations.';
 
+const kPagePrompt =
+    'You translate the text of web pages into natural Vietnamese, '
+    'like a good browser translation: titles, menus, buttons, '
+    'tags, paragraphs and comments. Keep each item about as short '
+    'as the original. Keep names, numbers, codes, links and emoji '
+    'as they are. Translate adult or crude wording faithfully, '
+    'without censoring. An item that is already Vietnamese or has '
+    'nothing to translate is returned unchanged. Never add notes.';
+
+const kReviewPrompt =
+    'Review meaning, names and Vietnamese forms of address against the source. '
+    'Return only a JSON object mapping original line numbers to corrected translations. Return {} if none need changes.';
+
+const kLanguagePrompt =
+    'Identify the main spoken language in the supplied subtitle lines. '
+    'Return only one ISO language code, without punctuation or explanation.';
+
 AiProvider? aiProviderById(String id) {
   for (final p in kAiProviders) {
     if (p.id == id) return p;
@@ -562,6 +643,7 @@ class OpenRouterError implements Exception {
     this.permanent = false,
     this.incompatibleModel = false,
     this.invalidResponse = false,
+    this.network = false,
     this.statusCode,
   });
   final String message;
@@ -573,11 +655,13 @@ class OpenRouterError implements Exception {
   final bool permanent;
   final bool incompatibleModel;
   final bool invalidResponse;
+  final bool network;
   final int? statusCode;
   bool get canUseFallback =>
       !blocked &&
       (incompatibleModel ||
           invalidResponse ||
+          network ||
           account ||
           statusCode == 429 ||
           (statusCode ?? 0) >= 500);
@@ -736,9 +820,9 @@ class OpenRouterTranslator implements Translator {
         : kDefaultSummaryPrompt;
     if (includeMetadata && instruction != kDefaultSummaryPrompt) {
       instruction +=
-          '\n\nBắt đầu bằng các dòng sau:\n'
-          '$_filmTitleLine\n'
-          '$_tagLines\nSau đó viết tóm tắt theo yêu cầu ở trên.';
+          '\n\nStart with these fields:\n'
+          '$kFilmTitlePrompt\n'
+          '$_tagLines\nThen write the requested summary.';
     }
     if (customPrompt == kTagPrompt) {
       String limit(String value, int length) => value.length <= length
@@ -754,6 +838,7 @@ class OpenRouterTranslator implements Translator {
       final data = {
         'title': limit(title, 500),
         'description': limit(description, 1500),
+        'allowed_genres': aiFilmGenres,
         'dialogue': [for (final line in sample) limit(line, 140)],
       };
       Future<String> tagWith(String? selected) => askModel(
@@ -791,6 +876,7 @@ class OpenRouterTranslator implements Translator {
       {
         'title': title,
         'description': description,
+        'allowed_genres': aiFilmGenres,
         'previous': fresh ? '' : filmContext,
         'dialogue': input,
       },
@@ -825,14 +911,17 @@ class OpenRouterTranslator implements Translator {
       description: description,
     );
     var suggestedTitle = summary.suggestedTitle;
+    List<String> titlePerformers = const [];
     var completed = total;
     if (titleAssistant case final assistant?) {
       assistant.onRequestState = onRequestState;
-      suggestedTitle = await assistant.translateFilmTitle(
+      final titleMetadata = await assistant._translateFilmTitleMetadata(
         title,
         description: description,
         context: summary.filmContext,
       );
+      suggestedTitle = titleMetadata.suggestedTitle;
+      titlePerformers = titleMetadata.creditedPerformers;
       onProgress?.call(++completed, total + extra);
     }
     if (tagAssistant case final assistant?) {
@@ -847,6 +936,8 @@ class OpenRouterTranslator implements Translator {
       onProgress?.call(++completed, total + extra);
       return [
         if (suggestedTitle.isNotEmpty) 'Tiêu đề: $suggestedTitle',
+        if (titlePerformers.isNotEmpty)
+          'Diễn viên: ${titlePerformers.join(', ')}',
         tags,
         summary.filmContext,
       ].join('\n');
@@ -864,6 +955,8 @@ class OpenRouterTranslator implements Translator {
         .trim();
     return [
       if (suggestedTitle.isNotEmpty) 'Tiêu đề: $suggestedTitle',
+      if (titlePerformers.isNotEmpty)
+        'Diễn viên: ${titlePerformers.join(', ')}',
       withoutTitle,
     ].join('\n');
   }
@@ -873,14 +966,20 @@ class OpenRouterTranslator implements Translator {
     String title, {
     String description = '',
     String context = '',
+  }) async => (await _translateFilmTitleMetadata(
+    title,
+    description: description,
+    context: context,
+  )).suggestedTitle;
+
+  Future<FilmSummaryMetadata> _translateFilmTitleMetadata(
+    String title, {
+    String description = '',
+    String context = '',
   }) async {
     final custom = systemPrompt?.trim() ?? '';
     final answer = await askModel(
-      [
-        if (custom.isNotEmpty) custom,
-        _filmTitleLine,
-        'Chỉ trả một dòng Tiêu đề.',
-      ].join('\n'),
+      [if (custom.isNotEmpty) custom, kFilmTitleTaskPrompt].join('\n'),
       {'title': title, 'description': description, 'context': context},
       tokens: 256,
       modelOverride: summaryModel,
@@ -892,7 +991,8 @@ class OpenRouterTranslator implements Translator {
     return parseFilmSummaryMetadata(
       answer,
       fallbackTitle: title,
-    ).suggestedTitle;
+      description: description,
+    );
   }
 
   static const _maxTraces = 4000;
@@ -1517,6 +1617,9 @@ class OpenRouterTranslator implements Translator {
       var outputTokens = tokens;
       var retriedEmptyOutput = false;
       for (var attempt = 1; attempt <= candidates.length * 2; attempt++) {
+        if (lastError?.network == true) {
+          await _wait(const Duration(milliseconds: 500));
+        }
         final now = DateTime.now();
         int idx = 0;
         if (!hasOverride) {
@@ -1592,6 +1695,21 @@ class OpenRouterTranslator implements Translator {
           res = await _untilCancelled(
             http.Response.fromStream(streamed).timeout(requestTimeout),
           );
+        } on http.ClientException {
+          _checkActive();
+          lastError = OpenRouterError(
+            '$via · Không kết nối được máy chủ AI.',
+            network: true,
+          );
+          tried.add(idx);
+          continue;
+        } on TimeoutException {
+          lastError = OpenRouterError(
+            '$via · Máy chủ AI phản hồi quá chậm.',
+            network: true,
+          );
+          tried.add(idx);
+          continue;
         } finally {
           if (!abort.isCompleted) abort.complete();
           slotGate.inFlight--;
@@ -1754,10 +1872,8 @@ class OpenRouterTranslator implements Translator {
     try {
       final assistant = reviewAssistant ?? this;
       final answer = await assistant.askModel(
-        assistant == this || assistant.systemPrompt == null
-            ? 'Bối cảnh phim: $filmContext. Rà lại nghĩa, tên riêng và xưng hô. '
-                  'Chỉ trả JSON các câu sai cần sửa theo số gốc, ví dụ {"2":"câu đúng"}. Nếu đúng trả {}.'
-            : '${assistant.systemPrompt}\nBối cảnh phim: $filmContext. Chỉ trả JSON các câu cần sửa theo số gốc.',
+        '${assistant == this ? '' : assistant.systemPrompt ?? ''}\n'
+        '$kReviewPrompt\nFilm context: $filmContext',
         [
           for (int i = 0; i < lines.length; i++)
             if (out[i] != null) [i + 1, lines[i], out[i]],
@@ -1809,17 +1925,7 @@ class OpenRouterTranslator implements Translator {
               ])}\n\n';
     if (forPage) {
       return [
-        {
-          'role': 'system',
-          'content':
-              'You translate the text of web pages into natural Vietnamese, '
-              'like a good browser translation: titles, menus, buttons, '
-              'tags, paragraphs and comments. Keep each item about as short '
-              'as the original. Keep names, numbers, codes, links and emoji '
-              'as they are. Translate adult or crude wording faithfully, '
-              'without censoring. An item that is already Vietnamese or has '
-              'nothing to translate is returned unchanged. Never add notes.',
-        },
+        {'role': 'system', 'content': kPagePrompt},
         {
           'role': 'user',
           'content':

@@ -889,8 +889,9 @@ source: fresh.src,
       notifyListeners();
     };
     try {
+      final title = saved.title.isNotEmpty ? saved.title : q.job.title;
       final text = (await summarizer.summarize(
-        saved.title.isNotEmpty ? saved.title : q.job.title,
+        saved.pageTitle.isNotEmpty ? saved.pageTitle : title,
         saved.metadataDescription,
         lines,
         promptOverride: tagsOnly
@@ -909,12 +910,12 @@ source: fresh.src,
       if (text.isEmpty) throw StateError('AI trả về tóm tắt trống');
       final meta = parseFilmSummaryMetadata(
         text,
-        fallbackTitle:
-            '${saved.title.isNotEmpty ? saved.title : q.job.title}'
-            '\n${saved.pageTitle}',
+        fallbackTitle: '${saved.pageTitle}\n$title',
         description: saved.pageDescription,
       );
-      if (tagsOnly && !meta.tagged) throw StateError('AI không trả về tag nào');
+      if (tagsOnly && !meta.hasTagFields) {
+        throw StateError('AI không trả về tag theo định dạng yêu cầu');
+      }
       var updated = await saveAiMetadata(
         q.job.id,
         meta,

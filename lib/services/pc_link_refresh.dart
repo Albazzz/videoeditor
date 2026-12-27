@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import '../widgets/common.dart';
 
 import 'ad_block.dart';
 import 'app_log.dart';
@@ -738,7 +739,8 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
       unawaited(_pickVideo());
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
+    showAppSnackBar(
+      context,
       const SnackBar(
         content: Text(
           'Chưa thấy link video — hãy bấm phát video trên trang rồi bấm CC lại.',

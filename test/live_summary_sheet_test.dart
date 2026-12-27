@@ -129,6 +129,7 @@ void main() {
       initialContext: 'Bối cảnh phim khác không đổi',
     );
     final session = SubtitleSession(
+      filmDescription: 'Diễn viên: Yuna',
       input: 'https://cdn.example/film1.m3u8',
       videoId: 'session-film-1',
       language: 'ja',

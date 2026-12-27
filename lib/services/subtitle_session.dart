@@ -1951,6 +1951,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed || stopped) return;
     stopped = true;
     _download?.cancel();
+    // Close relay sockets now so FFmpeg can leave a network read while the
+    // session saves the last subtitles.
+    unawaited(_proxy?.close());
+    for (final proxy in _oldProxies) {
+      unawaited(proxy.close());
+    }
     _tick?.cancel();
     _translationEpoch++;
     for (final run in _runs.values.toList()) {

@@ -64,6 +64,7 @@ class AudioFeed {
     bool probe = false,
   }) {
     final isUrl = input.startsWith('http');
+    final isRelay = isUrl && Uri.tryParse(input)?.host == '127.0.0.1';
     final other = headers.entries
         .where((e) => e.key != 'User-Agent')
         .map((e) => '${e.key}: ${e.value}\r\n')
@@ -79,18 +80,14 @@ class AudioFeed {
         // up on a dead connection after 20 s instead of hanging for ever.
         '-reconnect', '1',
         '-reconnect_streamed', '1',
-        '-reconnect_on_network_error', '1',
+        if (!isRelay) ...['-reconnect_on_network_error', '1'],
         '-reconnect_delay_max', '8',
       ],
       if (isUrl) ...[
         // Through the relay a piece arrives whole, after the relay has
         // fetched it (and gives up itself on a dead server): wait longer.
         '-rw_timeout',
-        probe
-            ? '8000000'
-            : (Uri.tryParse(input)?.host == '127.0.0.1'
-                  ? '150000000'
-                  : '20000000'),
+        probe ? '8000000' : (isRelay ? '150000000' : '20000000'),
       ],
       if (hls) ...[
         // Pieces hosted as pictures, without a video extension.

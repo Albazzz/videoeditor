@@ -23,6 +23,15 @@ Future<SavedSubs?> saveAiMetadata(
     meta = meta.onlyTags(
       keptContext: latest?.filmContext ?? live?.filmContext ?? '',
     );
+  } else if (meta.filmContext.isEmpty) {
+    meta = FilmSummaryMetadata(
+      filmContext: latest?.filmContext ?? live?.filmContext ?? '',
+      suggestedTitle: meta.suggestedTitle,
+      suggestedTags: meta.suggestedTags,
+      tagged: meta.tagged,
+      hasTagFields: meta.hasTagFields,
+      creditedPerformers: meta.creditedPerformers,
+    );
   }
   live?.applySummaryMetadata(meta, replaceTags: replaceTags);
   if (latest == null) return null;

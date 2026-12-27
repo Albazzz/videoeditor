@@ -30,10 +30,7 @@ Future<String?> detectSubtitleLanguageWithAi(
   if (sample.isEmpty) return null;
   OpenRouterTranslator? ai = summarizer;
   final instruction =
-      'Identify the main spoken language of these subtitle lines. '
-      'Reply with ONLY one ISO language code from: '
-      '${kSubtitleLanguages.keys.join(", ")}. '
-      'Do not include any explanation or punctuation.';
+      '$kLanguagePrompt Allowed codes: ${kSubtitleLanguages.keys.join(", ")}.';
   try {
     ai ??= Translator.createSummarizer(work: AiWork.language);
     if (ai == null) return null;

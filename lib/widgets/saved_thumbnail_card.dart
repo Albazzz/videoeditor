@@ -182,8 +182,11 @@ class SavedThumbnailCard extends StatelessWidget {
                   ),
               ],
             ),
-          if (grid && progress != null)
-            LinearProgressIndicator(value: progress, minHeight: 3),
+          if (grid)
+            if (progress != null)
+              LinearProgressIndicator(value: progress, minHeight: 3)
+            else
+              const SizedBox(height: 3),
           if (!grid)
             if (sourceLabel case final String label when label.isNotEmpty)
               Padding(
@@ -213,7 +216,12 @@ class SavedThumbnailCard extends StatelessWidget {
               contentPadding: const EdgeInsets.symmetric(horizontal: 9),
               minVerticalPadding: 4,
               dense: true,
-              title: tile.title,
+              title: Stack(
+                children: [
+                  const ExcludeSemantics(child: Text(' \n ')),
+                  ?tile.title,
+                ],
+              ),
               titleTextStyle: Theme.of(context).textTheme.titleSmall,
               subtitle:
                   compact ??

@@ -756,9 +756,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     for (final id in ids.toSet()) {
       await ActiveWork.stop(ActiveWork.find(id)?.session);
       try {
+        await ActiveWork.waitForAudio(id);
         await del(id);
       } on MissingPluginException {
         // Headless unit tests without path_provider cannot resolve audio dirs.
+      } on StateError catch (error) {
+        if (mounted) toastError(context, error.message);
       }
     }
   }
@@ -3501,13 +3504,27 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         return;
       }
       toast(context, 'Đang dịch tiêu đề…');
-      final language = guessLanguage([title]);
+      final savedId = sub?.id ?? entry?.subtitles.firstOrNull?.id;
+      final saved = savedId == null ? null : await SubtitleStore.load(savedId);
+      final original = saved?.pageTitle.isNotEmpty == true
+          ? saved!.pageTitle
+          : title;
+      final description = saved?.pageDescription ?? '';
+      final language = guessLanguage([original]);
       final String translated;
       if (ai != null) {
-        translated = await ai.translateFilmTitle(title);
+        translated = await ai.translateFilmTitle(
+          original,
+          description: description,
+        );
       } else {
         await translator.prepare(language);
-        translated = await translator.translate(title, language);
+        final answer = await translator.translate(original, language);
+        translated = parseFilmSummaryMetadata(
+          'Tiêu đề: $answer',
+          fallbackTitle: original,
+          description: description,
+        ).suggestedTitle;
       }
       if (!mounted) return;
       if (translated.trim().isEmpty) {

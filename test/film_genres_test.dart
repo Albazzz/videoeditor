@@ -93,6 +93,8 @@ void main() {
       'Thể loại: Hài hước, tình cảm, Romance, Công sở\n'
       '1. Thể loại, thế giới, giọng điệu: Công sở.\n'
       'Thể loại: dòng này thuộc phần tóm tắt',
+      fallbackTitle: 'ABC-121',
+      description: 'Diễn viên: Yuna',
     );
     expect(meta.suggestedTags, [
       'ABC',
@@ -119,6 +121,28 @@ void main() {
     );
     expect(meta.suggestedTags, ['ABC', 'Hài', 'Yuna Hayashi', 'Aoki Mei']);
   });
+
+  test(
+    'catalog controls genres and the title restores missing source metadata',
+    () {
+      appSettings.addGenre('Bếp núc');
+      appSettings.removeSharedTags(['hài hước']);
+      final meta = parseFilmSummaryMetadata(
+        'Tiêu đề: Chuyến đi mùa hè\nTags: ABC, Từ khóa mới\n'
+        'Diễn viên: Yuna, Hana\nThể loại: Hài, Bếp núc, Nhãn tự tạo',
+        fallbackTitle: 'ABC-121 夏の旅',
+        description: 'Diễn viên: Yuna',
+      );
+      expect(meta.suggestedTitle, 'ABC-121 - Chuyến đi mùa hè - Yuna');
+      expect(meta.suggestedTags, ['ABC', 'Bếp núc', 'Yuna']);
+      final empty = parseFilmSummaryMetadata(
+        'Tags:\nDiễn viên:\nThể loại:',
+        fallbackTitle: 'ABC-121 夏の旅',
+      );
+      expect(empty.hasTagFields, isTrue);
+      expect(empty.tagsFor(['Giữ lại'], replace: true), ['Giữ lại']);
+    },
+  );
 
   test(
     'a translated title and its tags do not inherit invented film codes',
@@ -298,12 +322,7 @@ void main() {
         await BatchRetranslate.idle();
       }
       expect(BatchRetranslate.metadataWork.value['a'], isNull);
-      expect((await SubtitleStore.load('a'))?.tags, [
-        'ABC',
-        'Yuna',
-        'Tình cảm',
-        'Hài',
-      ]);
+      expect((await SubtitleStore.load('a'))?.tags, ['ABC', 'Tình cảm', 'Hài']);
     },
   );
 
@@ -360,7 +379,7 @@ void main() {
       expect(errors, [null, null]);
       for (final id in ['a', 'b']) {
         final now = (await SubtitleStore.load(id))!;
-        expect(now.tags, ['ABC', 'Hài', 'Công sở', 'Yuna']);
+        expect(now.tags, ['ABC', 'Hài', 'Công sở']);
         expect(now.title, 'ABC-121 - Tên cũ');
         expect(now.filmContext, 'Bối cảnh cũ');
         expect(now.cues.single.text, 'Chào');
@@ -370,7 +389,7 @@ void main() {
         expect(mark.tags, now.tags);
         expect(mark.title, 'Tên cũ');
       }
-      expect(prompts.toSet().single, contains('Trả lời ĐÚNG 3 dòng'));
+      expect(prompts.toSet().single, contains('Return exactly three lines'));
     },
   );
 
@@ -416,7 +435,7 @@ void main() {
     // The queue file is written after the words on screen change.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     final now = (await SubtitleStore.load('a'))!;
-    expect(now.tags, ['ABC', 'Hài', 'Yuna']);
+    expect(now.tags, ['ABC', 'Hài']);
     expect(now.title, 'ABC-121 - Tên cũ');
     expect(now.filmContext, 'Bối cảnh cũ');
   });

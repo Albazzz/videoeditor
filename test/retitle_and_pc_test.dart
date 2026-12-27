@@ -92,6 +92,7 @@ void main() {
         SavedSubs(
           id: 'sub-retitle',
           title: 'Watch ABC121 Free',
+          pageDescription: 'Diễn viên: Rei',
           page: 'https://phim.example/1',
           source: 'https://cdn.example/1.mp4',
           language: 'ja',
@@ -113,7 +114,7 @@ void main() {
         createSummarizer: (id) => mockSummarizer(
           id,
           'Tiêu đề: ABC-121 - Buổi sáng - Rei\n'
-          'Tags: ABC-121, Rei, Đời thường\n'
+          'Tags: ABC\nThể loại: Hiện đại\n'
           '1. Thể loại, thế giới, giọng điệu: Nhẹ nhàng.\n'
           '2. Nội dung chính: Chào buổi sáng.\n'
           '3. Xưng hô lẫn nhau: Anh - em.',
@@ -126,14 +127,14 @@ void main() {
       final updated = (await SubtitleStore.load('sub-retitle'))!;
       expect(updated.title, 'ABC-121 - Buổi sáng - Rei');
       expect(updated.aiTitled, isTrue);
-      expect(updated.tags, ['ABC', 'Rei', 'Đời thường']);
+      expect(updated.tags, ['ABC', 'Hiện đại', 'Rei']);
       expect(updated.cues.single.text, 'Bản dịch giữ nguyên');
       expect(updated.filmContext, contains('Nhẹ nhàng'));
 
       final bms = await Bookmarks.load();
       final bm = bms.firstWhere((b) => b.url == 'https://phim.example/1');
       expect(bm.title, 'ABC-121 - Buổi sáng - Rei');
-      expect(bm.tags, ['ABC', 'Rei', 'Đời thường']);
+      expect(bm.tags, ['ABC', 'Hiện đại', 'Rei']);
     },
   );
 
@@ -201,6 +202,7 @@ void main() {
       await queue.addJobs([
         const PcJob(
           id: 'pc-film-1',
+          pageDescription: 'Diễn viên: Hana',
           page: 'https://phim.example/pc1',
           source: 'https://cdn.example/pc1.mp4',
           title: 'Raw Site Title',
@@ -224,19 +226,19 @@ void main() {
       expect(pcResult.title, 'Tiêu đề PC mới - Hana');
       expect(pcResult.aiTitled, isTrue);
       expect(pcResult.replaceTags, isTrue);
-      expect(pcResult.tags, ['Hana', 'Tâm lý']);
+      expect(pcResult.tags, ['Tâm lý', 'Hana']);
 
       // Switch back to phone store and import PC result.
       SubtitleStore.overrideDir = root;
       final imported = await PcLink.importResult(pcResult);
       expect(imported.title, 'Tiêu đề PC mới - Hana');
-      expect(imported.tags, ['Hana', 'Tâm lý']);
+      expect(imported.tags, ['Tâm lý', 'Hana']);
       expect(imported.cues.single.text, 'Chào');
 
       final bms = await Bookmarks.load();
       final bm = bms.firstWhere((b) => b.url == 'https://phim.example/pc1');
       expect(bm.title, 'Tiêu đề PC mới - Hana');
-      expect(bm.tags, ['Hana', 'Tâm lý']);
+      expect(bm.tags, ['Tâm lý', 'Hana']);
     },
   );
 

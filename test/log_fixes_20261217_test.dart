@@ -238,7 +238,7 @@ void main() {
           final body = jsonDecode(req.body) as Map<String, dynamic>;
           final msgs = body['messages'] as List;
           final sys = '${msgs.first['content']}';
-          if (sys.contains('Rà lại nghĩa')) {
+          if (sys.contains('Review meaning')) {
             reviewCalls++;
             return http.Response('error', 400);
           }

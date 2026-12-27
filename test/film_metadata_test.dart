@@ -50,11 +50,12 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     final meta = parseFilmSummaryMetadata(
       raw,
       fallbackTitle: 'Watch ABC121 Free HD Online',
+      description: 'Diễn viên: Yuna',
     );
     expect(meta.suggestedTitle, 'ABC-121 - Nữ nhân viên mới - Yuna');
     expect(
       meta.suggestedTags,
-      ['ABC', 'Yuna', 'Công sở', 'Lãng mạn', 'Tâm lý', 'Hiện đại'],
+      ['ABC', 'Công sở', 'Lãng mạn', 'Yuna', 'Tâm lý', 'Hiện đại'],
     );
     expect(meta.filmContext, isNot(contains('Tiêu đề:')));
     expect(meta.filmContext, isNot(contains('Tags:')));
@@ -197,6 +198,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
       SavedSubs(
         id: 'auto-1',
         title: 'Watch ABC121 Free HD',
+        pageDescription: 'Diễn viên: Ana',
         page: 'https://phim.example/auto',
         source: 'https://cdn.example/a.mp4',
         language: 'ja',
@@ -216,6 +218,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
       SavedSubs(
         id: 'manual-1',
         title: 'Tên tôi thích',
+        pageDescription: 'Diễn viên: Ana',
         page: 'https://phim.example/manual',
         source: 'https://cdn.example/b.mp4',
         language: 'ja',
@@ -245,13 +248,13 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
 
     final autoSub = (await SubtitleStore.load('auto-1'))!;
     expect(autoSub.title, 'ABC-121 - Phim chuẩn - Ana');
-    expect(autoSub.tags, ['TagTay', 'ABC', 'Ana', 'Tình cảm']);
+    expect(autoSub.tags, ['TagTay', 'ABC', 'Tình cảm', 'Ana']);
     expect(autoSub.filmContext, isNot(contains('Tiêu đề:')));
 
     final manualSub = (await SubtitleStore.load('manual-1'))!;
     expect(manualSub.title, 'Tên tôi thích');
     expect(manualSub.userTitled, isTrue);
-    expect(manualSub.tags, ['TagRieng', 'Ana', 'Tình cảm']);
+    expect(manualSub.tags, ['TagRieng', 'Tình cảm', 'Ana']);
 
     final bms = await Bookmarks.load();
     final autoBm = bms.firstWhere((b) => b.url == 'https://phim.example/auto');

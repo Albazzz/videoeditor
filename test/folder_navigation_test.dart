@@ -457,11 +457,9 @@ void main() {
     expect(before, greaterThan(0));
     await tester.tap(
       find
-          .byWidgetPredicate(
-            (w) =>
-                w is ListTile &&
-                w.title is Text &&
-                ((w.title as Text).data?.startsWith('Cuộn ') ?? false),
+          .ancestor(
+            of: find.textContaining(RegExp(r'^Cuộn ')),
+            matching: find.byType(ListTile),
           )
           .hitTestable()
           .first,
@@ -622,15 +620,10 @@ void main() {
             )
             .position;
         final visible = find
-            .byWidgetPredicate(
-              (w) =>
-                  w is ListTile &&
-                  w.title is Text &&
-                  ((w.title as Text).data?.startsWith('Danh sách ') ?? false),
-            )
+            .textContaining(RegExp(r'^Danh sách '))
             .hitTestable()
             .first;
-        final title = (tester.widget<ListTile>(visible).title as Text).data!;
+        final title = tester.widget<Text>(visible).data!;
         final target = find
             .ancestor(of: find.text(title), matching: find.byType(ListTile))
             .first;
