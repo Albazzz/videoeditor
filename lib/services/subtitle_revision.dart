@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/cue.dart';
 import 'active_work.dart';
 import 'app_log.dart';
+import 'ai_work.dart';
 import 'app_settings.dart';
 import 'background_subtitles.dart';
 import 'keep_awake.dart';
@@ -251,6 +252,7 @@ class SubtitleRevisionJob {
     this.draft,
     this.appliedMask,
     this.autoApply = false,
+    this.importedFile = false,
     DateTime? updated,
   }) : updated = updated ?? DateTime.now();
 
@@ -278,6 +280,7 @@ class SubtitleRevisionJob {
   /// Started from "Dịch lại" on several films at once: the new lines go
   /// straight into the saved subtitles when done (still undoable).
   bool autoApply;
+  final bool importedFile;
   DateTime updated;
   Translator? _translator;
   int _runVersion = 0;
@@ -341,6 +344,7 @@ class SubtitleRevisionJob {
     'draft': draft?.toJson(),
     'appliedMask': appliedMask,
     if (autoApply) 'autoApply': true,
+    if (importedFile) 'importedFile': true,
     'updated': updated.millisecondsSinceEpoch,
   };
 
@@ -389,6 +393,7 @@ class SubtitleRevisionJob {
             ? null
             : [for (final v in maskList) v == true],
         autoApply: j['autoApply'] == true,
+        importedFile: j['importedFile'] == true,
         updated: DateTime.fromMillisecondsSinceEpoch(
           (j['updated'] as num?)?.toInt() ?? 0,
         ),
@@ -468,6 +473,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
     required List<(String, String)> contextBefore,
   }) => Translator.create(
     force: true,
+    work: AiWork.revision,
     videoId: videoId,
     additionalInstruction: instruction,
     filmContext: filmContext,
@@ -489,6 +495,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
     int toLine = 1,
     int batchSize = 15,
     bool autoApply = false,
+    bool importedFile = false,
     RevisionTranslatorFactory? createTranslator,
   }) async {
     final existing = _jobs[videoId];
@@ -526,6 +533,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
       contextBefore: nearby,
       running: true,
       autoApply: autoApply,
+      importedFile: importedFile,
     );
     _jobs[videoId] = job;
     BackgroundSubtitles.instance.begin(job);
@@ -619,6 +627,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
         final translator = sharedClient != null
             ? Translator.create(
                 force: true,
+                work: job.importedFile ? AiWork.imported : AiWork.revision,
                 videoId: job.videoId,
                 additionalInstruction: job.instruction,
                 filmContext: job.filmContext,
@@ -868,7 +877,10 @@ class SubtitleRevisionManager extends ChangeNotifier {
         if (wasRunning &&
             job.hasIncomplete &&
             shouldAutoStart &&
-            (createTranslator != null || appSettings.useCloud)) {
+            (createTranslator != null ||
+                appSettings.hasAiWorkKeys(
+                  job.importedFile ? AiWork.imported : AiWork.revision,
+                ))) {
           unawaited(
             retry(
               job.videoId,

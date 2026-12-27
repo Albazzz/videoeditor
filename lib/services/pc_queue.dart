@@ -14,6 +14,7 @@ import 'active_work.dart';
 import 'ai_metadata.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
+import 'ai_work.dart';
 import 'bookmarks.dart';
 import 'pc_link_refresh.dart';
 import 'full_audio_download.dart';
@@ -874,17 +875,27 @@ source: fresh.src,
         Translator.createSummarizer(
           videoId: q.job.id,
           promptOverride: appSettings.summaryPrompt,
+          work: tagsOnly ? AiWork.tags : AiWork.summary,
         );
     if (summarizer == null) {
       throw StateError('Chưa chọn nguồn hoặc API key tóm tắt');
     }
     q._translator = summarizer;
+    summarizer.onRequestState = (model, retryAt) {
+      if (_isStale(q, epoch)) return;
+      q.detail = retryAt == null
+          ? model
+          : '$model · Thử lại lúc ${retryAt.toLocal().toString().substring(11, 19)}';
+      notifyListeners();
+    };
     try {
       final text = (await summarizer.summarize(
         saved.title.isNotEmpty ? saved.title : q.job.title,
         saved.metadataDescription,
         lines,
-        promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
+        promptOverride: tagsOnly
+            ? kTagPrompt
+            : (summarizer.summaryPrompt ?? appSettings.summaryPrompt),
         fresh: true,
         includeMetadata: !tagsOnly,
         onProgress: (done, total) {
@@ -1039,6 +1050,7 @@ source: fresh.src,
     }
     final translator = Translator.create(
       force: true,
+      work: saved.imported ? AiWork.imported : AiWork.revision,
       videoId: q.job.id,
       filmContext: saved.filmContext,
     );

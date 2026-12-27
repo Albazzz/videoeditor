@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/cue.dart';
 import '../models/subtitle_file.dart';
+import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/batch_retranslate.dart';
 import '../services/openrouter_translator.dart';
@@ -26,17 +27,19 @@ Future<String?> detectSubtitleLanguageWithAi(
 }) async {
   final sample = sampleLinesForDetection(cues);
   if (sample.isEmpty) return null;
-  final ai = summarizer ?? Translator.createSummarizer();
-  if (ai == null) return null;
+  OpenRouterTranslator? ai = summarizer;
   final instruction =
       'Identify the main spoken language of these subtitle lines. '
       'Reply with ONLY one ISO language code from: '
       '${kSubtitleLanguages.keys.join(", ")}. '
       'Do not include any explanation or punctuation.';
   try {
+    ai ??= Translator.createSummarizer(work: AiWork.language);
+    if (ai == null) return null;
+    final prompt = appSettings.aiWorkProfile(AiWork.language)?.prompt ?? '';
     final reply = await ai
         .askModel(
-          instruction,
+          prompt.isEmpty ? instruction : '$prompt\n$instruction',
           {'lines': sample},
           tokens: 40,
           modelOverride: ai.summaryModel,
@@ -49,7 +52,7 @@ Future<String?> detectSubtitleLanguageWithAi(
   } catch (_) {
     return null;
   } finally {
-    if (summarizer == null) await ai.dispose();
+    if (summarizer == null) await ai?.dispose();
   }
 }
 
@@ -64,6 +67,7 @@ void enqueueImportedSubtitleTranslation(
     resummarize: true,
     requireSummary: false,
     replaceExisting: true,
+    importedFile: true,
     onFilmDone: onDone == null ? null : (_, err) => onDone(err),
   );
 }
@@ -231,7 +235,9 @@ class _SubtitleImportSheetState extends State<SubtitleImportSheet> {
   Future<void> _detectLanguage() async {
     final canUseAi =
         widget.detectLanguage != null ||
-        (appSettings.resolveSummaryTarget()?.configured ?? false);
+        (appSettings.aiWorkProfile(AiWork.language) != null
+            ? appSettings.hasAiWorkKeys(AiWork.language)
+            : (appSettings.resolveSummaryTarget()?.configured ?? false));
     if (!canUseAi) return;
     _aiDetecting = true;
     final detector = widget.detectLanguage ?? detectSubtitleLanguageWithAi;
@@ -253,7 +259,8 @@ class _SubtitleImportSheetState extends State<SubtitleImportSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final preview = widget.cues.take(4).map((c) => c.text).join('\n');
-    final canTranslate = Translator.available && _language != 'vi';
+    final canTranslate =
+        Translator.availableFor(AiWork.imported) && _language != 'vi';
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
@@ -341,12 +348,12 @@ class _SubtitleImportSheetState extends State<SubtitleImportSheet> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Dịch sang tiếng Việt'),
                 subtitle: Text(
-                  !Translator.available
+                  !Translator.availableFor(AiWork.imported)
                       ? 'Máy này không có bộ dịch'
                       : _language == 'vi'
                       ? 'Phụ đề đã là tiếng Việt'
-                      : appSettings.useCloud
-                      ? 'Dịch ngầm qua ${Translator.label} (có thể rời trang ngay)'
+                      : appSettings.hasAiWorkKeys(AiWork.imported)
+                      ? 'Dịch ngầm qua ${Translator.labelFor(AiWork.imported)} (có thể rời trang ngay)'
                       : 'Dịch ngầm trên máy (lần đầu tải gói ~30 MB)',
                 ),
                 value: canTranslate && _translate,

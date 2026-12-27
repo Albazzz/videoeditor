@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
+import '../services/translator.dart';
 import '../widgets/common.dart';
 import '../widgets/summary_config_dialog.dart';
 import '../widgets/vercel_credits.dart';
+import 'ai_work_settings_screen.dart';
 
 /// Chooses between the offline translator and a language model on an AI
 /// service (OpenRouter, Vercel AI Gateway), with the user's own key.
@@ -62,6 +65,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   List<Widget> _pageOptions(AiProvider? subtitleProvider) {
     final target = appSettings.pageAiProvider;
     return [
+      if (widget.pageOnly) _workSettingsTile(only: AiWork.page),
       ListTile(
         leading: const Icon(Icons.language),
         title: const Text('Nguồn dịch trang web'),
@@ -86,6 +90,19 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
       ],
     ];
   }
+
+  Widget _workSettingsTile({AiWork? only}) => ListTile(
+    leading: const Icon(Icons.tune),
+    title: Text(only == null ? 'Phân công AI' : 'Model riêng cho dịch trang'),
+    subtitle: only == null
+        ? const Text('Chọn nguồn và model theo công việc')
+        : null,
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AiWorkSettingsScreen(only: only)),
+    ),
+  );
 
   Future<void> _editKey(AiProvider provider) async {
     final controller = TextEditingController(
@@ -461,22 +478,25 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
 
   Future<void> _test() async {
     final slots = appSettings.translationSlots();
-    if (slots.isEmpty) return;
+    final configured = appSettings.aiWorkProfile(AiWork.subtitles) != null;
+    if (!configured && slots.isEmpty) return;
     setState(() {
       _testing = true;
       _testResult = null;
     });
-    final first = slots.first;
-    final t = OpenRouterTranslator(
-      keyEnabled: appSettings.isAiKeyEnabled,
-      slotPriority: appSettings.aiTranslationPriority,
-      provider: first.provider,
-      apiKey: first.apiKey,
-      model: first.model,
-      slots: slots,
-      systemPrompt: appSettings.aiPrompt,
-      retryDelay: const Duration(milliseconds: 500),
-    );
+    final first = slots.firstOrNull;
+    final t = configured
+        ? Translator.create(force: true)
+        : OpenRouterTranslator(
+            keyEnabled: appSettings.isAiKeyEnabled,
+            slotPriority: appSettings.aiTranslationPriority,
+            provider: first!.provider,
+            apiKey: first.apiKey,
+            model: first.model,
+            slots: slots,
+            systemPrompt: appSettings.aiPrompt,
+            retryDelay: const Duration(milliseconds: 500),
+          );
     try {
       final out = await t.translateBatch([
         'お前、まだ起きてたのか？',
@@ -496,7 +516,6 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final provider = appSettings.aiProvider;
-    final slots = appSettings.translationSlots();
     final model = provider == null ? '' : appSettings.modelFor(provider);
     final preset = provider?.models.where((m) => m.id == model).firstOrNull;
     if (widget.pageOnly) {
@@ -509,6 +528,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
       appBar: AppBar(title: const Text('Cách dịch')),
       body: ListView(
         children: [
+          _workSettingsTile(),
           RadioGroup<String>(
             groupValue: appSettings.translateEngine,
             onChanged: (v) {
@@ -629,12 +649,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             ),
             const Divider(),
             ..._buildKeyTiles(provider),
-            if (appSettings.aiParallelProviders || appSettings.aiFallback) ...[
-              const Divider(),
-              ..._buildKeyTiles(
-                provider == kVercel ? kOpenRouter : kVercel,
-              ),
-            ],
+            const Divider(),
+            ..._buildKeyTiles(provider == kVercel ? kOpenRouter : kVercel),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text('Model', style: theme.textTheme.titleSmall),
@@ -686,7 +702,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   FilledButton.tonalIcon(
-                    onPressed: slots.isEmpty || _testing
+                    onPressed:
+                        !appSettings.hasAiWorkKeys(AiWork.subtitles) || _testing
                         ? null
                         : _test,
                     icon: _testing
@@ -696,6 +713,16 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
                           )
                         : const Icon(Icons.translate),
                     label: const Text('Dịch thử'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            const AiWorkSettingsScreen(only: AiWork.tags),
+                      ),
+                    ),
+                    child: const Text('Cấu hình và thử làm tag'),
                   ),
                   if (_testResult != null) ...[
                     const SizedBox(height: 8),
@@ -715,6 +742,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
             ),
           ] else ...[
             const Divider(),
+            for (final p in kAiProviders)
+              ..._buildKeyTiles(p, showCredits: false),
             ListTile(
               leading: const Icon(Icons.edit_note),
               title: const Text('Prompt cho AI'),
@@ -737,6 +766,10 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
 
 /// One-line summary for the Settings list.
 String translationSummary() {
+  if (appSettings.aiWorkProfile(AiWork.subtitles) case final profile?) {
+    final source = aiProviderById(profile.provider)?.name ?? profile.provider;
+    return '$source · ${profile.model}';
+  }
   final p = appSettings.translationPrimaryProvider;
   if (p == null) return 'Trên máy (Google ML Kit)';
   final slots = appSettings.translationSlots();

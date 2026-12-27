@@ -12,6 +12,7 @@ import 'screens/log_screen.dart';
 import 'screens/subtitle_library_screen.dart';
 import 'screens/translation_settings_screen.dart';
 import 'services/app_identity.dart';
+import 'services/ai_model_catalog.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
 import 'services/crash_trail.dart';
@@ -37,6 +38,7 @@ Future<void> main() async {
   await AppLog.init();
   await CrashTrail.init();
   await appSettings.load();
+  AiModelCatalog.instance.start();
   runApp(const DesktopApp());
 }
 

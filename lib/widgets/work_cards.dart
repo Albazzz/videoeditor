@@ -244,6 +244,18 @@ class _MetadataRow extends StatelessWidget {
                 ? style
                 : style?.copyWith(color: Theme.of(context).colorScheme.error),
           ),
+          if (job.model case final model?) Text(model, style: style),
+          if (job.retryAt case final retryAt?)
+            StreamBuilder<int>(
+              stream: Stream.periodic(
+                const Duration(seconds: 1),
+                (tick) => tick,
+              ),
+              builder: (context, _) => Text(
+                'Thử lại sau ${retryAt.difference(DateTime.now()).inSeconds.clamp(0, 86400)} giây',
+                style: style,
+              ),
+            ),
           if (job.running) ...[
             if (job.total > 1)
               Text('${job.done}/${job.total} lượt AI', style: style),

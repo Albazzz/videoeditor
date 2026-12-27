@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../services/active_work.dart';
 import '../services/ai_metadata.dart';
+import '../services/ai_work.dart';
 import '../services/audio_source.dart';
 import '../services/open_page.dart';
 import '../models/cue.dart';
@@ -1443,13 +1444,6 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       toast(context, 'Các mục đã chọn chưa có câu gốc để làm lại tiêu đề & tag');
       return;
     }
-    if (!BatchRetranslate.canSummarize) {
-      toast(
-        context,
-        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
-      );
-      return;
-    }
     final choice = await askRetitle(
       context,
       count: films.length,
@@ -1457,6 +1451,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       hasUserTitle: films.any((s) => s.userTitled),
     );
     if (choice == null || !mounted) return;
+    if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
+      toast(
+        context,
+        'Chưa có nguồn hoặc key AI cho tác vụ này. Mở Phân công AI trong Cách dịch.',
+      );
+      return;
+    }
     final added = BatchRetranslate.enqueueRetitle(
       [for (final s in films) s.id],
       replaceTags: choice.replaceTags,
@@ -1492,7 +1493,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       toast(context, 'Các mục đã chọn chưa có câu gốc để dịch lại');
       return;
     }
-    if (!appSettings.useCloud) {
+    if (!appSettings.hasAiWorkKeys(AiWork.revision)) {
       toast(
         context,
         'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để dịch lại',

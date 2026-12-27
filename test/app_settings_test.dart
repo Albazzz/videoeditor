@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/services/ai_work.dart';
 import 'package:video/services/app_settings.dart';
 import 'package:video/services/openrouter_translator.dart';
 
@@ -84,28 +85,61 @@ void main() {
     },
   );
 
-  test('summary model defaults to Gemini 2.5 Flash while translation stays Mistral', () async {
-    SharedPreferences.setMockInitialValues({});
-    final s = AppSettings();
-    await s.load();
-    expect(s.filmPlanning, isTrue);
-    expect(s.contextApproval, isTrue);
-    expect(s.modelFor(kVercel), 'mistral/mistral-small');
-    expect(s.summaryModelFor(kVercel), 'google/gemini-2.5-flash');
-    expect(s.summaryModelFor(kOpenRouter), 'google/gemini-2.5-flash');
+  test(
+    'retired summary models inherit the OpenRouter translation model',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final s = AppSettings();
+      await s.load();
+      expect(s.filmPlanning, isTrue);
+      expect(s.contextApproval, isTrue);
+      expect(s.modelFor(kVercel), 'mistral/mistral-small');
+      expect(s.summaryModelFor(kVercel), 'google/gemini-2.5-flash');
+      expect(s.summaryModelFor(kOpenRouter), kDefaultOpenRouterModel);
 
     s.setSummaryModel('google/gemini-2.5-pro');
     s.setSummaryEngine('openrouter');
     s.setAiOption('contextApproval', false);
 
-    final reloaded = AppSettings();
-    await reloaded.load();
-    expect(reloaded.summaryModel, 'google/gemini-2.5-pro');
-    expect(reloaded.summaryEngine, 'openrouter');
-    expect(reloaded.contextApproval, isFalse);
+      final reloaded = AppSettings();
+      await reloaded.load();
+      expect(reloaded.summaryModel, 'google/gemini-2.5-pro');
+      expect(reloaded.summaryEngine, 'openrouter');
+      expect(reloaded.contextApproval, isFalse);
+      expect(reloaded.summaryModelFor(kOpenRouter), kDefaultOpenRouterModel);
 
-    reloaded.setSummaryModel(AppSettings.kSameSummaryModel);
-    expect(reloaded.summaryModelFor(kVercel), 'mistral/mistral-small');
+      reloaded.setSummaryModel(AppSettings.kSameSummaryModel);
+      expect(reloaded.summaryModelFor(kVercel), 'mistral/mistral-small');
+    },
+  );
+
+  test('AI work settings reload independently and can inherit again', () async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = AppSettings();
+    await settings.load();
+    await settings.setAiWorkProfile(
+      AiWork.tags,
+      const AiWorkProfile(
+        provider: 'openrouter',
+        model: 'mistralai/mistral-5-flash',
+        fallbackProvider: 'vercel',
+        fallbackModel: 'mistral/mistral-5-nano',
+        requestsPerMinute: 5,
+        prompt: 'Giữ tên riêng.',
+      ),
+    );
+    final reopened = AppSettings();
+    await reopened.load();
+    expect(
+      reopened.aiWorkProfile(AiWork.tags)?.fallbackModel,
+      'mistral/mistral-5-nano',
+    );
+    expect(reopened.aiWorkProfile(AiWork.tags)?.requestsPerMinute, 5);
+    expect(reopened.aiWorkProfile(AiWork.tags)?.prompt, 'Giữ tên riêng.');
+    expect(reopened.aiWorkProfile(AiWork.page), isNull);
+    await reopened.setAiWorkProfile(AiWork.tags, null);
+    await settings.load();
+    expect(settings.aiWorkProfile(AiWork.tags), isNull);
   });
 
   test(

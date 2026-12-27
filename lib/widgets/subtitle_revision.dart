@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'cue_list.dart';
 import '../models/cue.dart';
+import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
 import '../services/subtitle_revision.dart';
@@ -260,7 +261,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
 
   Future<void> _generate() async {
     if (_busy) return;
-    if (!appSettings.useCloud) {
+    if (!appSettings.hasAiWorkKeys(AiWork.revision)) {
       setState(
         () => _localError =
             'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để yêu cầu AI dịch lại.',
@@ -323,7 +324,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
 
   Future<void> _retry() async {
     if (_busy) return;
-    if (!appSettings.useCloud) {
+    if (!appSettings.hasAiWorkKeys(AiWork.revision)) {
       setState(
         () => _localError =
             'Chọn OpenRouter hoặc Vercel và nhập key trong Cài đặt dịch để tiếp tục.',

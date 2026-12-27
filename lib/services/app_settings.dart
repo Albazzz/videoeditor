@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'ai_work.dart';
 import 'film_genres.dart';
 import 'key_store.dart';
 import 'openrouter_translator.dart';
@@ -95,6 +96,25 @@ class AvatarFrameSpec {
 /// User preferences that are not secret.
 class AppSettings extends ChangeNotifier {
   SharedPreferences? _prefs;
+  final _aiWork = <AiWork, AiWorkProfile>{};
+
+  AiWorkProfile? aiWorkProfile(AiWork work) => _aiWork[work];
+
+  Future<void> setAiWorkProfile(AiWork work, AiWorkProfile? profile) async {
+    if (profile == null) {
+      _aiWork.remove(work);
+    } else {
+      _aiWork[work] = profile;
+    }
+    notifyListeners();
+    await _prefs?.setString(
+      'aiWorkProfiles',
+      jsonEncode({
+        for (final entry in _aiWork.entries)
+          entry.key.name: entry.value.toJson(),
+      }),
+    );
+  }
 
   /// Language spoken in the videos.
   String language = 'auto';
@@ -238,8 +258,11 @@ class AppSettings extends ChangeNotifier {
   }
 
   String summaryModelFor([AiProvider? translateProvider]) {
-    if (summaryModel == kSameSummaryModel || summaryModel.trim().isEmpty) {
-      final p = translateProvider ?? summaryProviderFor(aiProvider);
+    final p = translateProvider ?? summaryProviderFor(aiProvider);
+    if (summaryModel == kSameSummaryModel ||
+        summaryModel.trim().isEmpty ||
+        (p == kOpenRouter &&
+            retiredOpenRouterSummaryModels.contains(summaryModel))) {
       return p == null ? kDefaultSummaryModel : modelFor(p);
     }
     return summaryModel.trim();
@@ -249,12 +272,38 @@ class AppSettings extends ChangeNotifier {
   /// summarization, honoring independent source/model choices even when
   /// subtitle translation runs on-device or uses another provider.
   AiSummaryTarget? resolveSummaryTarget({
+    bool useWorkProfile = true,
     String? modelOverride,
     AiProvider? providerOverride,
     String? apiKeyOverride,
     String? endpointOverride,
     String? promptOverride,
   }) {
+    final profile =
+        useWorkProfile &&
+            modelOverride == null &&
+            providerOverride == null &&
+            apiKeyOverride == null &&
+            endpointOverride == null
+        ? aiWorkProfile(AiWork.summary)
+        : null;
+    if (profile != null) {
+      final main = aiProviderById(profile.provider);
+      final backup = aiProviderById(profile.fallbackProvider);
+      final useBackup =
+          main != null &&
+          allKeysFor(main).isEmpty &&
+          backup != null &&
+          allKeysFor(backup).isNotEmpty;
+      return resolveSummaryTarget(
+        useWorkProfile: false,
+        modelOverride: useBackup ? profile.fallbackModel : profile.model,
+        providerOverride: useBackup ? backup : main,
+        promptOverride: profile.prompt.isEmpty
+            ? promptOverride
+            : profile.prompt,
+      );
+    }
     final chosenModel = (modelOverride ?? '').trim();
     final prompt = (promptOverride != null && promptOverride.trim().isNotEmpty)
         ? promptOverride.trim()
@@ -485,17 +534,34 @@ class AppSettings extends ChangeNotifier {
   List<AiCredentialSlot> credentialSlotsFor(
     AiProvider provider, {
     bool includeDisabled = false,
+    String? model,
+    int requestsPerMinute = 0,
   }) => [
     for (final key in allKeysFor(provider, includeDisabled: includeDisabled))
       AiCredentialSlot(
         provider: provider,
-        model: modelFor(provider),
+        model: model ?? modelFor(provider),
         apiKey: key,
+        requestsPerMinute: requestsPerMinute,
       ),
   ];
 
   /// Translation goes to an AI service (one is chosen and has at least one key).
   bool get useCloud => translationSlots().isNotEmpty;
+
+  bool hasAiWorkKeys(AiWork work) {
+    final profile =
+        aiWorkProfile(work) ??
+        (work == AiWork.revision || work == AiWork.imported
+            ? aiWorkProfile(AiWork.subtitles)
+            : null);
+    if (profile == null) return useCloud;
+    for (final id in [profile.provider, profile.fallbackProvider]) {
+      final provider = aiProviderById(id);
+      if (provider != null && allKeysFor(provider).isNotEmpty) return true;
+    }
+    return false;
+  }
 
   static const _secure = FlutterSecureStorage();
 
@@ -514,6 +580,19 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> load() async {
     final prefs = _prefs = await SharedPreferences.getInstance();
+    _aiWork.clear();
+    try {
+      final profiles =
+          jsonDecode(prefs.getString('aiWorkProfiles') ?? '{}') as Map;
+      for (final work in AiWork.values) {
+        final profile = AiWorkProfile.fromJson(profiles[work.name]);
+        if (profile != null && aiProviderById(profile.provider) != null) {
+          _aiWork[work] = profile;
+        }
+      }
+    } catch (_) {
+      // Older installs and damaged preferences inherit the existing settings.
+    }
     language = prefs.getString('language') ?? 'auto';
     showSource = prefs.getBool('showSource') ?? false;
     backgroundLinks = prefs.getBool('backgroundLinks') ?? false;

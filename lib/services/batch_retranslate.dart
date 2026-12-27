@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/cue.dart';
 import 'active_work.dart';
+import 'ai_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
 import 'ai_metadata.dart';
@@ -25,6 +26,8 @@ typedef MetadataWork = ({
   int done,
   int total,
   String? error,
+  String? model,
+  DateTime? retryAt,
 });
 
 class _BatchTask {
@@ -74,14 +77,12 @@ class BatchRetranslate {
   }
 
   /// Whether a summarizer is configured (needed for films with no summary).
-  static bool get canSummarize =>
-      appSettings.resolveSummaryTarget()?.configured ?? false;
+  static bool get canSummarize => canMakeMetadata();
 
-  static OpenRouterTranslator? _defaultSummarizer(String videoId) =>
-      Translator.createSummarizer(
-        videoId: videoId,
-        promptOverride: appSettings.summaryPrompt,
-      );
+  static bool canMakeMetadata({bool tagsOnly = false}) =>
+      tagsOnly && appSettings.aiWorkProfile(AiWork.tags) != null
+      ? appSettings.hasAiWorkKeys(AiWork.tags)
+      : appSettings.resolveSummaryTarget()?.configured ?? false;
 
   /// Queues [ids]. Films already queued, or with a re-translation still
   /// running, are left alone unless [replaceExisting] is true (used when
@@ -92,6 +93,7 @@ class BatchRetranslate {
     bool metadataOnly = false,
     bool requireSummary = true,
     bool replaceExisting = false,
+    bool importedFile = false,
     bool replaceTags = false,
     bool tagsOnly = false,
     bool overwriteUserTitle = false,
@@ -125,14 +127,18 @@ class BatchRetranslate {
           done: 0,
           total: 0,
           error: null,
+          model: null,
+          retryAt: null,
         ),
     });
     pending.value = _queued.length;
+    String? batchConfigurationError;
     for (final MapEntry(key: id, value: task) in fresh.entries) {
       _chain = _chain.then((_) async {
         String? error;
         void progress(String? name, int done, int total) {
           if (task.cancelled) return;
+          final current = metadataWork.value[id];
           metadataWork.value = Map.unmodifiable({
             ...metadataWork.value,
             id: (
@@ -143,6 +149,8 @@ class BatchRetranslate {
               done: done,
               total: total,
               error: null,
+              model: current?.model,
+              retryAt: current?.retryAt,
             ),
           });
         }
@@ -150,20 +158,33 @@ class BatchRetranslate {
         try {
           if (!task.cancelled) {
             progress(null, 0, 0);
-            error = await _one(
-              id,
-              task: task,
-              resummarize: resummarize || metadataOnly,
-              metadataOnly: metadataOnly,
-              requireSummary: requireSummary,
-              replaceExisting: replaceExisting,
-              replaceTags: replaceTags,
-              tagsOnly: tagsOnly,
-              overwriteUserTitle: overwriteUserTitle,
-              createSummarizer: createSummarizer ?? _defaultSummarizer,
-              createTranslator: createTranslator,
-              onSummaryProgress: progress,
-            );
+            error = batchConfigurationError == null
+                ? await _one(
+                    id,
+                    task: task,
+                    resummarize: resummarize || metadataOnly,
+                    metadataOnly: metadataOnly,
+                    requireSummary: requireSummary,
+                    replaceExisting: replaceExisting,
+                    importedFile: importedFile,
+                    replaceTags: replaceTags,
+                    tagsOnly: tagsOnly,
+                    overwriteUserTitle: overwriteUserTitle,
+                    createSummarizer:
+                        createSummarizer ??
+                        (id) => Translator.createSummarizer(
+                          videoId: id,
+                          work: tagsOnly ? AiWork.tags : AiWork.summary,
+                        ),
+                    createTranslator: createTranslator,
+                    onSummaryProgress: progress,
+                  )
+                : 'Đã dừng lô. $batchConfigurationError';
+          }
+        } on OpenRouterError catch (e) {
+          error = e.message;
+          if (e.incompatibleModel || e.statusCode == 400 && e.permanent) {
+            batchConfigurationError = e.message;
           }
         } catch (e) {
           error = '$e';
@@ -182,6 +203,8 @@ class BatchRetranslate {
                 done: current.done,
                 total: current.total,
                 error: AppLog.sanitize(error),
+                model: current.model,
+                retryAt: null,
               );
             }
             metadataWork.value = Map.unmodifiable(next);
@@ -236,6 +259,7 @@ class BatchRetranslate {
     required bool metadataOnly,
     required bool requireSummary,
     bool replaceExisting = false,
+    required bool importedFile,
     required bool replaceTags,
     required bool tagsOnly,
     required bool overwriteUserTitle,
@@ -297,13 +321,33 @@ class BatchRetranslate {
         if (requireSummary || metadataOnly) return 'chưa chọn nguồn tóm tắt';
       } else {
         task.summarizer = summarizer;
+        summarizer.onRequestState = (model, retryAt) {
+          final current = metadataWork.value[id];
+          if (task.cancelled || current == null) return;
+          metadataWork.value = Map.unmodifiable({
+            ...metadataWork.value,
+            id: (
+              title: current.title,
+              metadataOnly: current.metadataOnly,
+              tagsOnly: current.tagsOnly,
+              running: current.running,
+              done: current.done,
+              total: current.total,
+              error: current.error,
+              model: model,
+              retryAt: retryAt,
+            ),
+          });
+        };
         try {
           final summaryTitle = saved.title;
           final text = (await summarizer.summarize(
             summaryTitle,
             saved.metadataDescription,
             [for (final i in indices) cues[i].source.trim()],
-            promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
+            promptOverride: tagsOnly
+                ? kTagPrompt
+                : (summarizer.summaryPrompt ?? appSettings.summaryPrompt),
             fresh: true,
             includeMetadata: !tagsOnly,
             onProgress: onSummaryProgress == null
@@ -381,6 +425,7 @@ class BatchRetranslate {
       filmContext: context,
       toLine: cues.length,
       autoApply: true,
+      importedFile: importedFile,
       createTranslator: createTranslator,
     );
     if (!task.cancelled) _hideProgress(id);

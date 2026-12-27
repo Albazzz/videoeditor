@@ -51,20 +51,16 @@ const kOpenRouterModels = [
     'Gemma 4 31B (miễn phí)',
     'Không mất tiền nhưng bị giới hạn số lần gọi mỗi ngày',
   ),
-  OpenRouterModel(
-    'google/gemini-2.5-flash',
-    'Gemini 2.5 Flash',
-    'Khuyên dùng để tóm tắt bối cảnh (context lớn, hiểu mạch phim tốt)',
-  ),
-  OpenRouterModel(
-    'google/gemini-2.5-pro',
-    'Gemini 2.5 Pro',
-    'Tóm tắt rất sâu, nắm nhân vật và xưng hô chính xác',
-  ),
+  OpenRouterModel('mistralai/mistral-5-flash', 'Mistral 5 Flash', 'Mistral AI'),
+  OpenRouterModel('mistralai/mistral-5-nano', 'Mistral 5 Nano', 'Mistral AI'),
 ];
 
 const kDefaultOpenRouterModel = 'mistralai/mistral-small-3.2-24b-instruct';
 const kDefaultSummaryModel = 'google/gemini-2.5-flash';
+const retiredOpenRouterSummaryModels = {
+  'google/gemini-2.5-flash',
+  'google/gemini-2.5-pro',
+};
 const kCustomSummaryEngine = 'custom';
 
 /// How the AI names the genres: a film may have several.
@@ -371,6 +367,8 @@ const kVercelModels = [
     'Mistral Small',
     'Mặc định: ít bị chặn nội dung, dịch Trung/Nhật khá · ~600đ một phim',
   ),
+  OpenRouterModel('mistral/mistral-5-flash', 'Mistral 5 Flash', 'Mistral AI'),
+  OpenRouterModel('mistral/mistral-5-nano', 'Mistral 5 Nano', 'Mistral AI'),
   OpenRouterModel(
     'google/gemini-2.5-flash',
     'Gemini 2.5 Flash',
@@ -484,12 +482,14 @@ class AiCredentialSlot {
     required this.model,
     required this.apiKey,
     this.endpoint,
+    this.requestsPerMinute = 0,
   });
 
   final AiProvider provider;
   final String model;
   final String apiKey;
   final String? endpoint;
+  final int requestsPerMinute;
 
   Uri get uri => Uri.parse(
     (endpoint != null && endpoint!.trim().isNotEmpty)
@@ -521,6 +521,7 @@ class OpenRouterError implements Exception {
     this.blocked = false,
     this.permanent = false,
     this.incompatibleModel = false,
+    this.statusCode,
   });
   final String message;
 
@@ -530,6 +531,13 @@ class OpenRouterError implements Exception {
   final bool blocked;
   final bool permanent;
   final bool incompatibleModel;
+  final int? statusCode;
+  bool get canUseFallback =>
+      !blocked &&
+      (incompatibleModel ||
+          account ||
+          statusCode == 429 ||
+          (statusCode ?? 0) >= 500);
   @override
   String toString() => message;
 }
@@ -580,6 +588,11 @@ class OpenRouterTranslator implements Translator {
     this.additionalInstruction = '',
     this.contextBefore = const [],
     this.fallback,
+    this.useConfiguredFallback = false,
+    this.configurationError,
+    this.reviewAssistant,
+    this.titleAssistant,
+    this.tagAssistant,
     this.review = false,
     this.filmContext = '',
     this.forPage = false,
@@ -590,6 +603,7 @@ class OpenRouterTranslator implements Translator {
     this.summaryEndpoint,
     this.summaryPrompt,
     this.tagFallbackModel,
+    this.tagInstructions,
     this.keyEnabled,
     this.slotPriority,
     http.Client? client,
@@ -636,12 +650,17 @@ class OpenRouterTranslator implements Translator {
       keyEnabled?.call(slot.apiKey) ?? true;
 
   final OpenRouterTranslator? fallback;
+  final bool useConfiguredFallback;
+  final String? configurationError;
+  final OpenRouterTranslator? reviewAssistant, titleAssistant, tagAssistant;
+  void Function(String model, DateTime? retryAt)? onRequestState;
   final String? summaryModel;
   final AiProvider? summaryProvider;
   final String? summaryApiKey;
   final String? summaryEndpoint;
   final String? summaryPrompt;
   final String? tagFallbackModel;
+  final String? tagInstructions;
   final bool review;
   String filmContext;
   void setFilmContext(String text) {
@@ -678,7 +697,7 @@ class OpenRouterTranslator implements Translator {
           'Tiêu đề: <tựa phim chuẩn>\n'
           '$_tagLines\nSau đó viết tóm tắt theo yêu cầu ở trên.';
     }
-    if (instruction == kTagPrompt) {
+    if (customPrompt == kTagPrompt) {
       String limit(String value, int length) => value.length <= length
           ? value
           : String.fromCharCodes(value.runes.take(length));
@@ -695,7 +714,9 @@ class OpenRouterTranslator implements Translator {
         'dialogue': [for (final line in sample) limit(line, 140)],
       };
       Future<String> tagWith(String? selected) => askModel(
-        instruction,
+        tagInstructions == null
+            ? instruction
+            : '$tagInstructions\n\n$kTagPrompt',
         data,
         tokens: 600,
         modelOverride: selected,
@@ -738,19 +759,79 @@ class OpenRouterTranslator implements Translator {
     );
     final chunks = chunkByLength(lines, budget: 18000, maxLines: 700);
     final total = chunks.length <= 1 ? 1 : chunks.length + 1;
-    onProgress?.call(0, total);
+    final extra = includeMetadata
+        ? (titleAssistant == null ? 0 : 1) + (tagAssistant == null ? 0 : 1)
+        : 0;
+    onProgress?.call(0, total + extra);
+    String result;
     if (chunks.length <= 1) {
-      final result = await digest(lines);
-      onProgress?.call(1, total);
-      return result;
+      result = await digest(lines);
+    } else {
+      for (final c in chunks) {
+        notes.add(await digest(lines.sublist(c.$1, c.$2)));
+        onProgress?.call(notes.length, total + extra);
+      }
+      result = await digest(notes);
     }
-    for (final c in chunks) {
-      notes.add(await digest(lines.sublist(c.$1, c.$2)));
-      onProgress?.call(notes.length, total);
+    onProgress?.call(total, total + extra);
+    if (extra == 0) return result;
+
+    final summary = parseFilmSummaryMetadata(
+      result,
+      fallbackTitle: title,
+      description: description,
+    );
+    var suggestedTitle = summary.suggestedTitle;
+    var completed = total;
+    if (titleAssistant case final assistant?) {
+      assistant.onRequestState = onRequestState;
+      final answer = await assistant.askModel(
+        '${assistant.summaryPrompt ?? ''}\n'
+        'Đặt tiêu đề phim dựa trên tiêu đề gốc, mô tả và tóm tắt. '
+        'Giữ mã phim nếu có và giữ nguyên tên riêng có căn cứ. '
+        'Trả một dòng Tiêu đề: ...',
+        {
+          'title': title,
+          'description': description,
+          'summary': summary.filmContext,
+        },
+        tokens: 256,
+        setTemperature: false,
+      );
+      suggestedTitle = parseFilmSummaryMetadata(answer).suggestedTitle;
+      onProgress?.call(++completed, total + extra);
     }
-    final result = await digest(notes);
-    onProgress?.call(total, total);
-    return result;
+    if (tagAssistant case final assistant?) {
+      assistant.onRequestState = onRequestState;
+      final tags = await assistant.summarize(
+        title,
+        description,
+        lines,
+        promptOverride: kTagPrompt,
+        fresh: true,
+      );
+      onProgress?.call(++completed, total + extra);
+      return [
+        if (suggestedTitle.isNotEmpty) 'Tiêu đề: $suggestedTitle',
+        tags,
+        summary.filmContext,
+      ].join('\n');
+    }
+    // Keep the tags and the summary returned by the original request.
+    final withoutTitle = result
+        .replaceFirst(
+          RegExp(
+            r'^\s*\**(?:Tiêu đề|Title)\**\s*[:：].*$',
+            caseSensitive: false,
+            multiLine: true,
+          ),
+          '',
+        )
+        .trim();
+    return [
+      if (suggestedTitle.isNotEmpty) 'Tiêu đề: $suggestedTitle',
+      withoutTitle,
+    ].join('\n');
   }
 
   static const _maxTraces = 4000;
@@ -955,6 +1036,9 @@ class OpenRouterTranslator implements Translator {
 
   void _checkActive() {
     if (_disposed) throw const TranslationCancelled();
+    if (configurationError case final message?) {
+      throw OpenRouterError(message, account: true);
+    }
     if (_fatal != null) throw _fatal!;
   }
 
@@ -976,8 +1060,7 @@ class OpenRouterTranslator implements Translator {
     _checkActive();
   }
 
-  Future<void> _waitForTurn([_RateGate? targetGate]) async {
-    final g = targetGate ?? _gate;
+  Future<void> _waitForTurn(_RateGate g, int requestsPerMinute) async {
     while (true) {
       _checkActive();
       final delay = g.next.difference(DateTime.now());
@@ -985,7 +1068,7 @@ class OpenRouterTranslator implements Translator {
         await _rateWait(delay);
         continue;
       }
-      g.next = DateTime.now().add(g.spacing);
+      g.reserve(requestsPerMinute);
       return;
     }
   }
@@ -1296,6 +1379,42 @@ class OpenRouterTranslator implements Translator {
     String? endpointOverride,
     bool setTemperature = true,
   }) async {
+    try {
+      return await _askModel(
+        instruction,
+        data,
+        tokens: tokens,
+        modelOverride: modelOverride,
+        providerOverride: providerOverride,
+        apiKeyOverride: apiKeyOverride,
+        endpointOverride: endpointOverride,
+        setTemperature: setTemperature,
+      );
+    } on OpenRouterError catch (e) {
+      final backup = fallback;
+      if (!useConfiguredFallback || backup == null || !e.canUseFallback) {
+        rethrow;
+      }
+      backup.onRequestState = onRequestState;
+      return backup.askModel(
+        instruction,
+        data,
+        tokens: tokens,
+        setTemperature: setTemperature,
+      );
+    }
+  }
+
+  Future<String> _askModel(
+    String instruction,
+    Object data, {
+    required int tokens,
+    String? modelOverride,
+    AiProvider? providerOverride,
+    String? apiKeyOverride,
+    String? endpointOverride,
+    required bool setTemperature,
+  }) async {
     final activeProvider = providerOverride ?? provider;
     final activeModel =
         (modelOverride != null && modelOverride.trim().isNotEmpty)
@@ -1311,42 +1430,41 @@ class OpenRouterTranslator implements Translator {
         : (providerOverride == null
               ? _endpoint
               : Uri.parse(activeProvider.endpoint));
-    final activeGate =
-        (activeEndpoint == _endpoint &&
-            activeModel == model &&
-            activeKey == apiKey)
-        ? _gate
-        : _gates.putIfAbsent(
-            '$activeEndpoint|$activeModel|${activeKey.hashCode}',
-            _RateGate.new,
-          );
+    final overrideSlot = AiCredentialSlot(
+      provider: activeProvider,
+      model: activeModel,
+      apiKey: activeKey,
+      endpoint: activeEndpoint.toString() == activeProvider.endpoint
+          ? null
+          : activeEndpoint.toString(),
+    );
     await _acquire();
     try {
       final hasOverride =
-          providerOverride != null ||
-          apiKeyOverride != null ||
-          endpointOverride != null ||
-          modelOverride != null;
-      final candidates = hasOverride
-          ? [
-              AiCredentialSlot(
-                provider: activeProvider,
-                model: activeModel,
-                apiKey: activeKey,
-                endpoint: cleanEndpoint.isNotEmpty ? cleanEndpoint : null,
-              ),
-            ]
-          : _credentialSlots;
+          !_credentialSlots.contains(overrideSlot) ||
+          (_credentialSlots.first != overrideSlot &&
+              (modelOverride != null ||
+                  providerOverride != null ||
+                  apiKeyOverride != null));
+      final candidates = hasOverride ? [overrideSlot] : _credentialSlots;
       final tried = <int>{};
+      OpenRouterError? lastError;
       for (var attempt = 1; attempt <= candidates.length * 2; attempt++) {
         final now = DateTime.now();
         int idx = 0;
         if (!hasOverride) {
           final picked = _pickBestSlot(now, exclude: tried);
           if (picked == null) {
-            if (tried.length >= candidates.length) break;
             tried.clear();
-            idx = _pickBestSlot(now) ?? 0;
+            final next = _pickBestSlot(now);
+            if (next == null) {
+              throw lastError ??
+                  const OpenRouterError(
+                    'Không có key AI khả dụng',
+                    account: true,
+                  );
+            }
+            idx = next;
           } else {
             idx = picked;
           }
@@ -1359,8 +1477,14 @@ class OpenRouterTranslator implements Translator {
           tried.add(idx);
           continue;
         }
-        final slotGate = hasOverride ? activeGate : _gateForSlot(slot);
-        await _waitForTurn(slotGate);
+        final slotGate = _gateForSlot(slot);
+        final via = '${slot.provider.name} · ${slot.model}';
+        onRequestState?.call(
+          via,
+          slotGate.next.isAfter(now) ? slotGate.next : null,
+        );
+        await _waitForTurn(slotGate, slot.requestsPerMinute);
+        onRequestState?.call(via, null);
         if (!_keyIsEnabled(slot)) {
           tried.add(idx);
           continue;
@@ -1405,27 +1529,55 @@ class OpenRouterTranslator implements Translator {
           if (!abort.isCompleted) abort.complete();
           slotGate.inFlight--;
         }
-        if (res.statusCode == 401 ||
-            res.statusCode == 402 ||
-            res.statusCode == 403) {
+        if (res.statusCode == 401 || res.statusCode == 402) {
           slotGate.deadUntil = DateTime.now().add(const Duration(minutes: 10));
           tried.add(idx);
-          if (!hasOverride && tried.length < candidates.length) continue;
-          throw OpenRouterError(
-            'Không thể rà nội dung (HTTP ${res.statusCode})',
+          lastError = OpenRouterError(
+            '$via · HTTP ${res.statusCode}',
             account: true,
+            statusCode: res.statusCode,
           );
-        }
-        if (res.statusCode == 429) {
-          final delay =
-              retryAfter(res.headers['retry-after'], '') ?? retryDelay;
-          slotGate.next = DateTime.now().add(delay);
-          tried.add(idx);
-          if (!hasOverride && tried.length < candidates.length) {
+          if (!hasOverride &&
+              _pickBestSlot(DateTime.now(), exclude: tried, advance: false) !=
+                  null) {
             continue;
           }
+          throw lastError;
+        }
+        if (res.statusCode == 429) {
+          final detail = _errorText(
+            utf8.decode(res.bodyBytes, allowMalformed: true),
+          );
+          final delay =
+              retryAfter(res.headers['retry-after'], detail) ?? retryDelay;
+          final rpm = int.tryParse(
+            RegExp(
+                  r'limit of (\d+) requests per minute',
+                ).firstMatch(detail)?[1] ??
+                '',
+          );
+          if (rpm != null && rpm > 0) {
+            slotGate.spacing = Duration(
+              milliseconds: (60000 / rpm).ceil() + 100,
+            );
+          }
+          final retryAt = DateTime.now().add(delay);
+          if (retryAt.isAfter(slotGate.next)) slotGate.next = retryAt;
+          tried.add(idx);
+          if (!hasOverride &&
+              _pickBestSlot(DateTime.now(), exclude: tried, advance: false) !=
+                  null) {
+            continue;
+          }
+          if (useConfiguredFallback &&
+              fallback != null &&
+              fallback!._nextReadyDelay() < _nextReadyDelay()) {
+            throw OpenRouterError(
+              '$via · HTTP 429 · ${AppLog.sanitize(detail)}',
+              statusCode: 429,
+            );
+          }
           if (attempt < candidates.length * 2) {
-            await _rateWait(delay);
             continue;
           }
         }
@@ -1438,20 +1590,18 @@ class OpenRouterTranslator implements Translator {
             utf8.decode(res.bodyBytes, allowMalformed: true),
             includeRawBody: false,
           ).trim();
-          final unavailable = RegExp(
-            r'no endpoints found|not a valid model|model(?:\s+\S+){0,5}\s+(?:not found|not available|not supported|does not exist)|unsupported model',
-            caseSensitive: false,
-          ).hasMatch(detail);
+          final unavailable = _isModelError(detail);
           for (final key in {activeKey, slot.apiKey}) {
             if (key.isNotEmpty) detail = detail.replaceAll(key, '***');
           }
           detail = AppLog.sanitize(detail).replaceAll(RegExp(r'\s+'), ' ');
           if (detail.length > 240) detail = '${detail.substring(0, 240)}…';
           throw OpenRouterError(
-            'Không thể rà nội dung (HTTP ${res.statusCode})'
+            '$via · Không thể rà nội dung (HTTP ${res.statusCode})'
             '${detail.isEmpty ? '' : ' · $detail'}',
             incompatibleModel:
                 (res.statusCode == 400 || res.statusCode == 404) && unavailable,
+            statusCode: res.statusCode,
           );
         }
         final decoded = jsonDecode(utf8.decode(res.bodyBytes));
@@ -1466,7 +1616,7 @@ class OpenRouterTranslator implements Translator {
         }
         return content;
       }
-      throw const OpenRouterError('Không thể rà nội dung');
+      throw lastError ?? const OpenRouterError('Không thể rà nội dung');
     } finally {
       _release();
     }
@@ -1477,9 +1627,12 @@ class OpenRouterTranslator implements Translator {
       return out;
     }
     try {
-      final answer = await askModel(
-        'Bối cảnh phim: $filmContext. Rà lại nghĩa, tên riêng và xưng hô. '
-        'Chỉ trả JSON các câu sai cần sửa theo số gốc, ví dụ {"2":"câu đúng"}. Nếu đúng trả {}.',
+      final assistant = reviewAssistant ?? this;
+      final answer = await assistant.askModel(
+        assistant == this || assistant.systemPrompt == null
+            ? 'Bối cảnh phim: $filmContext. Rà lại nghĩa, tên riêng và xưng hô. '
+                  'Chỉ trả JSON các câu sai cần sửa theo số gốc, ví dụ {"2":"câu đúng"}. Nếu đúng trả {}.'
+            : '${assistant.systemPrompt}\nBối cảnh phim: $filmContext. Chỉ trả JSON các câu cần sửa theo số gốc.',
         [
           for (int i = 0; i < lines.length; i++)
             if (out[i] != null) [i + 1, lines[i], out[i]],
@@ -1670,7 +1823,7 @@ class OpenRouterTranslator implements Translator {
           }
           _checkActive();
           if (!_keyIsEnabled(slot)) continue;
-          gate.next = DateTime.now().add(gate.spacing);
+          gate.reserve(slot.requestsPerMinute);
           gate.inFlight++;
           final started = DateTime.now();
           final structKey = '${slot.provider.id}|${slot.model}';
@@ -1833,6 +1986,8 @@ class OpenRouterTranslator implements Translator {
                     : '${slot.provider.name} từ chối ($code): $detail',
                 blocked: blocked,
                 permanent: true,
+                incompatibleModel: !blocked && _isModelError(detail),
+                statusCode: code,
               );
             }
             if (code == 429) {
@@ -1867,23 +2022,7 @@ class OpenRouterTranslator implements Translator {
               }
               final backup = fallback;
               if (backup != null) {
-                await backup._acquire();
-                final List<String?> out;
-                try {
-                  out = await backup._send(lines, lang, context);
-                } finally {
-                  backup._release();
-                }
-                for (var i = 0; i < lines.length; i++) {
-                  if (out[i] != null) {
-                    _recordTrace(
-                      lines[i],
-                      out[i]!,
-                      backup.traceFor(lines[i], out[i]!),
-                    );
-                  }
-                }
-                return out;
+                return _translateViaBackup(backup, lines, lang, context);
               }
               throw _Retry(
                 '${slot.provider.name} giới hạn tần suất (429): $detail',
@@ -1892,6 +2031,7 @@ class OpenRouterTranslator implements Translator {
             if (code != 200) {
               throw _Retry(
                 '${slot.provider.name} lỗi $code: ${_errorText(res.body)}',
+                statusCode: code,
               );
             }
             final body = jsonDecode(utf8.decode(res.bodyBytes));
@@ -1968,6 +2108,10 @@ class OpenRouterTranslator implements Translator {
         }
       } on OpenRouterError catch (e) {
         if (e is TranslationCancelled) rethrow;
+        final backup = fallback;
+        if (useConfiguredFallback && backup != null && e.canUseFallback) {
+          return _translateViaBackup(backup, lines, lang, context);
+        }
         if (e.account) {
           _fatal = e;
           for (final w in _waiting) {
@@ -1987,6 +2131,12 @@ class OpenRouterTranslator implements Translator {
           _client = http.Client();
         }
         if (attempt >= attempts || _disposed) {
+          final backup = fallback;
+          if (useConfiguredFallback && backup != null &&
+              (e is SocketException || e is TimeoutException ||
+                  e is _Retry && (e.statusCode ?? 0) >= 500)) {
+            return _translateViaBackup(backup, lines, lang, context);
+          }
           if (socketReset) {
             AppLog.i(
               _logTag,
@@ -2012,6 +2162,32 @@ class OpenRouterTranslator implements Translator {
       }
     }
   }
+
+  Future<List<String?>> _translateViaBackup(
+    OpenRouterTranslator backup,
+    List<String> lines,
+    String lang,
+    List<(String, String)> context,
+  ) async {
+    await backup._acquire();
+    try {
+      final out = await backup._send(lines, lang, context);
+      for (var i = 0; i < out.length; i++) {
+        final text = out[i];
+        if (text != null) {
+          _recordTrace(lines[i], text, backup.traceFor(lines[i], text));
+        }
+      }
+      return out;
+    } finally {
+      backup._release();
+    }
+  }
+
+  static bool _isModelError(String detail) => RegExp(
+    r'no endpoints found|not a valid model|invalid model|model(?:\s+\S+){0,5}\s+(?:not found|not available|not supported|does not exist)|unsupported model',
+    caseSensitive: false,
+  ).hasMatch(detail);
 
   static String _errorText(String body, {bool includeRawBody = true}) {
     try {
@@ -2056,6 +2232,9 @@ class OpenRouterTranslator implements Translator {
     _waiting.clear();
     _waitingChars = 0;
     await fallback?.dispose();
+    await reviewAssistant?.dispose();
+    await titleAssistant?.dispose();
+    await tagAssistant?.dispose();
     if (_ownsClient) _client.close();
   }
 }
@@ -2201,11 +2380,19 @@ class _RateGate {
   Duration spacing = Duration.zero;
   int inFlight = 0;
   DateTime deadUntil = DateTime(0);
+
+  void reserve(int requestsPerMinute) {
+    final interval = requestsPerMinute == 0
+        ? Duration.zero
+        : Duration(milliseconds: (60000 / requestsPerMinute).ceil());
+    next = DateTime.now().add(interval > spacing ? interval : spacing);
+  }
 }
 
 class _Retry implements Exception {
-  _Retry(this.message);
+  _Retry(this.message, {this.statusCode});
   final String message;
+  final int? statusCode;
   @override
   String toString() => message;
 }

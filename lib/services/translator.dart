@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 import 'package:http/http.dart' as http;
 
+import 'ai_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
 import 'crash_trail.dart';
@@ -89,9 +90,33 @@ abstract class Translator {
     String filmContext = '',
     List<(String, String)> contextBefore = const [],
     bool forPage = false,
+    AiWork work = AiWork.subtitles,
     http.Client? client,
   }) {
     if (!force && !appSettings.translate) return PassthroughTranslator();
+    final pageWork = forPage || work == AiWork.page;
+    final selectedWork = pageWork ? AiWork.page : work;
+    final profile =
+        appSettings.aiWorkProfile(selectedWork) ??
+        (pageWork && appSettings.pageTranslateEngine != 'same'
+            ? null
+            : appSettings.aiWorkProfile(AiWork.subtitles));
+    OpenRouterTranslator? reviewAssistant() => !pageWork && appSettings.aiReview
+        ? createWorkClient(AiWork.review, videoId: videoId, client: client)
+        : null;
+    if (profile != null) {
+      return _fromProfile(
+        profile,
+        videoId: videoId,
+        forPage: pageWork,
+        filmContext: filmContext,
+        additionalInstruction: additionalInstruction,
+        contextBefore: contextBefore,
+        reviewAssistant: reviewAssistant(),
+        client: client,
+        systemPrompt: appSettings.aiPrompt,
+      );
+    }
     final pageOverride = forPage && appSettings.pageTranslateEngine != 'same';
     final cloud = pageOverride
         ? appSettings.pageAiProvider
@@ -118,6 +143,7 @@ abstract class Translator {
             : appSettings.aiTranslationPriority,
         client: client,
         review: !forPage && appSettings.aiReview,
+        reviewAssistant: reviewAssistant(),
         summaryModel: sumTarget?.model,
         summaryProvider: sumTarget?.provider,
         summaryApiKey: sumTarget?.apiKey,
@@ -175,7 +201,38 @@ abstract class Translator {
     String? apiKeyOverride,
     String? endpointOverride,
     String? promptOverride,
+    AiWork work = AiWork.summary,
+    http.Client? client,
   }) {
+    final profile =
+        modelOverride == null &&
+            providerOverride == null &&
+            apiKeyOverride == null &&
+            endpointOverride == null
+        ? appSettings.aiWorkProfile(work) ??
+              appSettings.aiWorkProfile(AiWork.summary)
+        : null;
+    final title =
+        work == AiWork.summary &&
+            appSettings.aiWorkProfile(AiWork.title) != null
+        ? createWorkClient(AiWork.title, videoId: videoId, client: client)
+        : null;
+    final tags =
+        work == AiWork.summary && appSettings.aiWorkProfile(AiWork.tags) != null
+        ? createWorkClient(AiWork.tags, videoId: videoId, client: client)
+        : null;
+    if (profile != null) {
+      return _fromProfile(
+        profile,
+        videoId: videoId,
+        filmContext: filmContext,
+        summaryPrompt: promptOverride ?? appSettings.summaryPrompt,
+        customTagPrompt: work == AiWork.tags && appSettings.aiWorkProfile(work) != null,
+        titleAssistant: title,
+        tagAssistant: tags,
+        client: client,
+      );
+    }
     final target = appSettings.resolveSummaryTarget(
       modelOverride: modelOverride,
       providerOverride: providerOverride,
@@ -183,7 +240,11 @@ abstract class Translator {
       endpointOverride: endpointOverride,
       promptOverride: promptOverride,
     );
-    if (target == null || !target.configured) return null;
+    if (target == null || !target.configured) {
+      unawaited(title?.dispose());
+      unawaited(tags?.dispose());
+      return null;
+    }
     final baseProv = target.provider ?? kOpenRouter;
     final customEndpoint =
         target.isCustom || (endpointOverride?.trim().isNotEmpty ?? false);
@@ -195,7 +256,7 @@ abstract class Translator {
               apiKey: target.apiKey,
             ),
             for (final k in appSettings.allKeysFor(baseProv))
-              if (k != target.apiKey)
+              if (k != target.apiKey && apiKeyOverride == null)
                 AiCredentialSlot(
                   provider: baseProv,
                   model: target.model,
@@ -217,21 +278,134 @@ abstract class Translator {
       summaryApiKey: target.apiKey,
       summaryEndpoint: customEndpoint ? target.endpoint : null,
       summaryPrompt: target.prompt,
+      titleAssistant: title,
+      tagAssistant: tags,
+      client: client,
       tagFallbackModel: !customEndpoint && baseProv == kOpenRouter
           ? appSettings.modelFor(kOpenRouter)
           : null,
     );
   }
 
+  static OpenRouterTranslator? createWorkClient(
+    AiWork work, {
+    String videoId = '',
+    AiWorkProfile? profile,
+    http.Client? client,
+  }) {
+    final selected = profile ?? appSettings.aiWorkProfile(work);
+    if (selected == null) return null;
+    return _fromProfile(
+      selected,
+      videoId: videoId,
+      client: client,
+      forPage: work == AiWork.page,
+      customTagPrompt: work == AiWork.tags,
+    );
+  }
+
+  static OpenRouterTranslator _fromProfile(
+    AiWorkProfile profile, {
+    String videoId = '',
+    bool forPage = false,
+    String filmContext = '',
+    String additionalInstruction = '',
+    List<(String, String)> contextBefore = const [],
+    String? systemPrompt,
+    String? summaryPrompt,
+    bool customTagPrompt = false,
+    OpenRouterTranslator? reviewAssistant,
+    OpenRouterTranslator? titleAssistant,
+    OpenRouterTranslator? tagAssistant,
+    http.Client? client,
+  }) {
+    List<AiCredentialSlot> slotsFor(String id, String model) {
+      final provider = aiProviderById(id);
+      if (provider == null || model.trim().isEmpty) return const [];
+      return appSettings.credentialSlotsFor(
+        provider,
+        model: model,
+        requestsPerMinute: profile.requestsPerMinute,
+      );
+    }
+
+    final slots = slotsFor(profile.provider, profile.model);
+    final backup = slotsFor(profile.fallbackProvider, profile.fallbackModel);
+    final missingKeys = slots.isEmpty && backup.isEmpty;
+    final prompt = profile.prompt.isEmpty ? null : profile.prompt;
+    OpenRouterTranslator build(
+      List<AiCredentialSlot> available, {
+      bool main = false,
+    }) {
+      final first =
+          available.firstOrNull ??
+          AiCredentialSlot(
+            provider: aiProviderById(profile.provider) ?? kOpenRouter,
+            model: profile.model,
+            apiKey: '',
+          );
+      return OpenRouterTranslator(
+        apiKey: first.apiKey,
+        configurationError: missingKeys
+            ? 'Chưa có key đang bật cho ${first.provider.name} · ${first.model}'
+            : null,
+        model: first.model,
+        provider: first.provider,
+        slots: available,
+        client: client,
+        videoId: videoId,
+        forPage: forPage,
+        filmContext: filmContext,
+        additionalInstruction: additionalInstruction,
+        contextBefore: contextBefore,
+        keyEnabled: appSettings.isAiKeyEnabled,
+        slotPriority: appSettings.aiKeyPriority,
+        systemPrompt: prompt ?? systemPrompt,
+        summaryPrompt: prompt ?? summaryPrompt,
+        tagInstructions: customTagPrompt ? prompt : null,
+        titleAssistant: main ? titleAssistant : null,
+        tagAssistant: main ? tagAssistant : null,
+        reviewAssistant: main ? reviewAssistant : null,
+        review:
+            main && !forPage && systemPrompt != null && appSettings.aiReview,
+        useConfiguredFallback: main && slots.isNotEmpty && backup.isNotEmpty,
+        fallback: main && slots.isNotEmpty && backup.isNotEmpty
+            ? build(backup)
+            : null,
+      );
+    }
+
+    return build(slots.isEmpty ? backup : slots, main: true);
+  }
+
   /// Whether anything can translate on this device.
-  static bool get available =>
-      appSettings.useCloud || TranslatorPacks.supported;
+  static bool get available => availableFor(AiWork.subtitles);
+
+  static bool availableFor(AiWork work) =>
+      appSettings.hasAiWorkKeys(work) || TranslatorPacks.supported;
 
   /// Short description for screens.
-  static String get label => appSettings.useCloud
-      ? '${appSettings.translationPrimaryProvider!.name} · '
-            '${appSettings.modelFor(appSettings.translationPrimaryProvider!)}'
-      : 'trên máy (Google ML Kit)';
+  static String get label => labelFor(AiWork.subtitles);
+
+  static String labelFor(AiWork work) {
+    final profile = appSettings.aiWorkProfile(work) ??
+        appSettings.aiWorkProfile(AiWork.subtitles);
+    if (profile != null) {
+      final provider = aiProviderById(profile.provider);
+      if (provider != null && appSettings.allKeysFor(provider).isNotEmpty) {
+        return '${provider.name} · ${profile.model}';
+      }
+      final backup = aiProviderById(profile.fallbackProvider);
+      if (backup != null && appSettings.allKeysFor(backup).isNotEmpty) {
+        return '${backup.name} · ${profile.fallbackModel}';
+      }
+      return '${provider?.name ?? profile.provider} · ${profile.model} · thiếu key';
+    }
+    final provider = appSettings.translationPrimaryProvider;
+    return provider != null && appSettings.useCloud
+        ? '${provider.name} · ${appSettings.modelFor(provider)}'
+        : 'trên máy (Google ML Kit)';
+  }
 }
 
 /// Translates [lines] one by one, a few at a time; a failed line is null.

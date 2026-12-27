@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/services/ai_work.dart';
+import 'package:video/services/app_settings.dart';
 import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/translator.dart';
 import 'package:video/services/translation_reports.dart';
@@ -66,6 +69,118 @@ OpenRouterTranslator make(http.Client client, {int maxLines = 3}) =>
     );
 
 void main() {
+  test(
+    'summary requests rotate keys and honor a Retry-After in the body',
+    () async {
+      OpenRouterTranslator.resetRateLimits();
+      final attempts = <String?>[];
+      final waits = <DateTime>[];
+      final t =
+          OpenRouterTranslator(
+              apiKey: 'profile-a',
+              model: 'model-tags',
+              slots: const [
+                AiCredentialSlot(
+                  provider: kOpenRouter,
+                  model: 'model-tags',
+                  apiKey: 'profile-a',
+                ),
+                AiCredentialSlot(
+                  provider: kOpenRouter,
+                  model: 'model-tags',
+                  apiKey: 'profile-b',
+                ),
+              ],
+              summaryModel: 'model-tags',
+              summaryProvider: kOpenRouter,
+              summaryApiKey: 'profile-a',
+              client: MockClient((request) async {
+                attempts.add(request.headers['authorization']);
+                if (attempts.length < 3) {
+                  return http.Response(
+                    '{"error":{"message":"Retry after 0.05s."}}',
+                    429,
+                  );
+                }
+                return http.Response(
+                  '{"choices":[{"message":{"content":"Tags: ABC"}}]}',
+                  200,
+                );
+              }),
+            )
+            ..onRequestState = (_, time) {
+              if (time != null) waits.add(time);
+            };
+      addTearDown(t.dispose);
+      expect(
+        await t.summarize('ABC-123', '', [], promptOverride: kTagPrompt),
+        'Tags: ABC',
+      );
+      expect(attempts.take(2), ['Bearer profile-a', 'Bearer profile-b']);
+      expect(waits, isNotEmpty);
+    },
+  );
+
+  test('a full film summary uses the selected title and tag models', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    await appSettings.load();
+    addTearDown(() async {
+      SharedPreferences.setMockInitialValues({});
+      await appSettings.load();
+    });
+    appSettings.openRouterKey = 'test-or';
+    appSettings.vercelKey = 'test-vc';
+    for (final (work, provider, model) in [
+      (AiWork.summary, 'openrouter', 'context-model'),
+      (AiWork.title, 'vercel', 'title-model'),
+      (AiWork.tags, 'openrouter', 'tags-model'),
+    ]) {
+      await appSettings.setAiWorkProfile(
+        work,
+        AiWorkProfile(provider: provider, model: model),
+      );
+    }
+    final requests = <(String, String)>[];
+    final client = MockClient((request) async {
+      final data = jsonDecode(request.body);
+      final model = data['model'] as String;
+      requests.add((request.url.host, model));
+      final text = switch (model) {
+        'context-model' =>
+          'Tiêu đề: Tiêu đề cũ\nThể loại: Hài\n2. Một chuyến đi.',
+        'title-model' => 'Tiêu đề: Tiêu đề mới',
+        'tags-model' => 'Tags: ABC\nDiễn viên: \nThể loại: Hành động',
+        _ => throw StateError('Unexpected model $model'),
+      };
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': text},
+              },
+            ],
+          }),
+        ),
+        200,
+      );
+    });
+    final t = Translator.createSummarizer(client: client)!;
+    addTearDown(t.dispose);
+    final raw = await t.summarize('ABC-123', '', [
+      'Lời thoại',
+    ], includeMetadata: true);
+    final meta = parseFilmSummaryMetadata(raw, fallbackTitle: 'ABC-123');
+    expect(meta.suggestedTitle, 'Tiêu đề mới');
+    expect(meta.suggestedTags, ['ABC', 'Hành động']);
+    expect(meta.filmContext, contains('Một chuyến đi'));
+    expect(requests, [
+      ('openrouter.ai', 'context-model'),
+      ('ai-gateway.vercel.sh', 'title-model'),
+      ('openrouter.ai', 'tags-model'),
+    ]);
+  });
   setUp(OpenRouterTranslator.resetRateLimits);
   test('edited film context replaces the previous system reference', () {
     final t = OpenRouterTranslator(

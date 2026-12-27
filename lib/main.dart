@@ -15,6 +15,7 @@ import 'services/subtitle_resume.dart';
 import 'services/subtitle_store.dart';
 import 'widgets/background_subtitles_bar.dart';
 import 'services/app_log.dart';
+import 'services/ai_model_catalog.dart';
 import 'services/app_settings.dart';
 import 'services/startup_metrics.dart';
 import 'services/open_page.dart';
@@ -55,6 +56,7 @@ Future<void> main() async {
     onOpen: () => openSubtitleLibrary.value++,
   );
   setupTransfers();
+  AiModelCatalog.instance.start();
   runApp(VideoSubApp(crash: crash));
   WidgetsBinding.instance.addPostFrameCallback(
     (_) => StartupMetrics.instance.markFirstFrame(),

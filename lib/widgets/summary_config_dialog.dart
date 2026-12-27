@@ -25,7 +25,7 @@ class SummaryConfigResult {
 /// Human-readable one-line summary of the currently configured summary model
 /// and source (never returns an empty model string).
 String summaryConfigLabel() {
-  final target = appSettings.resolveSummaryTarget();
+  final target = appSettings.resolveSummaryTarget(useWorkProfile: false);
   if (target == null) return appSettings.summaryModelFor();
   final sameTranslate =
       appSettings.summaryModel == AppSettings.kSameSummaryModel &&
@@ -187,7 +187,7 @@ Future<SummaryConfigResult?> showSummaryConfigDialog(
     }
   }
 
-  final target = appSettings.resolveSummaryTarget();
+  final target = appSettings.resolveSummaryTarget(useWorkProfile: false);
   return SummaryConfigResult(
     engineId: picked.engine,
     model: target?.model ?? appSettings.summaryModelFor(),
@@ -284,12 +284,7 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
   @override
   Widget build(BuildContext context) {
     final presetProv = _activePresetProvider();
-    final presetModels = <OpenRouterModel>[
-      ...kSummaryModels,
-      if (presetProv != null)
-        for (final m in presetProv.models)
-          if (!kSummaryModels.any((x) => x.id == m.id)) m,
-    ];
+    final presetModels = presetProv?.models ?? const <OpenRouterModel>[];
     final currentTyped = _modelCtrl.text.trim();
     final radioValue = _sameAsTranslate
         ? AppSettings.kSameSummaryModel
@@ -336,6 +331,12 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
                       selected: _engine == p.id,
                       onSelected: (_) => setState(() {
                         _engine = p.id;
+                        if (!_sameAsTranslate &&
+                            !p.models.any(
+                              (model) => model.id == _modelCtrl.text.trim(),
+                            )) {
+                          _modelCtrl.text = appSettings.modelFor(p);
+                        }
                         _errorText = null;
                       }),
                     ),

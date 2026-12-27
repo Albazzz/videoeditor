@@ -455,6 +455,26 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     String? promptOverride,
   }) {
     if (_ownsTranslator) {
+      final created = Translator.createSummarizer(
+        videoId: videoId,
+        filmContext: filmContext,
+        modelOverride: modelOverride,
+        providerOverride: providerOverride,
+        apiKeyOverride: apiKeyOverride,
+        endpointOverride: endpointOverride,
+        promptOverride: promptOverride,
+      );
+      if (created != null) {
+        return (
+          summarizer: created,
+          owns: true,
+          model: created.summaryModel ?? created.model,
+          provider: created.summaryProvider,
+          apiKey: created.summaryApiKey,
+          endpoint: created.summaryEndpoint,
+          prompt: created.summaryPrompt,
+        );
+      }
       final target = appSettings.resolveSummaryTarget(
         modelOverride: modelOverride,
         providerOverride: providerOverride,
@@ -491,25 +511,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           prompt: target.prompt,
         );
       }
-      final created = Translator.createSummarizer(
-        videoId: videoId,
-        filmContext: filmContext,
-        modelOverride: modelOverride,
-        providerOverride: providerOverride,
-        apiKeyOverride: apiKeyOverride,
-        endpointOverride: endpointOverride,
-        promptOverride: promptOverride,
-      );
-      if (created == null) return null;
-      return (
-        summarizer: created,
-        owns: true,
-        model: created.summaryModel ?? created.model,
-        provider: created.summaryProvider,
-        apiKey: created.summaryApiKey,
-        endpoint: created.summaryEndpoint,
-        prompt: created.summaryPrompt,
-      );
+      return null;
     }
 
     final ai = _translator;

@@ -392,15 +392,15 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
   Future<void> _retitleWithAi() async {
     final s = saved;
     if (s == null) return;
-    if (!BatchRetranslate.canSummarize) {
+    final choice = await askRetitle(context, hasUserTitle: s.userTitled);
+    if (choice == null || !mounted) return;
+    if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
       toast(
         context,
-        'Chưa có nguồn/API key tóm tắt. Chọn nguồn tóm tắt trong Cài đặt dịch',
+        'Chưa có nguồn hoặc key AI cho tác vụ này. Mở Phân công AI trong Cách dịch.',
       );
       return;
     }
-    final choice = await askRetitle(context, hasUserTitle: s.userTitled);
-    if (choice == null || !mounted) return;
     final added = BatchRetranslate.enqueueRetitle(
       [s.id],
       replaceTags: choice.replaceTags,
