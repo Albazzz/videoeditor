@@ -119,7 +119,10 @@ class GenrePicker extends StatelessWidget {
             runSpacing: 2,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              for (final g in appSettings.customGenres) chip(g, own: true),
+              for (final g in appSettings.customGenres.where(
+                appSettings.isGenreSuggested,
+              ))
+                chip(g, own: true),
               ActionChip(
                 avatar: const Icon(Icons.add, size: 16),
                 label: const Text('Thể loại khác…'),
@@ -621,6 +624,135 @@ Future<RetitleChoice?> askRetitle(
 
 typedef TagStat = ({String key, String label, int count});
 
+class SharedTagCatalogDialog extends StatefulWidget {
+  const SharedTagCatalogDialog({super.key, required this.discovered});
+
+  final List<String> discovered;
+
+  @override
+  State<SharedTagCatalogDialog> createState() => _SharedTagCatalogDialogState();
+}
+
+class _SharedTagCatalogDialogState extends State<SharedTagCatalogDialog> {
+  final _search = TextEditingController();
+  final _selected = <String>{};
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    final tag = await askText(
+      context,
+      'Thêm tag vào kho',
+      label: 'Tên tag',
+      action: 'Thêm',
+    );
+    if (tag == null || tag.isEmpty || !mounted) return;
+    appSettings.addSharedTag(tag);
+    setState(_search.clear);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = appSettings.sharedTags(widget.discovered);
+    final query = foldFilmSearch(_search.text.trim());
+    final shown = all.where((tag) => matchesTagSearch(tag, query)).toList()
+      ..sort((a, b) => foldFilmSearch(a).compareTo(foldFilmSearch(b)));
+    final allShownSelected =
+        shown.isNotEmpty && shown.every(_selected.contains);
+    return AlertDialog(
+      title: Text('Kho tag (${all.length})'),
+      content: SizedBox(
+        width: 420,
+        height: MediaQuery.sizeOf(context).height * 0.52,
+        child: Column(
+          children: [
+            ClearableField(
+              controller: _search,
+              hint: 'Tìm trong kho tag…',
+              prefixIcon: const Icon(Icons.search),
+              onChanged: (_) => setState(_selected.clear),
+            ),
+            Wrap(
+              children: [
+                TextButton.icon(
+                  onPressed: shown.isEmpty
+                      ? null
+                      : () => setState(() {
+                          _selected.clear();
+                          if (!allShownSelected) _selected.addAll(shown);
+                        }),
+                  icon: Icon(
+                    allShownSelected ? Icons.deselect : Icons.select_all,
+                  ),
+                  label: Text(
+                    allShownSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả',
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _add,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Thêm tag'),
+                ),
+              ],
+            ),
+            Expanded(
+              child: shown.isEmpty
+                  ? Center(
+                      child: Text(
+                        all.isEmpty ? 'Kho tag trống' : 'Không tìm thấy tag',
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: shown.length,
+                      itemBuilder: (_, index) {
+                        final tag = shown[index];
+                        return CheckboxListTile(
+                          title: Text(tag),
+                          value: _selected.contains(tag),
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          onChanged: (on) => setState(() {
+                            if (on == true) {
+                              _selected.add(tag);
+                            } else {
+                              _selected.remove(tag);
+                            }
+                          }),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Xong'),
+        ),
+        FilledButton(
+          onPressed: _selected.isEmpty
+              ? null
+              : () => setState(() {
+                  appSettings.removeSharedTags(_selected);
+                  _selected.clear();
+                }),
+          child: Text(
+            _selected.isEmpty
+                ? 'Xoá khỏi kho'
+                : 'Xoá ${_selected.length} tag khỏi kho',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// Picks the tags films must have, genres first.
 class TagFilterSheet extends StatefulWidget {
   const TagFilterSheet({
@@ -629,12 +761,14 @@ class TagFilterSheet extends StatefulWidget {
     required this.selectedTags,
     required this.onToggle,
     required this.onClear,
+    this.onManage,
   });
 
   final List<TagStat> stats;
   final Set<String> selectedTags;
   final ValueChanged<String> onToggle;
   final VoidCallback onClear;
+  final VoidCallback? onManage;
 
   @override
   State<TagFilterSheet> createState() => _TagFilterSheetState();
@@ -774,6 +908,11 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
                       selected: _genresOnly,
                       onSelected: (_) => setState(() => _genresOnly = true),
                     ),
+                    if (widget.onManage != null)
+                      TextButton(
+                        onPressed: widget.onManage,
+                        child: const Text('Kho tag'),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),

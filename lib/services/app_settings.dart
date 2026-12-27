@@ -194,22 +194,80 @@ class AppSettings extends ChangeNotifier {
 
   /// Genres the user added to the suggested ones.
   List<String> customGenres = const [];
-  Set<String> _hiddenSuggestedGenres = {};
+  List<String> _customSharedTags = const [];
+  Set<String> _hiddenSharedTagKeys = {};
 
-  bool isGenreSuggested(String name) =>
-      !_hiddenSuggestedGenres.contains(canonicalGenre(name).toLowerCase());
+  bool isSharedTagVisible(String name) =>
+      !_hiddenSharedTagKeys.contains(filmTagKey(name));
 
-  void setGenreSuggested(String name, bool shown) {
-    final key = canonicalGenre(name).toLowerCase();
-    if (key.isEmpty) return;
-    final changed = shown
-        ? _hiddenSuggestedGenres.remove(key)
-        : _hiddenSuggestedGenres.add(key);
-    if (!changed) return;
+  bool isGenreSuggested(String name) => isSharedTagVisible(name);
+
+  /// Reusable labels, including tags discovered in the saved library.
+  List<String> sharedTags(
+    Iterable<String> discovered, {
+    bool includeGenreCatalog = true,
+  }) {
+    final labels = <String, String>{};
+    for (final tag in [
+      ..._customSharedTags,
+      ...discovered,
+      if (includeGenreCatalog) ...customGenres,
+      if (includeGenreCatalog) ...kFilmGenres.values.expand((group) => group),
+    ]) {
+      if (!isSharedTagVisible(tag)) continue;
+      final genre = canonicalGenre(tag);
+      final kind = filmTagKind(genre, custom: customGenres);
+      final label = kind == FilmTagKind.code
+          ? normalizeMovieCodeTag(genre)
+          : genre;
+      if (label.isNotEmpty) labels.putIfAbsent(filmTagKey(tag), () => label);
+    }
+    return List.unmodifiable(labels.values);
+  }
+
+  void _saveHiddenSharedTags() {
+    // Retain the key used by earlier versions for hidden built-in genres.
     _prefs?.setStringList(
       'hiddenSuggestedGenres',
-      _hiddenSuggestedGenres.toList(),
+      _hiddenSharedTagKeys.toList(),
     );
+  }
+
+  void setGenreSuggested(String name, bool shown) {
+    final key = filmTagKey(name);
+    if (key.isEmpty) return;
+    final changed = shown
+        ? _hiddenSharedTagKeys.remove(key)
+        : _hiddenSharedTagKeys.add(key);
+    if (!changed) return;
+    _saveHiddenSharedTags();
+    notifyListeners();
+  }
+
+  void removeSharedTags(Iterable<String> names) {
+    final keys = names.map(filmTagKey).where((key) => key.isNotEmpty).toSet();
+    if (keys.isEmpty) return;
+    _hiddenSharedTagKeys.addAll(keys);
+    _customSharedTags = List.unmodifiable(
+      _customSharedTags.where((tag) => !keys.contains(filmTagKey(tag))),
+    );
+    _prefs?.setStringList('customSharedTags', _customSharedTags);
+    _saveHiddenSharedTags();
+    notifyListeners();
+  }
+
+  void addSharedTag(String name) {
+    final tag = normalizeFilmTags([name]).singleOrNull;
+    if (tag == null) return;
+    final key = filmTagKey(tag);
+    if (key.isEmpty) return;
+    _hiddenSharedTagKeys.remove(key);
+    if (filmTagKind(tag, custom: customGenres) != FilmTagKind.genre &&
+        !_customSharedTags.any((existing) => filmTagKey(existing) == key)) {
+      _customSharedTags = List.unmodifiable([..._customSharedTags, tag]);
+      _prefs?.setStringList('customSharedTags', _customSharedTags);
+    }
+    _saveHiddenSharedTags();
     notifyListeners();
   }
 
@@ -222,6 +280,7 @@ class AppSettings extends ChangeNotifier {
     }
     customGenres = List.unmodifiable([...customGenres, clean]);
     _prefs?.setStringList('customGenres', customGenres);
+    if (_hiddenSharedTagKeys.remove(filmTagKey(clean))) _saveHiddenSharedTags();
     notifyListeners();
   }
 
@@ -659,7 +718,10 @@ class AppSettings extends ChangeNotifier {
     customGenres = List.unmodifiable(
       prefs.getStringList('customGenres') ?? const <String>[],
     );
-    _hiddenSuggestedGenres =
+    _customSharedTags = List.unmodifiable(
+      prefs.getStringList('customSharedTags') ?? const <String>[],
+    );
+    _hiddenSharedTagKeys =
         (prefs.getStringList('hiddenSuggestedGenres') ?? const []).toSet();
     summaryEngine = prefs.getString('summaryEngine') ?? '';
     summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;

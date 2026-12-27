@@ -2270,7 +2270,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             folders: folders,
             initialTags: currentTags,
             initialRating: currentRating,
-            suggestions: _tagSuggestions,
+            suggestions: appSettings.sharedTags(
+              _tagSuggestions,
+              includeGenreCatalog: false,
+            ),
           ),
         );
     if (res == null || !mounted) return;
@@ -3342,21 +3345,36 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
-    builder: (ctx) => TagFilterSheet(
-      stats: _cachedTagStats,
-      selectedTags: _selectedTags,
-      onToggle: (key) => setState(() {
-        if (!_selectedTags.remove(key)) {
-          _selectedTags.add(key);
-        }
-        _recomputeVisibleEntries();
-      }),
-      onClear: () => setState(() {
-        _selectedTags.clear();
-        _recomputeVisibleEntries();
-      }),
+    builder: (ctx) => ListenableBuilder(
+      listenable: appSettings,
+      builder: (context, _) => TagFilterSheet(
+        stats: [
+          for (final tag in _cachedTagStats)
+            if (appSettings.isSharedTagVisible(tag.label)) tag,
+        ],
+        selectedTags: _selectedTags,
+        onToggle: (key) => setState(() {
+          if (!_selectedTags.remove(key)) {
+            _selectedTags.add(key);
+          }
+          _recomputeVisibleEntries();
+        }),
+        onClear: () => setState(() {
+          _selectedTags.clear();
+          _recomputeVisibleEntries();
+        }),
+        onManage: _openSharedTagCatalog,
+      ),
     ),
   );
+
+  Future<void> _openSharedTagCatalog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SharedTagCatalogDialog(discovered: _tagSuggestions),
+    );
+    if (mounted) setState(() {});
+  }
 
   Widget _tagChips(List<String> tags) {
     if (tags.isEmpty) return const SizedBox.shrink();
@@ -3458,8 +3476,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final initial = entry?.tags ?? sub?.tags ?? const <String>[];
     final savedTags = await showDialog<List<String>>(
       context: context,
-      builder: (_) =>
-          TagEditDialog(initialTags: initial, suggestions: _tagSuggestions),
+      builder: (_) => TagEditDialog(
+        initialTags: initial,
+        suggestions: appSettings.sharedTags(
+          _tagSuggestions,
+          includeGenreCatalog: false,
+        ),
+      ),
     );
     if (savedTags == null || !mounted) return;
     await _applyCardMetadata(entry: entry, sub: sub, tags: savedTags);
@@ -3639,7 +3662,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final tagMatches = <TagStat>[];
     final codeMatches = <TagStat>[];
     for (final t in _cachedTagStats) {
-      if (_selectedTags.contains(t.key)) continue;
+      if (_selectedTags.contains(t.key) ||
+          !appSettings.isSharedTagVisible(t.label)) {
+        continue;
+      }
       final lower = foldFilmSearch(t.label);
       if (matchesTagSearch(t.label, raw) ||
           lower.replaceAll(RegExp(r'[-_\s]+'), '').contains(compactRaw)) {
@@ -4280,6 +4306,11 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       GroupedActionSection(
         title: 'Hiển thị',
         items: [
+          GroupedActionItem(
+            label: 'Kho tag',
+            icon: Icons.label_outline,
+            onTap: _openSharedTagCatalog,
+          ),
           GroupedActionItem(
             label: 'Thông báo nổi ở dưới',
             icon: appSettings.bottomNotifications

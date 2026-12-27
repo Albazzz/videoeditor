@@ -458,6 +458,55 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    testWidgets('shared tags can be removed without editing saved films', (
+      tester,
+    ) async {
+      const existing = ['Yuna', 'Hài', 'ABC-121'];
+      await tester.runAsync(
+        () => SubtitleStore.save(film('tag-kho').copyWith(tags: existing)),
+      );
+      await run(
+        tester,
+        (c) => showDialog<void>(
+          context: c,
+          builder: (_) => const SharedTagCatalogDialog(discovered: existing),
+        ),
+        () async {
+          await tester.enterText(find.byType(TextField), 'Yuna');
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(CheckboxListTile, 'Yuna'));
+          await tester.pumpAndSettle();
+          await tapText(tester, 'Xoá 1 tag khỏi kho');
+          expect(find.text('Không tìm thấy tag'), findsOneWidget);
+
+          await tester.enterText(find.byType(TextField), '');
+          await tester.pumpAndSettle();
+          await tapText(tester, 'Chọn tất cả');
+          await tester.tap(find.byType(FilledButton));
+          await tester.pumpAndSettle();
+          expect(find.text('Kho tag trống'), findsOneWidget);
+
+          await tapText(tester, 'Thêm tag');
+          await tester.enterText(
+            find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.labelText == 'Tên tag',
+            ),
+            'Tag riêng',
+          );
+          await tapText(tester, 'Thêm');
+          expect(find.text('Tag riêng'), findsOneWidget);
+          await tapText(tester, 'Xong');
+        },
+      );
+      await tester.runAsync(() async {
+        final reloaded = AppSettings();
+        await reloaded.load();
+        expect(reloaded.sharedTags(existing), ['Tag riêng']);
+        expect(reloaded.isGenreSuggested('hài hước'), isFalse);
+        expect((await SubtitleStore.load('tag-kho'))?.tags, existing);
+      });
+    });
+
     testWidgets('one film takes several genres', (tester) async {
       final tags = await run(
         tester,
