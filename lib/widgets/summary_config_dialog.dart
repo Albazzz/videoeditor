@@ -307,11 +307,6 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Nguồn tóm tắt (có thể dùng nguồn riêng, khác nguồn dịch):',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -360,8 +355,6 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
                   decoration: const InputDecoration(
                     labelText: 'Endpoint URL (OpenAI-compatible)',
                     hintText: 'https://api.openai.com/v1',
-                    helperText:
-                        'Tự thêm /chat/completions nếu chỉ nhập base URL',
                     border: OutlineInputBorder(),
                   ),
                   onChanged: (_) {
@@ -391,7 +384,6 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
                   decoration: InputDecoration(
                     labelText: 'API Key ${presetProv.name}',
                     hintText: presetProv.keyHint,
-                    helperText: presetProv.keyHelp,
                     border: const OutlineInputBorder(),
                   ),
                   onChanged: (_) {
@@ -400,8 +392,11 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
                 ),
               ],
               const SizedBox(height: 12),
-              RadioGroup<String>(
-                groupValue: radioValue,
+              DropdownButtonFormField<String>(
+                key: ValueKey((_engine, radioValue)),
+                initialValue: radioValue,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Model tóm tắt'),
                 onChanged: (v) {
                   if (v == null) return;
                   setState(() {
@@ -410,51 +405,49 @@ class _SummaryConfigDialogState extends State<_SummaryConfigDialog> {
                       _sameAsTranslate = true;
                     } else if (v == '__custom_model__') {
                       _sameAsTranslate = false;
+                      _modelCtrl.clear();
                     } else {
                       _sameAsTranslate = false;
                       _modelCtrl.text = v;
                     }
                   });
                 },
-                child: Column(
-                  children: [
-                    if (_engine != kCustomSummaryEngine &&
-                        translateProv != null)
-                      RadioListTile<String>(
-                        contentPadding: EdgeInsets.zero,
-                        value: AppSettings.kSameSummaryModel,
-                        title: const Text('Giống model dịch'),
-                        subtitle: Text(
-                          'Đang dịch bằng: ${appSettings.modelFor(translateProv)}',
-                        ),
-                      ),
-                    for (final m in presetModels)
-                      RadioListTile<String>(
-                        contentPadding: EdgeInsets.zero,
-                        value: m.id,
-                        title: Text(m.name),
-                        subtitle: Text('${m.id} · ${m.note}'),
-                      ),
-                  ],
-                ),
+                items: [
+                  if (_engine != kCustomSummaryEngine && translateProv != null)
+                    const DropdownMenuItem(
+                      value: AppSettings.kSameSummaryModel,
+                      child: Text('Giống model dịch'),
+                    ),
+                  for (final m in presetModels)
+                    DropdownMenuItem(
+                      value: m.id,
+                      child: Text(m.name, overflow: TextOverflow.ellipsis),
+                    ),
+                  const DropdownMenuItem(
+                    value: '__custom_model__',
+                    child: Text('Nhập ID model'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _modelCtrl,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Tên model tóm tắt (nhập tự do)',
-                  hintText:
-                      'vd: gpt-4o-mini, deepseek-chat, anthropic/claude-3.5-sonnet',
-                  border: OutlineInputBorder(),
+              if (radioValue == '__custom_model__') ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _modelCtrl,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên model tóm tắt (nhập tự do)',
+                    hintText:
+                        'vd: gpt-4o-mini, deepseek-chat, anthropic/claude-3.5-sonnet',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) {
+                    setState(() {
+                      _sameAsTranslate = false;
+                      _errorText = null;
+                    });
+                  },
                 ),
-                onChanged: (_) {
-                  setState(() {
-                    _sameAsTranslate = false;
-                    _errorText = null;
-                  });
-                },
-              ),
+              ],
               if (_errorText != null) ...[
                 const SizedBox(height: 8),
                 Text(

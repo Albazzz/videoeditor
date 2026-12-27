@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'cue_list.dart';
 import '../models/cue.dart';
+import '../screens/ai_work_settings_screen.dart';
 import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
@@ -393,6 +394,12 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                 Text(
                   'Dịch lại phụ đề',
                   style: Theme.of(context).textTheme.titleLarge,
+                ),
+                AiWorkModelTile(
+                  work: AiWork.revision,
+                  title: 'Model dịch lại',
+                  enabled: !_busy,
+                  onChanged: () => setState(() => _localError = null),
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(

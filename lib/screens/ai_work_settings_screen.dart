@@ -9,6 +9,81 @@ import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
 import '../services/translator.dart';
 
+Future<bool?> showAiWorkProfileDialog(
+  BuildContext context,
+  AiWork work, {
+  bool startCustom = false,
+}) => showDialog<bool>(
+  context: context,
+  builder: (_) => _WorkProfileDialog(work: work, startCustom: startCustom),
+);
+
+Future<String?> showAiModelPicker(BuildContext context, AiProvider provider) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _ModelPicker(provider: provider),
+    );
+
+/// A shortcut to the same saved profile used in Phân công AI.
+class AiWorkModelTile extends StatelessWidget {
+  const AiWorkModelTile({
+    super.key,
+    required this.work,
+    required this.title,
+    this.enabled = true,
+    this.onChanged,
+  });
+
+  final AiWork work;
+  final String title;
+  final bool enabled;
+  final VoidCallback? onChanged;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: appSettings,
+    builder: (context, _) {
+      final profile = appSettings.aiWorkProfile(work);
+      final target = switch (work) {
+        AiWork.summary ||
+        AiWork.title ||
+        AiWork.tags ||
+        AiWork.language => appSettings.resolveSummaryTarget(),
+        _ => null,
+      };
+      final model = profile != null
+          ? '${aiProviderById(profile.provider)?.name ?? profile.provider} · ${profile.model}'
+          : target != null
+          ? '${target.sourceLabel} · ${target.model}'
+          : switch (work) {
+              AiWork.summary ||
+              AiWork.title ||
+              AiWork.tags ||
+              AiWork.language => 'Chưa có nguồn tóm tắt',
+              _ => Translator.labelFor(work),
+            };
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        enabled: enabled,
+        title: Text(title),
+        subtitle: Text(model),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: enabled
+            ? () async {
+                final saved = await showAiWorkProfileDialog(
+                  context,
+                  work,
+                  startCustom: true,
+                );
+                if (saved == true && context.mounted) onChanged?.call();
+              }
+            : null,
+      );
+    },
+  );
+}
+
 class AiWorkSettingsScreen extends StatefulWidget {
   const AiWorkSettingsScreen({super.key, this.only});
   final AiWork? only;
@@ -48,9 +123,26 @@ class _AiWorkSettingsScreenState extends State<AiWorkSettingsScreen> {
           for (final provider in kAiProviders)
             if (_catalog.errorFor(provider) case final error?)
               ListTile(dense: true, subtitle: Text(error)),
-          for (final work in AiWork.values)
-            if (widget.only == null || widget.only == work)
-              _tile(context, work),
+          if (widget.only case final work?)
+            _tile(context, work)
+          else
+            for (final (title, works) in [
+              (
+                'Dịch',
+                [
+                  AiWork.subtitles,
+                  AiWork.revision,
+                  AiWork.imported,
+                  AiWork.page,
+                ],
+              ),
+              ('Thông tin phim', [AiWork.summary, AiWork.title, AiWork.tags]),
+              ('Công cụ AI', [AiWork.review, AiWork.language]),
+            ])
+              ExpansionTile(
+                title: Text(title),
+                children: [for (final work in works) _tile(context, work)],
+              ),
         ],
       ),
     ),
@@ -76,17 +168,15 @@ class _AiWorkSettingsScreenState extends State<AiWorkSettingsScreen> {
         ].join('\n'),
       ),
       trailing: const Icon(Icons.chevron_right),
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => _WorkProfileDialog(work: work),
-      ),
+      onTap: () => showAiWorkProfileDialog(context, work),
     );
   }
 }
 
 class _WorkProfileDialog extends StatefulWidget {
-  const _WorkProfileDialog({required this.work});
+  const _WorkProfileDialog({required this.work, required this.startCustom});
   final AiWork work;
+  final bool startCustom;
 
   @override
   State<_WorkProfileDialog> createState() => _WorkProfileDialogState();
@@ -94,13 +184,25 @@ class _WorkProfileDialog extends StatefulWidget {
 
 class _WorkProfileDialogState extends State<_WorkProfileDialog> {
   late final _existing = appSettings.aiWorkProfile(widget.work);
-  late bool _inherit = _existing == null;
+  late final _summary = switch (widget.work) {
+    AiWork.summary ||
+    AiWork.title ||
+    AiWork.tags ||
+    AiWork.language => appSettings.resolveSummaryTarget(),
+    _ => null,
+  };
+  late bool _inherit = _existing == null && !widget.startCustom;
   late AiProvider _provider =
       aiProviderById(_existing?.provider ?? '') ??
+      _summary?.provider ??
       appSettings.translationPrimaryProvider ??
       kOpenRouter;
   late AiProvider? _backup = aiProviderById(_existing?.fallbackProvider ?? '');
-  late String _model = _existing?.model ?? appSettings.modelFor(_provider);
+  late String _model =
+      _existing?.model ??
+      (_summary?.provider == _provider
+          ? _summary!.model
+          : appSettings.modelFor(_provider));
   late String _backupModel = _existing?.fallbackModel ?? '';
   late final _rpm = TextEditingController(
     text: '${_existing?.requestsPerMinute ?? 0}',
@@ -146,7 +248,7 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
     final profile = _inherit ? null : _profile();
     if (!_inherit && profile == null) return;
     await appSettings.setAiWorkProfile(widget.work, profile);
-    if (mounted) Navigator.pop(context);
+    if (mounted) Navigator.pop(context, true);
   }
 
   Future<void> _test() async {
@@ -241,10 +343,7 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
   }
 
   Future<void> _pick(AiProvider provider, {bool backup = false}) async {
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (_) => _ModelPicker(provider: provider),
-    );
+    final picked = await showAiModelPicker(context, provider);
     if (picked == null || !mounted) return;
     setState(() {
       if (backup) {
@@ -276,11 +375,15 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
             ),
             if (!_inherit) ...[
               DropdownButtonFormField<AiProvider>(
+                isExpanded: true,
                 initialValue: _provider,
                 decoration: const InputDecoration(labelText: 'Nguồn chính'),
                 items: [
                   for (final p in kAiProviders)
-                    DropdownMenuItem(value: p, child: Text(p.name)),
+                    DropdownMenuItem(
+                      value: p,
+                      child: Text(p.name, overflow: TextOverflow.ellipsis),
+                    ),
                 ],
                 onChanged: _testing
                     ? null
@@ -300,12 +403,16 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
                 onTap: _testing ? null : () => _pick(_provider),
               ),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 initialValue: _backup?.id ?? '',
                 decoration: const InputDecoration(labelText: 'Nguồn dự phòng'),
                 items: [
                   const DropdownMenuItem(value: '', child: Text('Không dùng')),
                   for (final p in kAiProviders)
-                    DropdownMenuItem(value: p.id, child: Text(p.name)),
+                    DropdownMenuItem(
+                      value: p.id,
+                      child: Text(p.name, overflow: TextOverflow.ellipsis),
+                    ),
                 ],
                 onChanged: _testing
                     ? null
@@ -329,7 +436,6 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
                   labelText: 'Yêu cầu/phút mỗi key',
-                  helperText: '0 dùng hạn mức nhà cung cấp',
                 ),
               ),
               TextField(
@@ -342,9 +448,6 @@ class _WorkProfileDialogState extends State<_WorkProfileDialog> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Dùng các key đang bật theo thứ tự ưu tiên trong Cách dịch.',
-              ),
             ],
             if (_status case final message?)
               Padding(
@@ -385,6 +488,12 @@ class _ModelPicker extends StatefulWidget {
 class _ModelPickerState extends State<_ModelPicker> {
   final _catalog = AiModelCatalog.instance;
   String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_catalog.refresh());
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(

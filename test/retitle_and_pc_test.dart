@@ -221,22 +221,22 @@ void main() {
       }
       expect(item.state, PcJobState.done, reason: item.detail);
       final pcResult = (await queue.result('pc-film-1'))!;
-      expect(pcResult.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
+      expect(pcResult.title, 'Tiêu đề PC mới - Hana');
       expect(pcResult.aiTitled, isTrue);
       expect(pcResult.replaceTags, isTrue);
-      expect(pcResult.tags, ['XYZ', 'Hana', 'Tâm lý']);
+      expect(pcResult.tags, ['Hana', 'Tâm lý']);
 
       // Switch back to phone store and import PC result.
       SubtitleStore.overrideDir = root;
       final imported = await PcLink.importResult(pcResult);
-      expect(imported.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
-      expect(imported.tags, ['XYZ', 'Hana', 'Tâm lý']);
+      expect(imported.title, 'Tiêu đề PC mới - Hana');
+      expect(imported.tags, ['Hana', 'Tâm lý']);
       expect(imported.cues.single.text, 'Chào');
 
       final bms = await Bookmarks.load();
       final bm = bms.firstWhere((b) => b.url == 'https://phim.example/pc1');
-      expect(bm.title, 'XYZ-999 - Tiêu đề PC mới - Hana');
-      expect(bm.tags, ['XYZ', 'Hana', 'Tâm lý']);
+      expect(bm.title, 'Tiêu đề PC mới - Hana');
+      expect(bm.tags, ['Hana', 'Tâm lý']);
     },
   );
 

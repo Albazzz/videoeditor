@@ -209,26 +209,22 @@ class SavedThumbnailCard extends StatelessWidget {
                 ),
               ),
           if (grid && tile != null)
-            Expanded(
-              child: ClipRect(
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 9),
-                  minVerticalPadding: 4,
-                  dense: true,
-                  title: tile.title,
-                  titleTextStyle: Theme.of(context).textTheme.titleSmall,
-                  subtitle:
-                      compact ??
-                      tile.subtitle ??
-                      Text(
-                        sourceLabel ?? '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                  onTap: onTap,
-                  onLongPress: onLongPress,
-                ),
-              ),
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 9),
+              minVerticalPadding: 4,
+              dense: true,
+              title: tile.title,
+              titleTextStyle: Theme.of(context).textTheme.titleSmall,
+              subtitle:
+                  compact ??
+                  tile.subtitle ??
+                  Text(
+                    sourceLabel ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              onTap: onTap,
+              onLongPress: onLongPress,
             )
           else
             child,

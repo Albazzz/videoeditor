@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:http/http.dart' as http;
 
@@ -77,6 +77,12 @@ const _tagLines =
     'không lấy tên nhân vật hay suy đoán, để trống nếu không có>\n'
     '$_genreLine';
 
+const _filmTitleLine =
+    'Tiêu đề: <Dịch tiêu đề gốc sang tiếng Việt tự nhiên, giữ tên riêng. '
+    'Chỉ giữ mã phim khi mã xuất hiện trong tiêu đề gốc. '
+    'Nếu tiêu đề gốc không có mã, chỉ dịch nội dung tiêu đề. '
+    'Bỏ tên website, quảng cáo và nhãn chất lượng video>';
+
 /// Asks for the tags and genres alone: short, and independent of a summary
 /// prompt the user rewrote.
 const kTagPrompt =
@@ -95,11 +101,7 @@ const kDefaultSummaryPrompt =
     'Chỉ sử dụng thông tin có thật trong dữ liệu của phim này; TUYỆT ĐỐI không suy đoán từ phim khác, '
     'mã phim và tên diễn viên phải có trong `title` hoặc `description`.\n\n'
     'Trả lời bằng tiếng Việt theo đúng cấu trúc dưới đây:\n\n'
-    'Tiêu đề: <Chuẩn hoá thật ngắn gọn từ `title` và `dialogue` theo mẫu: "MÃ CODE - Tựa đề ngắn gọn - Tên diễn viên". '
-    'Quy tắc: (1) Nếu có mã phim/mã tập như ABC-121, SSIS-001, EP05… phải giữ chính xác mã đó viết hoa ở đầu; '
-    '(2) Bỏ toàn bộ rác quảng cáo, tên website, domain, chữ [HD], [Vietsub], Free, Watch online…; '
-    '(3) Nếu không rõ tựa đề hoặc chỉ có mã và diễn viên thì ghi "MÃ CODE - Tên diễn viên" hoặc "MÃ CODE - Tựa đề ngắn gọn"; '
-    'nếu không có mã thì ghi "Tựa đề ngắn gọn - Tên diễn viên">\n'
+    '$_filmTitleLine\n'
     '$_tagLines\n'
     '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
     '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
@@ -193,6 +195,27 @@ List<String> extractMovieCodes(String text) {
     if (prefix.isNotEmpty && seen.add(prefix)) found.add(prefix);
   }
   return List.unmodifiable(found);
+}
+
+String _codeId(String code) =>
+    code.toUpperCase().replaceAll(RegExp(r'[-_\s]'), '');
+
+String _withoutInventedCodes(String title, String original) {
+  if (original.trim().isEmpty) return title;
+  final known = {
+    for (final match in _movieCodePattern.allMatches(original))
+      _codeId(match[0]!),
+  };
+  return title
+      .replaceAllMapped(_movieCodePattern, (match) {
+        final code = match[0]!;
+        return normalizeMovieCodeTag(code).isEmpty ||
+                known.contains(_codeId(code))
+            ? code
+            : '';
+      })
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(RegExp(r'^[\s:|–—\-]+|[\s:|–—\-]+$'), '');
 }
 
 String _stripWrappingDecorations(String value) => value
@@ -303,19 +326,22 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     contextLines.add(rawLine);
   }
 
-  final context = sawHeaderField
-      ? contextLines.join('\n').trim()
-      : trimmed;
-  final codes = [
-    if (!sawActorField) ...extractMovieCodes(title),
-    ...extractMovieCodes(fallbackTitle),
-  ];
+  final context = sawHeaderField ? contextLines.join('\n').trim() : trimmed;
+  title = _withoutInventedCodes(title, fallbackTitle);
+  final codes = extractMovieCodes(
+    fallbackTitle.trim().isEmpty && !sawActorField ? title : fallbackTitle,
+  );
   final evidence = '$fallbackTitle\n$description'.toLowerCase();
   final explicitGenres = normalizeFilmTags(genres);
   final named = normalizeFilmTags([
     ...explicitGenres,
     if (!sawActorField)
-      for (final t in parsedTags) canonicalGenre(t),
+      for (final t in parsedTags)
+        if (fallbackTitle.trim().isEmpty ||
+            filmTagKind(t) != FilmTagKind.code ||
+            codes.contains(t.toUpperCase()) ||
+            evidence.contains(t.toLowerCase()))
+          canonicalGenre(t),
     ...credits,
     for (final actor in actors)
       if (actor.isNotEmpty && evidence.contains(actor.toLowerCase())) actor,
@@ -451,6 +477,20 @@ const kVercel = AiProvider(
 
 const kAiProviders = [kOpenRouter, kVercel];
 
+/// Repairs known Mistral IDs copied between the two built-in gateways.
+/// Custom OpenAI-compatible endpoints retain the model ID they were given.
+String modelIdForProvider(AiProvider? provider, String id) =>
+    switch ((provider, id.trim())) {
+      (kOpenRouter, 'mistral/mistral-small') => kDefaultOpenRouterModel,
+      (kOpenRouter, 'mistral/mistral-5-flash') => 'mistralai/mistral-5-flash',
+      (kOpenRouter, 'mistral/mistral-5-nano') => 'mistralai/mistral-5-nano',
+      (kOpenRouter, 'mistral/mistral-nemo') => 'mistralai/mistral-nemo',
+      (kVercel, 'mistralai/mistral-5-flash') => 'mistral/mistral-5-flash',
+      (kVercel, 'mistralai/mistral-5-nano') => 'mistral/mistral-5-nano',
+      (kVercel, 'mistralai/mistral-nemo') => 'mistral/mistral-nemo',
+      _ => id.trim(),
+    };
+
 const kDefaultAiPrompt =
     'You translate film and TV subtitles into Vietnamese. '
     'Write natural, spoken Vietnamese as on a good Vietnamese '
@@ -521,6 +561,7 @@ class OpenRouterError implements Exception {
     this.blocked = false,
     this.permanent = false,
     this.incompatibleModel = false,
+    this.invalidResponse = false,
     this.statusCode,
   });
   final String message;
@@ -531,10 +572,12 @@ class OpenRouterError implements Exception {
   final bool blocked;
   final bool permanent;
   final bool incompatibleModel;
+  final bool invalidResponse;
   final int? statusCode;
   bool get canUseFallback =>
       !blocked &&
       (incompatibleModel ||
+          invalidResponse ||
           account ||
           statusCode == 429 ||
           (statusCode ?? 0) >= 500);
@@ -694,7 +737,7 @@ class OpenRouterTranslator implements Translator {
     if (includeMetadata && instruction != kDefaultSummaryPrompt) {
       instruction +=
           '\n\nBắt đầu bằng các dòng sau:\n'
-          'Tiêu đề: <tựa phim chuẩn>\n'
+          '$_filmTitleLine\n'
           '$_tagLines\nSau đó viết tóm tắt theo yêu cầu ở trên.';
     }
     if (customPrompt == kTagPrompt) {
@@ -785,20 +828,11 @@ class OpenRouterTranslator implements Translator {
     var completed = total;
     if (titleAssistant case final assistant?) {
       assistant.onRequestState = onRequestState;
-      final answer = await assistant.askModel(
-        '${assistant.summaryPrompt ?? ''}\n'
-        'Đặt tiêu đề phim dựa trên tiêu đề gốc, mô tả và tóm tắt. '
-        'Giữ mã phim nếu có và giữ nguyên tên riêng có căn cứ. '
-        'Trả một dòng Tiêu đề: ...',
-        {
-          'title': title,
-          'description': description,
-          'summary': summary.filmContext,
-        },
-        tokens: 256,
-        setTemperature: false,
+      suggestedTitle = await assistant.translateFilmTitle(
+        title,
+        description: description,
+        context: summary.filmContext,
       );
-      suggestedTitle = parseFilmSummaryMetadata(answer).suggestedTitle;
       onProgress?.call(++completed, total + extra);
     }
     if (tagAssistant case final assistant?) {
@@ -832,6 +866,33 @@ class OpenRouterTranslator implements Translator {
       if (suggestedTitle.isNotEmpty) 'Tiêu đề: $suggestedTitle',
       withoutTitle,
     ].join('\n');
+  }
+
+  /// Translate a title independently of generating tags or film context.
+  Future<String> translateFilmTitle(
+    String title, {
+    String description = '',
+    String context = '',
+  }) async {
+    final custom = systemPrompt?.trim() ?? '';
+    final answer = await askModel(
+      [
+        if (custom.isNotEmpty) custom,
+        _filmTitleLine,
+        'Chỉ trả một dòng Tiêu đề.',
+      ].join('\n'),
+      {'title': title, 'description': description, 'context': context},
+      tokens: 256,
+      modelOverride: summaryModel,
+      providerOverride: summaryProvider,
+      apiKeyOverride: summaryApiKey,
+      endpointOverride: summaryEndpoint,
+      setTemperature: false,
+    );
+    return parseFilmSummaryMetadata(
+      answer,
+      fallbackTitle: title,
+    ).suggestedTitle;
   }
 
   static const _maxTraces = 4000;
@@ -1416,7 +1477,8 @@ class OpenRouterTranslator implements Translator {
     required bool setTemperature,
   }) async {
     final activeProvider = providerOverride ?? provider;
-    final activeModel =
+    final cleanEndpoint = endpointOverride?.trim() ?? '';
+    final requestedModel =
         (modelOverride != null && modelOverride.trim().isNotEmpty)
         ? modelOverride.trim()
         : model;
@@ -1424,7 +1486,10 @@ class OpenRouterTranslator implements Translator {
         (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
         ? apiKeyOverride.trim()
         : apiKey;
-    final cleanEndpoint = endpointOverride?.trim() ?? '';
+    final activeModel = modelIdForProvider(
+      cleanEndpoint.isEmpty ? activeProvider : null,
+      requestedModel,
+    );
     final activeEndpoint = cleanEndpoint.isNotEmpty
         ? Uri.parse(normalizeChatCompletionsEndpoint(cleanEndpoint))
         : (providerOverride == null
@@ -1449,6 +1514,8 @@ class OpenRouterTranslator implements Translator {
       final candidates = hasOverride ? [overrideSlot] : _credentialSlots;
       final tried = <int>{};
       OpenRouterError? lastError;
+      var outputTokens = tokens;
+      var retriedEmptyOutput = false;
       for (var attempt = 1; attempt <= candidates.length * 2; attempt++) {
         final now = DateTime.now();
         int idx = 0;
@@ -1509,7 +1576,7 @@ class OpenRouterTranslator implements Translator {
                 ..body = jsonEncode({
                   'model': hasOverride ? activeModel : slot.model,
                   if (setTemperature) 'temperature': 0.1,
-                  'max_tokens': tokens,
+                  'max_tokens': outputTokens,
                   'messages': [
                     {
                       'role': 'system',
@@ -1529,13 +1596,41 @@ class OpenRouterTranslator implements Translator {
           if (!abort.isCompleted) abort.complete();
           slotGate.inFlight--;
         }
-        if (res.statusCode == 401 || res.statusCode == 402) {
+        final raw = utf8.decode(res.bodyBytes, allowMalformed: true);
+        Map? body;
+        if (res.statusCode == 200) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map) body = decoded;
+          } on FormatException {
+            // The gateway may return a non-JSON response with HTTP 200.
+          }
+        }
+        final choices = body?['choices'];
+        final choice =
+            choices is List && choices.isNotEmpty && choices.first is Map
+            ? choices.first as Map
+            : null;
+        final message = choice?['message'];
+        final finishReason = choice?['finish_reason'];
+        if (finishReason == 'content_filter' ||
+            message is Map && _responseText(message['refusal']).isNotEmpty) {
+          throw OpenRouterError(
+            '$via · Model chặn hoặc từ chối nội dung.',
+            blocked: true,
+          );
+        }
+        final responseError = body?['error'] ?? choice?['error'];
+        final status = res.statusCode == 200 && responseError != null
+            ? _embeddedStatus(responseError)
+            : res.statusCode;
+        if (status == 401 || status == 402) {
           slotGate.deadUntil = DateTime.now().add(const Duration(minutes: 10));
           tried.add(idx);
           lastError = OpenRouterError(
-            '$via · HTTP ${res.statusCode}',
+            '$via · HTTP $status',
             account: true,
-            statusCode: res.statusCode,
+            statusCode: status,
           );
           if (!hasOverride &&
               _pickBestSlot(DateTime.now(), exclude: tried, advance: false) !=
@@ -1544,10 +1639,10 @@ class OpenRouterTranslator implements Translator {
           }
           throw lastError;
         }
-        if (res.statusCode == 429) {
-          final detail = _errorText(
-            utf8.decode(res.bodyBytes, allowMalformed: true),
-          );
+        if (status == 429) {
+          final detail = responseError == null
+              ? _errorText(raw)
+              : _errorMessage(responseError);
           final delay =
               retryAfter(res.headers['retry-after'], detail) ?? retryDelay;
           final rpm = int.tryParse(
@@ -1581,15 +1676,16 @@ class OpenRouterTranslator implements Translator {
             continue;
           }
         }
-        if (res.statusCode >= 500 && attempt < candidates.length * 2) {
+        if (status >= 500 && attempt < candidates.length * 2) {
           await _wait(retryDelay);
           continue;
         }
-        if (res.statusCode != 200) {
-          var detail = _errorText(
-            utf8.decode(res.bodyBytes, allowMalformed: true),
-            includeRawBody: false,
-          ).trim();
+        if (status != 200) {
+          var detail =
+              (responseError == null
+                      ? _errorText(raw, includeRawBody: false)
+                      : _errorMessage(responseError))
+                  .trim();
           final unavailable = _isModelError(detail);
           for (final key in {activeKey, slot.apiKey}) {
             if (key.isNotEmpty) detail = detail.replaceAll(key, '***');
@@ -1597,24 +1693,53 @@ class OpenRouterTranslator implements Translator {
           detail = AppLog.sanitize(detail).replaceAll(RegExp(r'\s+'), ' ');
           if (detail.length > 240) detail = '${detail.substring(0, 240)}…';
           throw OpenRouterError(
-            '$via · Không thể rà nội dung (HTTP ${res.statusCode})'
+            '$via · Không thể rà nội dung'
+            ' (HTTP ${res.statusCode}${res.statusCode == status ? '' : ', lỗi API $status'})'
             '${detail.isEmpty ? '' : ' · $detail'}',
-            incompatibleModel:
-                (res.statusCode == 400 || res.statusCode == 404) && unavailable,
-            statusCode: res.statusCode,
+            incompatibleModel: (status == 400 || status == 404) && unavailable,
+            statusCode: status,
           );
         }
-        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-        final content =
-            decoded is Map &&
-                decoded['choices'] is List &&
-                (decoded['choices'] as List).isNotEmpty
-            ? (decoded['choices'][0]['message']?['content'] as String?)?.trim()
-            : null;
-        if (content == null) {
-          throw const FormatException('Phản hồi không có nội dung');
+        final content = message is Map ? _responseText(message['content']) : '';
+        final truncated = finishReason == 'length';
+        if (content.isNotEmpty && !truncated && finishReason != 'error') {
+          return content;
         }
-        return content;
+
+        final reason = switch (finishReason) {
+          'length' =>
+            'Model chạm giới hạn $outputTokens token trước khi trả xong.',
+          'error' => 'Nhà cung cấp báo lỗi khi tạo câu trả lời.',
+          'tool_calls' => 'Model trả yêu cầu gọi công cụ.',
+          _ =>
+            body == null
+                ? 'Phản hồi API không đúng định dạng JSON.'
+                : 'Model trả về nội dung trống.',
+        };
+        final requestId = '${body?['id'] ?? res.headers['x-request-id'] ?? ''}';
+        final trace = RegExp(r'^[a-zA-Z0-9._:-]{1,120}$').hasMatch(requestId)
+            ? ' Mã yêu cầu $requestId.'
+            : '';
+        lastError = OpenRouterError(
+          '$via · $reason$trace',
+          invalidResponse: true,
+        );
+        final ceiling =
+            slot.provider == kVercel && slot.model == 'mistral/mistral-small'
+            ? 4096
+            : 8192;
+        if (retriedEmptyOutput ||
+            attempt >= candidates.length * 2 ||
+            finishReason == 'tool_calls' ||
+            truncated && outputTokens >= ceiling) {
+          throw lastError;
+        }
+        retriedEmptyOutput = true;
+        if (truncated) {
+          outputTokens = min(max(outputTokens * 2, 2048), ceiling);
+        } else {
+          await _wait(retryDelay);
+        }
       }
       throw lastError ?? const OpenRouterError('Không thể rà nội dung');
     } finally {
@@ -2192,30 +2317,59 @@ class OpenRouterTranslator implements Translator {
   static String _errorText(String body, {bool includeRawBody = true}) {
     try {
       final j = jsonDecode(body);
-      final m = j is Map ? j['error'] : null;
-      if (m is Map) {
-        final message = m['message'] is String ? m['message'] as String : '';
-        final metadata = m['metadata'];
-        final raw = metadata is Map ? metadata['raw'] : null;
-        if (raw is String && raw.length < 8192 &&
-            (message.trim().isEmpty || message == 'Provider returned error')) {
-          try {
-            final upstream = jsonDecode(raw);
-            final error = upstream is Map ? upstream['error'] : null;
-            if (error is Map && error['message'] is String) {
-              return error['message'] as String;
-            }
-          } on FormatException {
-            // The upstream body may be HTML or plain text.
-          }
-        }
-        if (message.isNotEmpty) return message;
-      }
+      final message = _errorMessage(j is Map ? j['error'] : null);
+      if (message.isNotEmpty) return message;
     } on FormatException {
       // Some compatible servers send an HTML error page.
     }
     if (!includeRawBody) return '';
     return body.length > 200 ? body.substring(0, 200) : body;
+  }
+
+  static String _errorMessage(Object? error) {
+    if (error is String) return error;
+    if (error is! Map) return '';
+    final message = error['message'] is String
+        ? error['message'] as String
+        : '';
+    final metadata = error['metadata'];
+    final raw = metadata is Map ? metadata['raw'] : null;
+    if (raw is String &&
+        raw.length < 8192 &&
+        (message.trim().isEmpty || message == 'Provider returned error')) {
+      try {
+        final upstream = jsonDecode(raw);
+        final inner = upstream is Map ? upstream['error'] : null;
+        if (inner is Map && inner['message'] is String) {
+          return inner['message'] as String;
+        }
+      } on FormatException {
+        // The upstream body may be HTML or plain text.
+      }
+    }
+    return message;
+  }
+
+  static int _embeddedStatus(Object error) {
+    final code = error is Map ? int.tryParse('${error['code']}') : null;
+    if (code != null && code >= 400 && code <= 599) return code;
+    final metadata = error is Map ? error['metadata'] : null;
+    return switch (metadata is Map ? metadata['error_type'] : null) {
+      'permission_denied' || 'content_filter' => 403,
+      'invalid_request' || 'invalid_prompt' => 400,
+      'rate_limit_exceeded' => 429,
+      _ => 502,
+    };
+  }
+
+  static String _responseText(Object? content) {
+    if (content is String) return content.trim();
+    if (content is! List) return '';
+    return [
+      for (final part in content.whereType<Map>())
+        if (part['type'] == 'text' && part['text'] is String)
+          part['text'] as String,
+    ].join('').trim();
   }
 
   @override

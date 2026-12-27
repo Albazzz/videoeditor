@@ -1435,22 +1435,35 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   Future<void> _retitleWithAi(
     List<SubsInfo> chosen, {
     bool tagsOnly = false,
+    bool createTags = false,
   }) async {
-    final films = [
+    final candidates = [
       for (final s in chosen)
-        if (s.lines > 0) s,
+        if (createTags || tagsOnly || s.lines > 0) s,
     ];
-    if (films.isEmpty) {
-      toast(context, 'Các mục đã chọn chưa có câu gốc để làm lại tiêu đề & tag');
+    if (candidates.isEmpty) {
+      toast(
+        context,
+        'Các mục đã chọn chưa có câu gốc để làm lại tiêu đề & tag',
+      );
       return;
     }
     final choice = await askRetitle(
       context,
-      count: films.length,
+      count: candidates.length,
       tagsOnly: tagsOnly,
-      hasUserTitle: films.any((s) => s.userTitled),
+      createTags: createTags,
+      hasUserTitle: candidates.any((s) => s.userTitled),
     );
     if (choice == null || !mounted) return;
+    final films = [
+      for (final s in candidates)
+        if (choice.tagsOnly || s.lines > 0) s,
+    ];
+    if (films.isEmpty) {
+      toast(context, 'Chưa có câu gốc để làm lại tiêu đề và tóm tắt');
+      return;
+    }
     if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
       toast(
         context,
@@ -1899,6 +1912,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         return;
       case 'retag':
         await _retitleWithAi(chosen, tagsOnly: true);
+      case 'createTags':
+        await _retitleWithAi(chosen, createTags: true);
       case 'tags':
         await _editBatchTags(chosen, saved);
         return;
@@ -2151,15 +2166,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     }
     if (tags != null) {
       final normalized = normalizeFilmTags(tags);
+      final shownTags = entry?.tags ?? sub?.tags ?? const <String>[];
       for (final s in subs) {
         final latest = await SubtitleStore.load(s.id);
         if (latest != null) {
-          await SubtitleStore.save(latest.withTags(normalized));
+          await SubtitleStore.save(
+            latest.withTags(normalized, shownTags: shownTags),
+          );
         }
-        ActiveWork.find(s.id)?.session.tags = normalized;
+        ActiveWork.find(
+          s.id,
+        )?.session.editTags(normalized, shownTags: shownTags);
       }
       if (b != null) {
-        await Bookmarks.update(b.url, tags: normalized);
+        await Bookmarks.update(b.url, tags: normalized, shownTags: shownTags);
       }
     }
     if (rating != null) {
@@ -2587,6 +2607,21 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               onTap: () => _editTagsFor(entry: entry, sub: primarySub),
             ),
             GroupedActionItem(
+              label: 'Dịch tiêu đề sang tiếng Việt',
+              icon: Icons.translate,
+              onTap: () => _translateCardTitle(
+                entry: entry,
+                sub: primarySub,
+                title: title,
+              ),
+            ),
+            if (primarySub != null)
+              GroupedActionItem(
+                label: 'Tạo tag bằng AI',
+                icon: Icons.auto_awesome_outlined,
+                onTap: () => _retitleWithAi([primarySub], createTags: true),
+              ),
+            GroupedActionItem(
               label: 'Nhập file .srt / dịch sang Việt',
               icon: Icons.subtitles_outlined,
               onTap: () => _importSrtEntry(entry: entry, sub: primarySub),
@@ -2805,20 +2840,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             valueListenable: ActiveWork.all,
             builder: (context, _, _) {
               if (ActiveWork.find(s.id) != null) return const Text('Đang làm');
-              if (_picking ||
-                  !(entry?.subtitles.any((sub) => sub.canResume) ??
-                      s.canResume)) {
+              if (!(entry?.subtitles.any((sub) => sub.canResume) ??
+                  s.canResume)) {
                 return const SizedBox.shrink();
               }
               return SizedBox(
                 height: 36,
-                child: TextButton(
-                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                  onPressed: () => entry != null && entry.subtitles.length > 1
-                      ? _chooseSubtitle(entry, 'resume')
-                      : _resume(s),
-                  child: const Text('Làm tiếp'),
-                ),
+                child: _picking
+                    ? null
+                    : TextButton(
+                        style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                        onPressed: () =>
+                            entry != null && entry.subtitles.length > 1
+                            ? _chooseSubtitle(entry, 'resume')
+                            : _resume(s),
+                        child: const Text('Làm tiếp'),
+                      ),
               );
             },
           ),
@@ -3416,6 +3453,40 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     await _applyCardMetadata(entry: entry, sub: sub, tags: savedTags);
   }
 
+  Future<void> _translateCardTitle({
+    SavedLibraryEntry? entry,
+    SubsInfo? sub,
+    required String title,
+  }) async {
+    final ai = Translator.createSummarizer(work: AiWork.title);
+    final translator = ai ?? Translator.create(force: true);
+    try {
+      if (translator is PassthroughTranslator) {
+        toast(context, 'Chưa có bộ dịch tiêu đề khả dụng');
+        return;
+      }
+      toast(context, 'Đang dịch tiêu đề…');
+      final language = guessLanguage([title]);
+      final String translated;
+      if (ai != null) {
+        translated = await ai.translateFilmTitle(title);
+      } else {
+        await translator.prepare(language);
+        translated = await translator.translate(title, language);
+      }
+      if (!mounted) return;
+      if (translated.trim().isEmpty) {
+        toast(context, 'Bộ dịch chưa trả về tiêu đề');
+        return;
+      }
+      await _applyCardMetadata(entry: entry, sub: sub, title: translated);
+    } catch (e) {
+      if (mounted) toast(context, 'Chưa dịch được tiêu đề. $e');
+    } finally {
+      await translator.dispose();
+    }
+  }
+
   Future<void> _editBatchTags(
     List<SubsInfo> chosen,
     List<Bookmark> saved,
@@ -3436,7 +3507,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       if (latest == null) continue;
       final next = applyDelta(latest.tags);
       await SubtitleStore.save(latest.withTags(next));
-      ActiveWork.find(s.id)?.session.tags = next;
+      ActiveWork.find(s.id)?.session.editTags(next);
     }
     if (saved.isNotEmpty) {
       await Bookmarks.updateTagsMany(
@@ -4007,6 +4078,12 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                 icon: Icons.auto_awesome_outlined,
                 onTap: () => _manyAction('retag'),
               ),
+            if (chosen.isNotEmpty)
+              GroupedActionItem(
+                label: 'Tạo tag bằng AI',
+                icon: Icons.label_outline,
+                onTap: () => _manyAction('createTags'),
+              ),
             GroupedActionItem(
               label: 'Chấm điểm hàng loạt…',
               icon: Icons.star_outline_rounded,
@@ -4300,6 +4377,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
                         Expanded(
                           child: MediaBrowser(
                             rows: rows,
+                            fitCardHeight: true,
                             screen: 'saved',
                             key: const PageStorageKey('bookmark-list'),
                             controller: _scroll,

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../screens/ai_work_settings_screen.dart';
+import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/film_genres.dart';
 import '../services/openrouter_translator.dart';
@@ -220,8 +222,6 @@ class _TagEditDialogState extends State<TagEditDialog> {
               if (_tags.isEmpty)
                 const Text('Chưa có tag nào.')
               else ...[
-                Text('Chạm tag để đổi tên hoặc bấm × để xoá.', style: label),
-                const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
@@ -236,6 +236,10 @@ class _TagEditDialogState extends State<TagEditDialog> {
                         deleteButtonTooltipMessage: 'Xoá tag $t',
                       ),
                   ],
+                ),
+                TextButton(
+                  onPressed: () => setState(_tags.clear),
+                  child: const Text('Xoá tất cả tag'),
                 ),
               ],
               const SizedBox(height: 12),
@@ -443,16 +447,20 @@ Future<RetitleChoice?> askRetitle(
   BuildContext context, {
   int count = 1,
   bool tagsOnly = false,
+  bool createTags = false,
   bool hasUserTitle = false,
 }) {
-  var replaceTags = true, overwriteUserTitle = false;
+  tagsOnly = tagsOnly || createTags;
+  var replaceTags = !createTags, overwriteUserTitle = false;
   final films = count == 1 ? '' : ' cho $count phim';
   return showDialog<RetitleChoice>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialog) => AlertDialog(
         title: Text(
-          tagsOnly
+          createTags
+              ? 'Tạo tag bằng AI$films'
+              : tagsOnly
               ? 'AI làm lại toàn bộ tag$films?'
               : 'AI làm lại tiêu đề & tag$films?',
         ),
@@ -469,15 +477,27 @@ Future<RetitleChoice?> askRetitle(
                           'tiêu đề chuẩn, tag, thể loại và tóm tắt bối cảnh phim.',
               ),
               const SizedBox(height: 8),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: true, label: Text('Chỉ tag')),
-                  ButtonSegment(value: false, label: Text('Cả tiêu đề')),
-                ],
-                selected: {tagsOnly},
-                onSelectionChanged: (v) =>
-                    setDialog(() => tagsOnly = v.single),
-              ),
+              if (!createTags)
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Chỉ tag')),
+                    ButtonSegment(value: false, label: Text('Cả tiêu đề')),
+                  ],
+                  selected: {tagsOnly},
+                  onSelectionChanged: (v) =>
+                      setDialog(() => tagsOnly = v.single),
+                ),
+              const AiWorkModelTile(work: AiWork.tags, title: 'Model tạo tag'),
+              if (!tagsOnly) ...[
+                const AiWorkModelTile(
+                  work: AiWork.title,
+                  title: 'Model làm tiêu đề',
+                ),
+                const AiWorkModelTile(
+                  work: AiWork.summary,
+                  title: 'Model tóm tắt',
+                ),
+              ],
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: replaceTags,
@@ -507,7 +527,7 @@ Future<RetitleChoice?> askRetitle(
               replaceTags: replaceTags,
               overwriteUserTitle: overwriteUserTitle && !tagsOnly,
             )),
-            child: const Text('Làm lại'),
+            child: Text(createTags ? 'Tạo tag' : 'Làm lại'),
           ),
         ],
       ),

@@ -251,7 +251,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     final manualSub = (await SubtitleStore.load('manual-1'))!;
     expect(manualSub.title, 'Tên tôi thích');
     expect(manualSub.userTitled, isTrue);
-    expect(manualSub.tags, ['TagRieng', 'ABC', 'Ana', 'Tình cảm']);
+    expect(manualSub.tags, ['TagRieng', 'Ana', 'Tình cảm']);
 
     final bms = await Bookmarks.load();
     final autoBm = bms.firstWhere((b) => b.url == 'https://phim.example/auto');

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../models/cue.dart';
 import '../models/subtitle_file.dart';
+import '../screens/ai_work_settings_screen.dart';
 import '../services/ai_work.dart';
 import '../services/app_settings.dart';
 import '../services/batch_retranslate.dart';
@@ -364,6 +365,12 @@ class _SubtitleImportSheetState extends State<SubtitleImportSheet> {
                       })
                     : null,
               ),
+              if (_language != 'vi')
+                AiWorkModelTile(
+                  work: AiWork.imported,
+                  title: 'Model dịch phụ đề từ file',
+                  onChanged: () => setState(() {}),
+                ),
               if (!(canTranslate && _translate) &&
                   (appSettings.resolveSummaryTarget()?.configured ?? false))
                 CheckboxListTile(

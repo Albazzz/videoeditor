@@ -868,6 +868,7 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
         ? mine.pageDescription
         : theirs.pageDescription,
     tags: nextTags,
+    excludedTagKeys: {...mine.excludedTagKeys, ...theirs.excludedTagKeys},
     userTitled: mine.userTitled,
     aiTitled: mine.userTitled ? false : (theirs.aiTitled || mine.aiTitled),
     speed: mine.speed,

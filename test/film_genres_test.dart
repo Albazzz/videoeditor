@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/services/ai_metadata.dart';
+import 'package:video/services/ai_work.dart';
 import 'package:video/models/cue.dart';
 import 'package:video/services/app_settings.dart';
 import 'package:video/services/batch_retranslate.dart';
@@ -117,6 +119,46 @@ void main() {
     );
     expect(meta.suggestedTags, ['ABC', 'Hài', 'Yuna Hayashi', 'Aoki Mei']);
   });
+
+  test(
+    'a translated title and its tags do not inherit invented film codes',
+    () {
+      final meta = parseFilmSummaryMetadata(
+        'Tiêu đề: XYZ-999 - Chuyến tàu cuối\n'
+        'Tags: XYZ, Hài\n'
+        '2. Câu chuyện ở sân ga.',
+        fallbackTitle: '最後の列車',
+      );
+      expect(meta.suggestedTitle, 'Chuyến tàu cuối');
+      expect(meta.suggestedTags, ['Hài']);
+    },
+  );
+
+  test(
+    'manually deleted tags stay deleted after AI updates a saved film',
+    () async {
+      final entry = film(
+        'removed-tags',
+      ).copyWith(tags: ['ABC-121', 'Hài', 'Khác']);
+      await Bookmarks.add(entry.page, entry.title);
+      await Bookmarks.update(entry.page, tags: entry.tags);
+      await SubtitleStore.save(entry.withTags(['Khác', 'Tag mới']));
+      await Bookmarks.update(entry.page, tags: ['Khác', 'Tag mới']);
+
+      await saveAiMetadata(
+        entry.id,
+        const FilmSummaryMetadata(
+          filmContext: 'Bối cảnh',
+          suggestedTags: ['ABC', 'Hài hước', 'Bí ẩn'],
+        ),
+      );
+      final updated = (await SubtitleStore.load(entry.id))!;
+      expect(updated.tags, ['Khác', 'Tag mới', 'Bí ẩn']);
+      final bookmark = (await Bookmarks.load()).single;
+      expect(bookmark.tags, updated.tags);
+      expect(updated.withTags([...updated.tags, 'ABC']).tags, contains('ABC'));
+    },
+  );
 
   test(
     'OpenRouter retag submits a compact request and reports model errors',
@@ -520,6 +562,43 @@ void main() {
       expect(choice.tagsOnly, isTrue);
       expect(choice.replaceTags, isTrue);
     });
+
+    testWidgets(
+      'tag creation can set its own model and keeps existing tags by default',
+      (tester) async {
+        final choice =
+            await run(
+                  tester,
+                  (context) => askRetitle(context, createTags: true),
+                  () async {
+                    expect(find.text('Model tóm tắt'), findsNothing);
+                    expect(find.text('Model làm tiêu đề'), findsNothing);
+                    await tapText(tester, 'Model tạo tag');
+                    await tapText(tester, 'Model chính');
+                    await tester.enterText(
+                      find.byType(TextField).last,
+                      'mistralai/mistral-5-flash',
+                    );
+                    await tester.pumpAndSettle();
+                    await tapText(tester, 'Dùng ID đã nhập');
+                    await tapText(tester, 'Lưu');
+                    expect(
+                      find.textContaining('mistralai/mistral-5-flash'),
+                      findsOneWidget,
+                    );
+                    await tapText(tester, 'Tạo tag');
+                  },
+                )
+                as RetitleChoice;
+        expect(choice.tagsOnly, isTrue);
+        expect(choice.replaceTags, isFalse);
+        expect(
+          appSettings.aiWorkProfile(AiWork.tags)?.model,
+          'mistralai/mistral-5-flash',
+        );
+        expect(appSettings.aiWorkProfile(AiWork.summary), isNull);
+      },
+    );
 
     testWidgets('the filter lists genres first', (tester) async {
       await run(

@@ -69,6 +69,94 @@ OpenRouterTranslator make(http.Client client, {int maxLines = 3}) =>
     );
 
 void main() {
+  test('retag retries once with a larger budget when no answer fits', () async {
+    final budgets = <int>[];
+    final t = OpenRouterTranslator(
+      apiKey: 'test-length',
+      model: 'mistral-5-flash',
+      client: MockClient((request) async {
+        budgets.add(jsonDecode(request.body)['max_tokens'] as int);
+        return http.Response(
+          budgets.length == 1
+              ? '{"id":"gen-length","choices":[{"finish_reason":"length","message":{"content":null,"reasoning":"internal"}}]}'
+              : '{"choices":[{"message":{"content":[{"type":"text","text":"Tags: ABC"}]}}]}',
+          200,
+        );
+      }),
+    );
+    addTearDown(t.dispose);
+    expect(
+      await t.summarize('ABC-123', '', [], promptOverride: kTagPrompt),
+      'Tags: ABC',
+    );
+    expect(budgets, [600, 2048]);
+  });
+
+  test('an API error inside HTTP 200 reaches the configured fallback', () async {
+    final attempts = <String>[];
+    final client = MockClient((request) async {
+      final model = jsonDecode(request.body)['model'] as String;
+      attempts.add(model);
+      return http.Response(
+        model == 'primary-review'
+            ? '{"choices":[{"finish_reason":"error","error":{"code":404,"message":"model not available"}}]}'
+            : '{"choices":[{"message":{"content":"{}"}}]}',
+        200,
+      );
+    });
+    final t = OpenRouterTranslator(
+      apiKey: 'test-embedded',
+      model: 'primary-review',
+      client: client,
+      useConfiguredFallback: true,
+      fallback: OpenRouterTranslator(
+        apiKey: 'test-backup',
+        model: 'backup-review',
+        client: client,
+      ),
+    );
+    addTearDown(t.dispose);
+    expect(await t.askModel('Review', []), '{}');
+    expect(attempts, ['primary-review', 'backup-review']);
+  });
+
+  test(
+    'empty responses report model and request ID without using reasoning as text',
+    () async {
+      var attempts = 0;
+      final t = OpenRouterTranslator(
+        apiKey: 'test-empty',
+        model: 'empty-tags',
+        retryDelay: Duration.zero,
+        client: MockClient((_) async {
+          attempts++;
+          return http.Response(
+            '{"id":"gen-empty","choices":[{"finish_reason":"stop","message":{"content":" ","reasoning":"private"}}]}',
+            200,
+          );
+        }),
+      );
+      addTearDown(t.dispose);
+      await expectLater(
+        t.askModel('Review', []),
+        throwsA(
+          isA<OpenRouterError>()
+              .having((e) => e.invalidResponse, 'invalidResponse', isTrue)
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('empty-tags'),
+                  contains('gen-empty'),
+                  isNot(contains('private')),
+                ),
+              ),
+        ),
+      );
+      expect(attempts, 2);
+    },
+  );
+
   test(
     'summary requests rotate keys and honor a Retry-After in the body',
     () async {

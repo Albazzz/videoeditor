@@ -15,6 +15,7 @@ import 'services/app_identity.dart';
 import 'services/ai_model_catalog.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
+import 'services/batch_retranslate.dart';
 import 'services/crash_trail.dart';
 import 'services/model_store.dart';
 import 'services/pc_queue.dart';
@@ -438,19 +439,17 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
         )) {
       return;
     }
-    if (mode == PcRunMode.retitle) {
-      if (!(appSettings.resolveSummaryTarget()?.configured ?? false)) {
-        if (mounted) {
-          toast(
-            context,
-            'Chưa chọn nguồn/API key tóm tắt trong Cài đặt dịch',
-          );
-        }
+    if (mode == PcRunMode.retitle || mode == PcRunMode.retag) {
+      if (!mounted) return;
+      final choice = await askRetitle(
+        context,
+        createTags: mode == PcRunMode.retag,
+      );
+      if (choice == null || !mounted) return;
+      if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
+        toast(context, 'Chưa có nguồn hoặc key AI cho tác vụ này');
         return;
       }
-      if (!mounted) return;
-      final choice = await askRetitle(context);
-      if (choice == null) return;
       await _queue.again(
         q.job.id,
         mode: choice.tagsOnly ? PcRunMode.retag : PcRunMode.retitle,
@@ -519,10 +518,6 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   }
 
   Future<void> _retitleAllReady() async {
-    if (!(appSettings.resolveSummaryTarget()?.configured ?? false)) {
-      toast(context, 'Chưa chọn nguồn/API key tóm tắt trong Cài đặt dịch');
-      return;
-    }
     final ready = [
       for (final q in _queue.items)
         if (_queue.statusOf(q).state != PcJobState.working &&
@@ -534,7 +529,11 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
       return;
     }
     final choice = await askRetitle(context, count: ready.length);
-    if (choice == null) return;
+    if (choice == null || !mounted) return;
+    if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
+      toast(context, 'Chưa có nguồn hoặc key AI cho tác vụ này');
+      return;
+    }
     for (final q in ready) {
       await _queue.again(
         q.job.id,
@@ -748,6 +747,11 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
             Icons.auto_awesome,
             'AI làm lại tiêu đề & tag…',
             () => _again(q, PcRunMode.retitle),
+          ),
+          _menuItem(
+            Icons.label_outline,
+            'Tạo tag bằng AI',
+            () => _again(q, PcRunMode.retag),
           ),
         ],
         _menuItem(

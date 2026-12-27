@@ -152,7 +152,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const _Header('Cơ bản · Phụ đề & Dịch'),
           ListTile(
             title: const Text('Ngôn ngữ trong video'),
-            subtitle: const Text('Phụ đề luôn được dịch sang tiếng Việt'),
             trailing: DropdownButton<String>(
               value: appSettings.language,
               underline: const SizedBox.shrink(),
@@ -165,7 +164,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           SwitchListTile(
             title: const Text('Dịch sang tiếng Việt'),
-            subtitle: const Text('Tắt thì phụ đề hiện nguyên tiếng Nhật/Trung'),
             value: appSettings.translate,
             onChanged: appSettings.setTranslate,
           ),
@@ -183,9 +181,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           SwitchListTile(
             title: const Text('Hiện cả câu gốc'),
-            subtitle: const Text(
-              'Câu tiếng Nhật/Trung nằm trên câu tiếng Việt',
-            ),
             value: appSettings.showSource,
             onChanged: appSettings.setShowSource,
           ),
@@ -214,9 +209,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           SwitchListTile(
             title: const Text('Tự làm tiếp phụ đề khi mở app'),
-            subtitle: const Text(
-              'Khi tắt, vẫn giữ tiến độ và nút Làm tiếp để tự bấm lại',
-            ),
             value: appSettings.autoCarryOn,
             onChanged: appSettings.setAutoCarryOn,
           ),
@@ -224,9 +216,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.video_library_outlined),
             title: const Text('Thư viện video'),
-            subtitle: const Text(
-              'Video trên máy, trên Cloud và trên máy tính qua Wi-Fi',
-            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.push(
               context,
@@ -242,10 +231,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? 'Đã ghép đôi · ${PcLink.instance.address}'
                     : 'Ghép đôi với máy tính',
               ),
-              subtitle: const Text(
-                'Gửi phim còn dở sang máy tính cùng Wi-Fi: máy tính tải, '
-                'nghe, dịch rồi gửi phụ đề về',
-              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
                 await pairWithPc(context);
@@ -256,9 +241,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             leading: const Icon(Icons.backup_outlined),
             title: const Text('Sao lưu & Khôi phục dữ liệu'),
-            subtitle: const Text(
-              'Xuất hoặc nhập toàn bộ phụ đề web, trang lưu, cài đặt & key (.zip)',
-            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => showBackupRestoreDialog(context),
           ),
@@ -266,24 +248,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ExpansionTile(
             leading: const Icon(Icons.tune),
             title: const Text('Cài đặt nâng cao'),
-            subtitle: const Text(
-              'Song song, độ nhạy nghe, thông báo, R2, trình duyệt, khoá, log',
-            ),
             children: [
               SwitchListTile(
                 title: const Text('Làm phụ đề song song'),
-                subtitle: const Text(
-                  'Nhanh hơn khi làm hết phim, dùng thêm pin và bộ nhớ',
-                ),
                 value: appSettings.parallelSubtitles,
                 onChanged: appSettings.setParallelSubtitles,
               ),
               ListTile(
                 title: const Text('Độ nhạy nghe'),
-                subtitle: Text(
-                  '${appSettings.listenSensitivity.note}. Áp dụng cho phụ đề '
-                  'bắt đầu sau khi đổi.',
-                ),
                 trailing: DropdownButton<ListenSensitivity>(
                   value: appSettings.listenSensitivity,
                   onChanged: (v) {
@@ -299,13 +271,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (Platform.isIOS || Platform.isAndroid)
                 SwitchListTile(
                   title: const Text('Thông báo tiến trình nền của hệ thống'),
-                  subtitle: Text(
-                    BackgroundSubtitles.instance.permissionDenied
-                        ? 'Chưa chạy nền được'
-                              '${BackgroundSubtitles.instance.denialReason.isEmpty ? '' : ' (${BackgroundSubtitles.instance.denialReason})'}. '
-                              'Kiểm tra: Cài đặt iPhone → Làm mới ứng dụng trong nền, và tắt Chế độ nguồn điện thấp.'
-                        : 'Hiện tiến trình làm phụ đề khi rời khỏi app',
-                  ),
+                  subtitle: BackgroundSubtitles.instance.permissionDenied
+                      ? Text(
+                          'Chưa chạy nền được'
+                          '${BackgroundSubtitles.instance.denialReason.isEmpty ? '' : ' · ${BackgroundSubtitles.instance.denialReason}'}',
+                        )
+                      : null,
                   value:
                       appSettings.nativeProgress &&
                       !BackgroundSubtitles.instance.permissionDenied,
@@ -317,9 +288,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               SwitchListTile(
                 title: const Text('Thông báo nổi ở dưới'),
-                subtitle: const Text(
-                  'Chỉ ẩn thông báo thường; các lỗi quan trọng vẫn luôn hiện',
-                ),
                 value: appSettings.bottomNotifications,
                 onChanged: (v) {
                   appSettings.setBottomNotifications(v);
@@ -330,9 +298,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 leading: const Icon(Icons.cloud_outlined),
                 title: const Text('Cloudflare R2'),
-                subtitle: const Text(
-                  'Key, giới hạn dung lượng, chỉ dùng Wi-Fi, bộ nhớ đệm',
-                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,
@@ -342,9 +307,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 leading: const Icon(Icons.download_done),
                 title: const Text('Tình trạng tải về'),
-                subtitle: const Text(
-                  'Bộ nhận dạng, gói dịch và phần trăm phụ đề từng phim',
-                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () async {
                   await Navigator.push(
@@ -383,9 +345,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SwitchListTile(
                 secondary: const Icon(Icons.lock_open_outlined),
                 title: const Text('Hỏi key khi mở app'),
-                subtitle: const Text(
-                  'Tắt thì vào app không cần key. Kho ẩn vẫn luôn hỏi key',
-                ),
                 value: _askOnOpen,
                 onChanged: _checkingAppKey ? null : _setAskOnOpen,
               ),
@@ -397,7 +356,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               SwitchListTile(
                 secondary: const Icon(Icons.lock_outline),
                 title: const Text('Kho ẩn dùng chung key mở app'),
-                subtitle: const Text('Tắt để kho ẩn có key riêng'),
                 value: _vaultShared,
                 onChanged: _setVaultShared,
               ),
@@ -410,20 +368,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 leading: const Icon(Icons.bug_report_outlined),
                 title: const Text('Nhật ký lỗi (log)'),
-                subtitle: const Text('Sao chép gửi người làm app khi có sự cố'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const LogScreen()),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  _askOnOpen
-                      ? 'App tự khoá mỗi khi bạn thoát ra màn hình chính. Quên key thì không lấy lại được.'
-                      : 'Kho ẩn vẫn khoá bằng key. Quên key thì không lấy lại được.',
-                  style: const TextStyle(fontSize: 12),
                 ),
               ),
             ],

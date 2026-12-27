@@ -200,6 +200,31 @@ FilmTagKind filmTagKind(String tag, {Iterable<String> custom = const []}) {
   return FilmTagKind.other;
 }
 
+String filmTagKey(String tag) {
+  final label = canonicalGenre(tag.trim());
+  return (filmTagKind(label) == FilmTagKind.code
+          ? normalizeMovieCodeTag(label)
+          : label)
+      .toLowerCase();
+}
+
+/// A manual edit removes tags from future automatic suggestions for this film.
+Set<String> excludedFilmTags(
+  Iterable<String> before,
+  Iterable<String> after,
+  Iterable<String> previouslyExcluded,
+) {
+  final kept = after.map(filmTagKey).toSet();
+  return {...previouslyExcluded, ...before.map(filmTagKey)}.difference(kept);
+}
+
+Iterable<String> withoutExcludedFilmTags(
+  Iterable<String> tags,
+  Set<String> excluded,
+) => excluded.isEmpty
+    ? tags
+    : tags.where((tag) => !excluded.contains(filmTagKey(tag)));
+
 /// Genres first, then the rest, each in the order they were given.
 List<String> genresFirst(
   Iterable<String> tags, {

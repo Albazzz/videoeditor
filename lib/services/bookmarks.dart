@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'film_genres.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 
@@ -21,6 +22,7 @@ class Bookmark {
     this.folder = '',
     this.thumb = '',
     this.tags = const [],
+    this.excludedTagKeys = const {},
     this.userTitled = false,
     this.rating = 0,
   });
@@ -30,6 +32,7 @@ class Bookmark {
   final DateTime added;
   final String folder;
   final List<String> tags;
+  final Set<String> excludedTagKeys;
   final bool userTitled;
   final int rating;
 
@@ -43,6 +46,7 @@ class Bookmark {
     String? folder,
     String? thumb,
     List<String>? tags,
+    Set<String>? excludedTagKeys,
     bool? userTitled,
     int? rating,
   }) => Bookmark(
@@ -51,6 +55,7 @@ class Bookmark {
     folder: folder ?? this.folder,
     thumb: thumb ?? this.thumb,
     tags: tags ?? this.tags,
+    excludedTagKeys: excludedTagKeys ?? this.excludedTagKeys,
     userTitled: userTitled ?? this.userTitled,
     rating: normalizeFilmRating(rating ?? this.rating),
     added: added,
@@ -76,6 +81,7 @@ class Bookmark {
     'added': added.millisecondsSinceEpoch,
     if (thumb.isNotEmpty) 'thumb': thumb,
     if (tags.isNotEmpty) 'tags': tags,
+    if (excludedTagKeys.isNotEmpty) 'excludedTagKeys': excludedTagKeys.toList(),
     if (userTitled) 'userTitled': true,
     if (rating > 0) 'rating': rating,
   };
@@ -90,6 +96,9 @@ class Bookmark {
       tags: normalizeFilmTags([
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
+      excludedTagKeys: {
+        for (final key in (j['excludedTagKeys'] as List? ?? const [])) '$key',
+      },
       userTitled: j['userTitled'] == true,
       rating: normalizeFilmRating((j['rating'] as num?)?.toInt()),
       added: DateTime.fromMillisecondsSinceEpoch((j['added'] as int?) ?? 0),
@@ -427,6 +436,7 @@ class Bookmarks {
     String? folder,
     String? thumb,
     List<String>? tags,
+    Iterable<String> shownTags = const [],
     int? rating,
   }) => _change((prefs) async {
     final all = await load();
@@ -443,6 +453,13 @@ class Bookmarks {
       folder: folder,
       thumb: thumb,
       tags: tags == null ? null : normalizeFilmTags(tags),
+      excludedTagKeys: tags == null
+          ? null
+          : excludedFilmTags(
+              [...all[i].tags, ...shownTags],
+              tags,
+              all[i].excludedTagKeys,
+            ),
       rating: rating == null ? null : normalizeFilmRating(rating),
     );
     await _write(all);
@@ -467,9 +484,13 @@ class Bookmarks {
       final canSetTitle =
           cleanTitle.isNotEmpty && (!all[i].userTitled || overwriteUserTitle);
       final nextTitle = canSetTitle ? cleanTitle : all[i].title;
+      final allowed = withoutExcludedFilmTags(
+        suggestedTags,
+        all[i].excludedTagKeys,
+      );
       final nextTags = replaceTags && suggestedTags.isNotEmpty
-          ? normalizeFilmTags(suggestedTags)
-          : mergeFilmTags(all[i].tags, suggestedTags);
+          ? normalizeFilmTags(allowed)
+          : mergeFilmTags(all[i].tags, allowed);
       final nextUserTitled = canSetTitle && overwriteUserTitle
           ? false
           : all[i].userTitled;
@@ -500,7 +521,14 @@ class Bookmarks {
       if (!target.contains(key(all[i].url))) continue;
       final next = normalizeFilmTags(transform(all[i].tags));
       if (!listEquals(next, all[i].tags)) {
-        all[i] = all[i].copyWith(tags: next);
+        all[i] = all[i].copyWith(
+          tags: next,
+          excludedTagKeys: excludedFilmTags(
+            all[i].tags,
+            next,
+            all[i].excludedTagKeys,
+          ),
+        );
         touched = true;
       }
     }

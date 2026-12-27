@@ -17,6 +17,7 @@ import 'audio_feed.dart';
 import 'hls.dart';
 import 'hls_proxy.dart';
 import 'model_store.dart';
+import 'film_genres.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 import 'translator.dart';
@@ -216,6 +217,8 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       throw ArgumentError('Phụ đề đã lưu thuộc video khác');
     }
     filmContext = saved?.filmContext ?? initialContext;
+    tags = saved?.tags ?? const [];
+    excludedTagKeys = saved?.excludedTagKeys ?? const {};
     if (_translator case final OpenRouterTranslator ai) {
       ai.setFilmContext(filmContext);
     }
@@ -240,6 +243,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   String summaryModelUsed = '';
   String suggestedTitle = '';
   List<String> tags = const [];
+  Set<String> excludedTagKeys = const {};
   DateTime? lastSummaryAt;
   double lastSummaryMinutes = 0;
   bool get summarizing => _writingContext;
@@ -274,7 +278,16 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   void seedTitleTags(String title) {
     final codes = extractMovieCodes(title);
     if (codes.isEmpty) return;
-    tags = mergeFilmTags(tags, codes);
+    tags = mergeFilmTags(tags, withoutExcludedFilmTags(codes, excludedTagKeys));
+  }
+
+  void editTags(List<String> values, {Iterable<String> shownTags = const []}) {
+    excludedTagKeys = excludedFilmTags(
+      [...tags, ...shownTags],
+      values,
+      excludedTagKeys,
+    );
+    tags = values;
   }
 
   void applySummaryMetadata(
@@ -285,7 +298,12 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     if (meta.suggestedTitle.isNotEmpty) {
       suggestedTitle = meta.suggestedTitle;
     }
-    tags = meta.tagsFor(tags, replace: replaceTags);
+    tags = normalizeFilmTags(
+      withoutExcludedFilmTags(
+        meta.tagsFor(tags, replace: replaceTags),
+        excludedTagKeys,
+      ),
+    );
     lastSummaryAt = DateTime.now();
     lastSummaryMinutes = recognizedSpeechMinutes;
     if (_translator case final OpenRouterTranslator ai) {

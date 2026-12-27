@@ -1,4 +1,5 @@
 import 'bookmarks.dart';
+import 'film_genres.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
 
@@ -19,12 +20,11 @@ class SavedLibraryEntry {
   String get page => bookmark?.url ?? subtitles.first.page;
 
   /// Merged, deduplicated tags across the saved page and all its subtitle sets.
-  late final List<String> tags = mergeFilmTags(
-    [
+  late final List<String> tags = normalizeFilmTags(
+    withoutExcludedFilmTags([
       ...?bookmark?.tags,
       for (final s in subtitles) ...s.tags,
-    ],
-    const [],
+    ], bookmark?.excludedTagKeys ?? const {}),
   );
 
   /// User-selected star rating (`0..5`, where `0` is unrated).

@@ -389,10 +389,14 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
     }
   }
 
-  Future<void> _retitleWithAi() async {
+  Future<void> _retitleWithAi({bool createTags = false}) async {
     final s = saved;
     if (s == null) return;
-    final choice = await askRetitle(context, hasUserTitle: s.userTitled);
+    final choice = await askRetitle(
+      context,
+      hasUserTitle: s.userTitled,
+      createTags: createTags,
+    );
     if (choice == null || !mounted) return;
     if (!BatchRetranslate.canMakeMetadata(tagsOnly: choice.tagsOnly)) {
       toast(
@@ -401,6 +405,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
       );
       return;
     }
+    final taskLabel = choice.tagsOnly ? 'tag' : 'tiêu đề & tag';
     final added = BatchRetranslate.enqueueRetitle(
       [s.id],
       replaceTags: choice.replaceTags,
@@ -410,7 +415,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
       onFilmDone: (_, error) async {
         if (!mounted) return;
         if (error != null) {
-          toast(context, 'Chưa làm lại tiêu đề & tag: $error');
+          toast(context, 'Chưa cập nhật $taskLabel. $error');
           return;
         }
         final updated = await SubtitleStore.load(s.id);
@@ -419,7 +424,7 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
           saved = updated;
           if (updated.title.isNotEmpty) title = updated.title;
         });
-        toast(context, 'Đã cập nhật tiêu đề & tag');
+        toast(context, 'Đã cập nhật $taskLabel');
       },
     );
     if (added == 0 && mounted) {
@@ -687,6 +692,8 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
                 switch (v) {
                   case 'retitle':
                     await _retitleWithAi();
+                  case 'createTags':
+                    await _retitleWithAi(createTags: true);
                   case 'retranslate':
                     await _revise(all: true);
                   case 'revise':
@@ -709,6 +716,14 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
                 }
               },
               itemBuilder: (_) => [
+                if (s != null)
+                  const PopupMenuItem(
+                    value: 'createTags',
+                    child: ListTile(
+                      leading: Icon(Icons.auto_awesome_outlined),
+                      title: Text('Tạo tag bằng AI'),
+                    ),
+                  ),
                 if (canRetranslate)
                   const PopupMenuItem(
                     value: 'retitle',

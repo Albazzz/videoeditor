@@ -4,7 +4,7 @@ enum AiWork {
   imported('Dịch phụ đề từ file'),
   summary('Tóm tắt bối cảnh'),
   title('Làm tiêu đề'),
-  tags('Làm tag, thể loại và diễn viên'),
+  tags('Tạo tag, thể loại và diễn viên'),
   review('Tự kiểm bản dịch'),
   page('Dịch trang web'),
   language('Nhận diện ngôn ngữ file');

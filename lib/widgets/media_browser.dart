@@ -57,6 +57,7 @@ class MediaBrowser extends StatefulWidget {
     this.itemCount = 0,
     this.itemBuilder,
     this.bottom = 20,
+    this.fitCardHeight = false,
   });
   final String screen;
   final MediaRows? rows;
@@ -65,6 +66,7 @@ class MediaBrowser extends StatefulWidget {
   final IndexedWidgetBuilder? itemBuilder;
   final ScrollController? controller;
   final double bottom;
+  final bool fitCardHeight;
   @override
   State<MediaBrowser> createState() => _MediaBrowserState();
 }
@@ -156,24 +158,53 @@ class _MediaBrowserState extends State<MediaBrowser> {
         } while (i < count &&
             cards == (grid && (rows == null || rows.cards.contains(i))));
         if (cards) {
+          final length = i - start;
           slivers.add(
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              sliver: SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  mainAxisExtent:
-                      (showPictures.value
-                          ? width * 9 / 16
-                          : kNoPictureBarHeight) +
-                      80 * scale.clamp(1, 3) +
-                      48,
-                ),
-                itemCount: i - start,
-                itemBuilder: (c, j) => GridCard(child: item(c, start + j)),
-              ),
+              sliver: widget.fitCardHeight
+                  ? SliverList.builder(
+                      itemCount: (length + cols - 1) ~/ cols,
+                      itemBuilder: (context, row) => Padding(
+                        padding: EdgeInsets.only(
+                          bottom: (row + 1) * cols < length ? 10 : 0,
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (var col = 0; col < cols; col++) ...[
+                              if (col > 0) const SizedBox(width: 10),
+                              Expanded(
+                                child: row * cols + col < length
+                                    ? GridCard(
+                                        child: item(
+                                          context,
+                                          start + row * cols + col,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
+                  : SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        mainAxisExtent:
+                            (showPictures.value
+                                ? width * 9 / 16
+                                : kNoPictureBarHeight) +
+                            80 * scale.clamp(1, 3) +
+                            48,
+                      ),
+                      itemCount: i - start,
+                      itemBuilder: (c, j) =>
+                          GridCard(child: item(c, start + j)),
+                    ),
             ),
           );
         } else {

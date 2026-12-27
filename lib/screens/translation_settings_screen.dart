@@ -41,52 +41,19 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _choosePageSource() async {
-    final source = await showDialog<String>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Nguồn dịch trang web'),
-        children: [
-          for (final (id, label) in [
-            ('same', 'Theo nguồn dịch phụ đề'),
-            ('device', 'Google ML Kit'),
-            for (final p in kAiProviders) (p.id, p.name),
-          ])
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(ctx, id),
-              child: Text(label),
-            ),
-        ],
-      ),
-    );
-    if (source != null) appSettings.setPageTranslateEngine(source);
-  }
-
-  List<Widget> _pageOptions(AiProvider? subtitleProvider) {
+  List<Widget> _pageOptions() {
     final target = appSettings.pageAiProvider;
     return [
       if (widget.pageOnly) _workSettingsTile(only: AiWork.page),
-      ListTile(
-        leading: const Icon(Icons.language),
-        title: const Text('Nguồn dịch trang web'),
-        subtitle: Text(
-          target?.name ??
-              (appSettings.pageTranslateEngine == 'device'
-                  ? 'Google ML Kit'
-                  : 'Theo nguồn dịch phụ đề'),
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: _choosePageSource,
+      _sourceDropdown(
+        label: 'Nguồn dịch trang web',
+        value: appSettings.pageTranslateEngine,
+        includeInherited: true,
+        onChanged: appSettings.setPageTranslateEngine,
       ),
-      if (target != null &&
-          (widget.pageOnly || target != subtitleProvider)) ...[
-        ..._buildKeyTiles(target, showCredits: false),
-        ListTile(
-          title: const Text('Model dịch trang'),
-          subtitle: Text(appSettings.modelFor(target)),
-          trailing: const Icon(Icons.edit),
-          onTap: () => _editCustomModel(target),
-        ),
+      if (target != null) ...[
+        _modelTile(target, title: 'Model dịch trang'),
+        if (widget.pageOnly) _keySettingsTile(initial: target),
       ],
     ];
   }
@@ -94,9 +61,6 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
   Widget _workSettingsTile({AiWork? only}) => ListTile(
     leading: const Icon(Icons.tune),
     title: Text(only == null ? 'Phân công AI' : 'Model riêng cho dịch trang'),
-    subtitle: only == null
-        ? const Text('Chọn nguồn và model theo công việc')
-        : null,
     trailing: const Icon(Icons.chevron_right),
     onTap: () => Navigator.push(
       context,
@@ -324,11 +288,7 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
       ListTile(
         leading: const Icon(Icons.vpn_key_outlined),
         title: Text('Key phụ ${target.name} (song song)'),
-        subtitle: Text(
-          extras.isEmpty
-              ? 'Thêm 1 hoặc nhiều key để tăng tốc & giảm lỗi 429'
-              : '${extras.length} key phụ · nhấn để dán/sửa (1 dòng/key)',
-        ),
+        subtitle: extras.isEmpty ? null : Text('${extras.length} key phụ'),
         trailing: const Icon(Icons.playlist_add),
         onTap: () => _editExtraKeys(target),
       ),
@@ -359,41 +319,6 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
       if (showCredits && target == kVercel)
         VercelCreditsPanel(apiKey: appSettings.allKeysFor(kVercel).firstOrNull ?? ''),
     ];
-  }
-
-  Future<void> _editCustomModel(AiProvider provider) async {
-    final controller = TextEditingController(
-      text: appSettings.modelFor(provider),
-    );
-    final model = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Model khác'),
-        content: TextField(
-          controller: controller,
-          autocorrect: false,
-          decoration: const InputDecoration(
-            hintText: 'vd. openai/gpt-5-mini',
-            helperText: 'Tên model đúng như trang danh sách model',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Dùng'),
-          ),
-        ],
-      ),
-    );
-    controller.dispose();
-    if (model != null && model.isNotEmpty) {
-      appSettings.setModel(provider, model);
-    }
   }
 
   Future<void> _editAiPrompt() async {
@@ -512,253 +437,271 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
     if (mounted) setState(() => _testing = false);
   }
 
+  Widget _sourceDropdown({
+    required String label,
+    required String value,
+    required ValueChanged<String> onChanged,
+    bool includeInherited = false,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    child: DropdownButtonFormField<String>(
+      isExpanded: true,
+      initialValue: value,
+      decoration: InputDecoration(labelText: label),
+      items: [
+        if (includeInherited)
+          const DropdownMenuItem(
+            value: 'same',
+            child: Text('Theo nguồn dịch phụ đề'),
+          ),
+        const DropdownMenuItem(value: 'device', child: Text('Google ML Kit')),
+        for (final provider in kAiProviders)
+          DropdownMenuItem(
+            value: provider.id,
+            child: Text(provider.name, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      onChanged: (picked) {
+        if (picked != null) onChanged(picked);
+      },
+    ),
+  );
+
+  Widget _modelTile(AiProvider provider, {required String title}) => ListTile(
+    title: Text(title),
+    subtitle: Text(appSettings.modelFor(provider)),
+    trailing: const Icon(Icons.arrow_drop_down),
+    onTap: () async {
+      final model = await showAiModelPicker(context, provider);
+      if (model != null && mounted) appSettings.setModel(provider, model);
+    },
+  );
+
+  Future<void> _settingsPopup(String title, List<Widget> Function() items) =>
+      showDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(title),
+          content: SizedBox(
+            width: 480,
+            child: ListenableBuilder(
+              listenable: appSettings,
+              builder: (_, _) => SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: items(),
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('Xong'),
+            ),
+          ],
+        ),
+      );
+
+  Widget _keySettingsTile({AiProvider? initial}) => ListTile(
+    title: const Text('API & key'),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () {
+      var provider = initial ?? appSettings.aiProvider ?? kOpenRouter;
+      showDialog<void>(
+        context: context,
+        builder: (dialog) => StatefulBuilder(
+          builder: (context, setDialog) => AlertDialog(
+            title: const Text('API & key'),
+            content: SizedBox(
+              width: 480,
+              height: MediaQuery.sizeOf(context).height * .54,
+              child: ListenableBuilder(
+                listenable: appSettings,
+                builder: (_, _) => ListView(
+                  children: [
+                    DropdownButtonFormField<AiProvider>(
+                      isExpanded: true,
+                      initialValue: provider,
+                      decoration: const InputDecoration(
+                        labelText: 'Nhà cung cấp',
+                      ),
+                      items: [
+                        for (final p in kAiProviders)
+                          DropdownMenuItem(
+                            value: p,
+                            child: Text(
+                              p.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (p) {
+                        if (p != null) setDialog(() => provider = p);
+                      },
+                    ),
+                    ..._buildKeyTiles(provider),
+                    if (appSettings.summaryKey.isNotEmpty)
+                      SwitchListTile(
+                        title: const Text('Bật key tóm tắt nguồn riêng'),
+                        subtitle: Text(_maskKey(appSettings.summaryKey)),
+                        value: appSettings.isAiKeyEnabled(
+                          appSettings.summaryKey,
+                        ),
+                        onChanged: (on) => appSettings.setAiKeyEnabled(
+                          appSettings.summaryKey,
+                          on,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Xong'),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  List<Widget> _summarySettings() => [
+    SwitchListTile(
+      title: const Text('Tóm tắt phim trước khi dịch'),
+      value: appSettings.filmPlanning,
+      onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
+    ),
+    if (appSettings.filmPlanning) ...[
+      SwitchListTile(
+        title: const Text('Duyệt tóm tắt trước khi dịch'),
+        value: appSettings.contextApproval,
+        onChanged: (v) => appSettings.setAiOption('contextApproval', v),
+      ),
+      SwitchListTile(
+        title: const Text('Tóm tắt sớm sau 5 phút lời thoại'),
+        value: appSettings.earlySummary,
+        onChanged: (v) => appSettings.setAiOption('earlySummary', v),
+      ),
+    ],
+    ListTile(
+      title: const Text('Nguồn & model tóm tắt phim'),
+      subtitle: Text(summaryConfigLabel()),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: _chooseSummaryModel,
+    ),
+    ListTile(
+      title: const Text('Prompt tóm tắt phim'),
+      trailing: const Icon(Icons.edit),
+      onTap: _editSummaryPrompt,
+    ),
+  ];
+
+  List<Widget> _translationOptions() => [
+    if (appSettings.aiProvider != null) ...[
+      SwitchListTile(
+        title: const Text('Dùng song song cả OpenRouter & Vercel'),
+        value: appSettings.aiParallelProviders,
+        onChanged: (v) => appSettings.setAiOption('aiParallelProviders', v),
+      ),
+      if (!appSettings.aiParallelProviders)
+        SwitchListTile(
+          title: const Text('Dùng nhà cung cấp dự phòng'),
+          value: appSettings.aiFallback,
+          onChanged: (v) => appSettings.setAiOption('aiFallback', v),
+        ),
+      if (appSettings.aiParallelProviders || appSettings.aiFallback)
+        _providerPriority(),
+    ],
+    SwitchListTile(
+      title: const Text('Tự kiểm bản dịch'),
+      value: appSettings.aiReview,
+      onChanged: (v) => appSettings.setAiOption('aiReview', v),
+    ),
+    ListTile(
+      title: const Text('Prompt cho AI'),
+      trailing: const Icon(Icons.edit),
+      onTap: _editAiPrompt,
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final provider = appSettings.aiProvider;
-    final model = provider == null ? '' : appSettings.modelFor(provider);
-    final preset = provider?.models.where((m) => m.id == model).firstOrNull;
-    if (widget.pageOnly) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Dịch trang web')),
-        body: ListView(children: _pageOptions(provider)),
-      );
-    }
     return Scaffold(
-      appBar: AppBar(title: const Text('Cách dịch')),
+      appBar: AppBar(
+        title: Text(widget.pageOnly ? 'Dịch trang web' : 'Cách dịch'),
+      ),
       body: ListView(
-        children: [
-          _workSettingsTile(),
-          RadioGroup<String>(
-            groupValue: appSettings.translateEngine,
-            onChanged: (v) {
-              if (v != null) appSettings.setTranslateEngine(v);
-            },
-            child: const Column(
-              children: [
-                RadioListTile(
-                  value: 'device',
-                  title: Text('Trên máy (Google ML Kit)'),
-                  subtitle: Text('Miễn phí, không cần mạng, dịch khá cứng'),
+        children: widget.pageOnly
+            ? _pageOptions()
+            : [
+                _workSettingsTile(),
+                _sourceDropdown(
+                  label: 'Nguồn dịch phụ đề',
+                  value: appSettings.translateEngine,
+                  onChanged: appSettings.setTranslateEngine,
                 ),
-                RadioListTile(
-                  value: 'openrouter',
-                  title: Text('OpenRouter (AI)'),
-                  subtitle: Text(
-                    'Dịch tự nhiên, hiểu ngữ cảnh. Cần key và mạng, '
-                    'tốn rất ít tiền hoặc dùng model miễn phí',
+                if (provider != null)
+                  _modelTile(provider, title: 'Model phụ đề'),
+                _keySettingsTile(),
+                ListTile(
+                  title: const Text('Tóm tắt phim'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => _settingsPopup('Tóm tắt phim', _summarySettings),
+                ),
+                ListTile(
+                  title: const Text('Dịch trang web'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          const TranslationSettingsScreen(pageOnly: true),
+                    ),
                   ),
                 ),
-                RadioListTile(
-                  value: 'vercel',
-                  title: Text('Vercel AI Gateway (AI)'),
-                  subtitle: Text(
-                    'Cùng các model như OpenRouter, trả tiền qua Vercel. '
-                    'Cần key AI Gateway và mạng',
+                ListTile(
+                  title: const Text('Tuỳ chọn dịch'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () =>
+                      _settingsPopup('Tuỳ chọn dịch', _translationOptions),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed:
+                            !appSettings.hasAiWorkKeys(AiWork.subtitles) ||
+                                _testing
+                            ? null
+                            : _test,
+                        icon: _testing
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.translate),
+                        label: const Text('Dịch thử'),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            showAiWorkProfileDialog(context, AiWork.tags),
+                        child: const Text('Cấu hình và thử làm tag'),
+                      ),
+                      if (_testResult case final result?)
+                        SelectableText(result),
+                    ],
                   ),
                 ),
               ],
-            ),
-          ),
-          const Divider(),
-          ..._pageOptions(provider),
-          const Divider(),
-          if (appSettings.summaryKey.isNotEmpty)
-            SwitchListTile(
-              title: const Text('Bật key tóm tắt nguồn riêng'),
-              subtitle: Text(_maskKey(appSettings.summaryKey)),
-              value: appSettings.isAiKeyEnabled(appSettings.summaryKey),
-              onChanged: (on) =>
-                  appSettings.setAiKeyEnabled(appSettings.summaryKey, on),
-            ),
-          SwitchListTile(
-            title: const Text('Tóm tắt phim trước khi dịch'),
-            subtitle: const Text(
-              'Tóm tắt bối cảnh, nội dung và xưng hô của phim từ lời thoại '
-              'rồi mới dịch.',
-            ),
-            value: appSettings.filmPlanning,
-            onChanged: (v) => appSettings.setAiOption('filmPlanning', v),
-          ),
-          if (appSettings.filmPlanning) ...[
-            SwitchListTile(
-              title: const Text('Duyệt tóm tắt trước khi dịch'),
-              subtitle: const Text(
-                'Sau khi tóm tắt xong, tạm dừng cho bạn xem, chỉnh sửa '
-                'rồi bấm Duyệt mới gửi câu đi dịch.',
-              ),
-              value: appSettings.contextApproval,
-              onChanged: (v) => appSettings.setAiOption('contextApproval', v),
-            ),
-            SwitchListTile(
-              title: const Text('Tóm tắt sớm sau 5 phút lời thoại'),
-              subtitle: const Text(
-                'Có câu dịch sớm hơn vì không đợi nghe hết phim, nhưng tóm '
-                'tắt chỉ biết đoạn đầu. Nghe xong mà bạn chưa duyệt thì tóm '
-                'tắt lại theo cả phim.',
-              ),
-              value: appSettings.earlySummary,
-              onChanged: (v) => appSettings.setAiOption('earlySummary', v),
-            ),
-            ListTile(
-              leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('Nguồn & model tóm tắt phim'),
-              subtitle: Text(summaryConfigLabel()),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _chooseSummaryModel,
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_note_outlined),
-              title: const Text('Prompt tóm tắt phim'),
-              subtitle: Text(
-                appSettings.customSummaryPrompt.trim().isEmpty
-                    ? 'Đang dùng mặc định (bối cảnh & nội dung phim)'
-                    : 'Đang dùng prompt tuỳ chỉnh',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _editSummaryPrompt,
-            ),
-          ],
-          if (provider != null) ...[
-            SwitchListTile(
-              title: const Text('Dùng song song cả OpenRouter & Vercel'),
-              subtitle: const Text(
-                'Chia tải qua các key đang bật. Nguồn và key ưu tiên được dùng trước khi rảnh.',
-              ),
-              value: appSettings.aiParallelProviders,
-              onChanged: (v) => appSettings.setAiOption('aiParallelProviders', v),
-            ),
-            if (!appSettings.aiParallelProviders)
-              SwitchListTile(
-                title: const Text('Dùng nhà cung cấp dự phòng'),
-                subtitle: const Text(
-                  'Khi gặp lỗi 429, gửi câu sang OpenRouter hoặc Vercel nếu bạn đã lưu cả hai key.',
-                ),
-                value: appSettings.aiFallback,
-                onChanged: (v) => appSettings.setAiOption('aiFallback', v),
-              ),
-            if (appSettings.aiParallelProviders || appSettings.aiFallback)
-              _providerPriority(),
-            SwitchListTile(
-              title: const Text('Tự kiểm bản dịch'),
-              subtitle: const Text(
-                'Rà lại tên, xưng hô và nghĩa. Tốn thêm một lượt AI mỗi nhóm câu.',
-              ),
-              value: appSettings.aiReview,
-              onChanged: (v) => appSettings.setAiOption('aiReview', v),
-            ),
-            const Divider(),
-            ..._buildKeyTiles(provider),
-            const Divider(),
-            ..._buildKeyTiles(provider == kVercel ? kOpenRouter : kVercel),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Text('Model', style: theme.textTheme.titleSmall),
-            ),
-            RadioGroup<String>(
-              groupValue: preset?.id ?? '',
-              onChanged: (v) {
-                if (v != null) appSettings.setModel(provider, v);
-              },
-              child: Column(
-                children: [
-                  for (final m in provider.models)
-                    RadioListTile(
-                      value: m.id,
-                      title: Text(m.name),
-                      subtitle: Text(m.note),
-                    ),
-                ],
-              ),
-            ),
-            ListTile(
-              leading: Icon(
-                preset == null
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_unchecked,
-                color: preset == null ? theme.colorScheme.primary : null,
-              ),
-              title: const Text('Model khác…'),
-              subtitle: Text(preset == null ? model : 'Gõ tên model bất kỳ'),
-              onTap: () => _editCustomModel(provider),
-            ),
-            const Divider(),
-            ListTile(
-              leading: const Icon(Icons.edit_note),
-              title: const Text('Prompt cho AI'),
-              subtitle: Text(
-                appSettings.customAiPrompt.isNotEmpty
-                    ? 'Đã tùy chỉnh prompt (chạm để xem / sửa)'
-                    : 'Mặc định (chạm để xem / sửa tiếp trên prompt cũ)',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.edit),
-              onTap: _editAiPrompt,
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FilledButton.tonalIcon(
-                    onPressed:
-                        !appSettings.hasAiWorkKeys(AiWork.subtitles) || _testing
-                        ? null
-                        : _test,
-                    icon: _testing
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.translate),
-                    label: const Text('Dịch thử'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            const AiWorkSettingsScreen(only: AiWork.tags),
-                      ),
-                    ),
-                    child: const Text('Cấu hình và thử làm tag'),
-                  ),
-                  if (_testResult != null) ...[
-                    const SizedBox(height: 8),
-                    SelectableText(_testResult!),
-                  ],
-                  const SizedBox(height: 12),
-                  Text(
-                    'Câu được gom thành từng đoạn khoảng 1.500 chữ (không cắt '
-                    'ngang câu), gửi 3 đoạn cùng lúc, kèm vài câu trước đó để '
-                    'giữ mạch và cách xưng hô. Đoạn lỗi mạng tự thử lại; hết '
-                    'tiền hoặc sai key thì tự chuyển sang dịch trên máy. Chi '
-                    'tiết từng lần gửi có trong Nhật ký lỗi.',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            ),
-          ] else ...[
-            const Divider(),
-            for (final p in kAiProviders)
-              ..._buildKeyTiles(p, showCredits: false),
-            ListTile(
-              leading: const Icon(Icons.edit_note),
-              title: const Text('Prompt cho AI'),
-              subtitle: Text(
-                appSettings.customAiPrompt.isNotEmpty
-                    ? 'Đã tùy chỉnh prompt (áp dụng khi dùng OpenRouter / Vercel)'
-                    : 'Mặc định (áp dụng khi dùng OpenRouter / Vercel)',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.edit),
-              onTap: _editAiPrompt,
-            ),
-          ],
-        ],
       ),
     );
   }

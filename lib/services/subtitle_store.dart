@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/cue.dart';
+import 'film_genres.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_session.dart';
 import 'app_log.dart';
@@ -404,13 +405,14 @@ class SavedSubs implements SubsHeader {
     this.pageDescription = '',
     this.filmContext = '',
     List<String> tags = const [],
+    this.excludedTagKeys = const {},
     this.userTitled = false,
     this.aiTitled = false,
     this.replaceCues = false,
     this.replaceTags = false,
     this.speed = 1,
     int rating = 0,
-  }) : tags = normalizeFilmTags(tags),
+  }) : tags = normalizeFilmTags(withoutExcludedFilmTags(tags, excludedTagKeys)),
        rating = normalizeFilmRating(rating);
 
   /// The page's own title when the subtitles were made: [title] may be
@@ -422,6 +424,7 @@ class SavedSubs implements SubsHeader {
     if (pageDescription.isNotEmpty) pageDescription,
   ].join('\n');
   final List<String> tags;
+  final Set<String> excludedTagKeys;
   final bool userTitled;
   final bool aiTitled;
   final bool replaceCues;
@@ -474,6 +477,7 @@ class SavedSubs implements SubsHeader {
     String? pageDescription,
     String? filmContext,
     List<String>? tags,
+    Set<String>? excludedTagKeys,
     bool? userTitled,
     bool? aiTitled,
     bool? replaceCues,
@@ -496,6 +500,7 @@ class SavedSubs implements SubsHeader {
     pageDescription: pageDescription ?? this.pageDescription,
     filmContext: filmContext ?? this.filmContext,
     tags: tags ?? this.tags,
+    excludedTagKeys: excludedTagKeys ?? this.excludedTagKeys,
     userTitled: userTitled ?? this.userTitled,
     aiTitled: aiTitled ?? this.aiTitled,
     replaceCues: replaceCues ?? this.replaceCues,
@@ -513,8 +518,18 @@ class SavedSubs implements SubsHeader {
     aiTitled: (userTitled ?? this.userTitled) ? false : aiTitled,
   );
 
-  SavedSubs withTags(List<String> newTags) =>
-      copyWith(tags: newTags, updated: DateTime.now());
+  SavedSubs withTags(
+    List<String> newTags, {
+    Iterable<String> shownTags = const [],
+  }) => copyWith(
+    tags: newTags,
+    excludedTagKeys: excludedFilmTags(
+      [...tags, ...shownTags],
+      newTags,
+      excludedTagKeys,
+    ),
+    updated: DateTime.now(),
+  );
 
   SavedSubs withRating(int value) => copyWith(rating: value);
 
@@ -615,6 +630,7 @@ class SavedSubs implements SubsHeader {
         ? filmContext
         : (preserveContext ? (previous?.filmContext ?? '') : ''),
     tags: previous?.tags ?? const [],
+    excludedTagKeys: previous?.excludedTagKeys ?? const {},
     userTitled: previous?.userTitled ?? false,
     aiTitled: previous?.aiTitled ?? false,
     replaceCues: previous?.replaceCues ?? false,
@@ -669,6 +685,7 @@ class SavedSubs implements SubsHeader {
     if (pageDescription.isNotEmpty) 'pageDescription': pageDescription,
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
     if (tags.isNotEmpty) 'tags': tags,
+    if (excludedTagKeys.isNotEmpty) 'excludedTagKeys': excludedTagKeys.toList(),
     if (userTitled) 'userTitled': true,
     if (aiTitled) 'aiTitled': true,
     if (replaceCues) 'replaceCues': true,
@@ -709,6 +726,9 @@ class SavedSubs implements SubsHeader {
       filmContext: j['filmContext'] as String? ?? '',
       pageTitle: (j['pageTitle'] as String?) ?? '',
       pageDescription: (j['pageDescription'] as String?) ?? '',
+      excludedTagKeys: {
+        for (final key in (j['excludedTagKeys'] as List? ?? const [])) '$key',
+      },
       tags: normalizeFilmTags([
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
@@ -1308,6 +1328,7 @@ class SubtitleStore {
               userTitled: now.userTitled,
               aiTitled: now.aiTitled,
               tags: now.tags,
+              excludedTagKeys: now.excludedTagKeys,
               rating: now.rating,
               page: now.page,
               source: now.source,
@@ -1493,6 +1514,7 @@ class SessionSaver {
           ? session.filmDescription
           : (previous?.pageDescription ?? ''),
       tags: mergedTags,
+      excludedTagKeys: previous?.excludedTagKeys ?? session.excludedTagKeys,
       userTitled: prevUserTitled,
       aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),
       replaceCues: previous?.replaceCues ?? false,

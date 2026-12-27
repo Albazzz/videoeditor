@@ -8,6 +8,35 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'old Vercel Mistral model IDs are repaired for OpenRouter settings',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'summaryEngine': 'openrouter',
+        'summaryModel': 'mistral/mistral-small',
+        'aiWorkProfiles':
+            '{"tags":{"provider":"openrouter","model":"mistral/mistral-5-flash"}}',
+      });
+      final settings = AppSettings();
+      await settings.load();
+      expect(settings.summaryModelFor(kOpenRouter), kDefaultOpenRouterModel);
+      expect(settings.summaryModelFor(kVercel), 'mistral/mistral-small');
+      expect(
+        settings.aiWorkProfile(AiWork.tags)?.model,
+        'mistralai/mistral-5-flash',
+      );
+      expect(
+        settings
+            .resolveSummaryTarget(
+              endpointOverride: 'https://custom.example/v1',
+              modelOverride: 'mistral/mistral-small',
+            )
+            ?.model,
+        'mistral/mistral-small',
+      );
+    },
+  );
+
+  test(
     'link destination and parallel subtitles persist independently',
     () async {
       SharedPreferences.setMockInitialValues({});

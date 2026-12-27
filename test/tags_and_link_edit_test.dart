@@ -10,6 +10,7 @@ import 'package:video/screens/subtitle_library_screen.dart';
 import 'package:video/screens/subtitle_view_screen.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/media_browser.dart';
 import 'package:video/widgets/saved_thumbnail_card.dart';
 
 void main() {
@@ -71,6 +72,42 @@ void main() {
         complete: true,
         tags: tags,
       );
+  testWidgets(
+    'library grid cards use their content height with pictures hidden',
+    (tester) async {
+      tester.view.physicalSize = const Size(428, 926);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final old = showPictures.value;
+      showPictures.value = false;
+      addTearDown(() => showPictures.value = old);
+      const cardKey = ValueKey('compact-film');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaBrowser(
+              screen: 'saved',
+              fitCardHeight: true,
+              rows: MediaRows()..card(() => const SavedThumbnailCard(
+                key: cardKey,
+                picture: SizedBox(),
+                picking: false,
+                selected: false,
+                onTap: null,
+                onLongPress: null,
+                badge: 'Đủ cả phim',
+                duration: '16:37',
+                child: ListTile(title: Text('Tên phim'), subtitle: Text('Có phụ đề')),
+              )),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byKey(cardKey)).height, lessThan(130));
+      expect(find.text('Có phụ đề'), findsOneWidget);
+    },
+  );
 
   testWidgets('tag filter bar & search filter entries by tag and compact code', (
     tester,

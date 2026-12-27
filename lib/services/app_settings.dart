@@ -104,7 +104,7 @@ class AppSettings extends ChangeNotifier {
     if (profile == null) {
       _aiWork.remove(work);
     } else {
-      _aiWork[work] = profile;
+      _aiWork[work] = _normalizeAiWorkProfile(profile);
     }
     notifyListeners();
     await _prefs?.setString(
@@ -115,6 +115,18 @@ class AppSettings extends ChangeNotifier {
       }),
     );
   }
+
+  AiWorkProfile _normalizeAiWorkProfile(AiWorkProfile profile) => AiWorkProfile(
+    provider: profile.provider,
+    model: modelIdForProvider(aiProviderById(profile.provider), profile.model),
+    fallbackProvider: profile.fallbackProvider,
+    fallbackModel: modelIdForProvider(
+      aiProviderById(profile.fallbackProvider),
+      profile.fallbackModel,
+    ),
+    requestsPerMinute: profile.requestsPerMinute,
+    prompt: profile.prompt,
+  );
 
   /// Language spoken in the videos.
   String language = 'auto';
@@ -265,7 +277,7 @@ class AppSettings extends ChangeNotifier {
             retiredOpenRouterSummaryModels.contains(summaryModel))) {
       return p == null ? kDefaultSummaryModel : modelFor(p);
     }
-    return summaryModel.trim();
+    return modelIdForProvider(p, summaryModel);
   }
 
   /// Resolves the model, provider/endpoint, key, and prompt to use for film
@@ -317,9 +329,12 @@ class AppSettings extends ChangeNotifier {
       );
       final candidate = (apiKeyOverride ?? summaryKey).trim();
       final key = isAiKeyEnabled(candidate) ? candidate : '';
+      final storedModel = summaryModel.trim();
       final model = chosenModel.isNotEmpty
           ? chosenModel
-          : summaryModelFor(aiProvider);
+          : storedModel.isEmpty || storedModel == kSameSummaryModel
+          ? summaryModelFor(aiProvider)
+          : storedModel;
       return AiSummaryTarget(
         engineId: kCustomSummaryEngine,
         sourceLabel: 'Nguồn riêng',
@@ -338,7 +353,9 @@ class AppSettings extends ChangeNotifier {
             isAiKeyEnabled(apiKeyOverride))
         ? apiKeyOverride.trim()
         : (preferredAiKeyFor(prov) ?? allKeysFor(prov).firstOrNull ?? '');
-    final model = chosenModel.isNotEmpty ? chosenModel : summaryModelFor(prov);
+    final model = chosenModel.isNotEmpty
+        ? modelIdForProvider(prov, chosenModel)
+        : summaryModelFor(prov);
     return AiSummaryTarget(
       engineId: prov.id,
       sourceLabel: prov.name,
@@ -433,7 +450,8 @@ class AppSettings extends ChangeNotifier {
   String keyFor(AiProvider p) => p == kVercel ? vercelKey : openRouterKey;
   List<String> extraKeysFor(AiProvider p) =>
       p == kVercel ? vercelExtraKeys : openRouterExtraKeys;
-  String modelFor(AiProvider p) => p == kVercel ? vercelModel : openRouterModel;
+  String modelFor(AiProvider p) =>
+      modelIdForProvider(p, p == kVercel ? vercelModel : openRouterModel);
 
   /// Parses newline- or comma-separated keys, removing blanks and duplicates.
   static List<String> parseKeyList(String raw) {
@@ -540,7 +558,9 @@ class AppSettings extends ChangeNotifier {
     for (final key in allKeysFor(provider, includeDisabled: includeDisabled))
       AiCredentialSlot(
         provider: provider,
-        model: model ?? modelFor(provider),
+        model: model == null
+            ? modelFor(provider)
+            : modelIdForProvider(provider, model),
         apiKey: key,
         requestsPerMinute: requestsPerMinute,
       ),
@@ -587,7 +607,7 @@ class AppSettings extends ChangeNotifier {
       for (final work in AiWork.values) {
         final profile = AiWorkProfile.fromJson(profiles[work.name]);
         if (profile != null && aiProviderById(profile.provider) != null) {
-          _aiWork[work] = profile;
+          _aiWork[work] = _normalizeAiWorkProfile(profile);
         }
       }
     } catch (_) {
