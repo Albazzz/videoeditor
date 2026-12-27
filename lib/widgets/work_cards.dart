@@ -14,6 +14,7 @@ import '../services/pc_link_refresh.dart';
 import '../services/pc_sync.dart';
 import '../services/subtitle_revision.dart';
 import '../services/subtitle_store.dart';
+import '../services/video_library.dart';
 import 'activity_icon.dart';
 import 'common.dart';
 import 'context_approval_sheet.dart';
@@ -82,7 +83,12 @@ class _WorkCardState extends State<WorkCard> {
       final metadataErrors = metadata.values
           .where((j) => j.error != null)
           .length;
-      final metadataPending = metadata.length - metadataErrors;
+      final metadataPending = metadata.values
+          .where((j) => j.metadataOnly && j.error == null)
+          .length;
+      final translationPending = metadata.values
+          .where((j) => !j.metadataOnly && j.error == null)
+          .length;
       final sent = PcLink.instance.sent.value.values.toList()
         ..sort((a, b) => a.sentAt.compareTo(b.sentAt));
       final stopped = ActiveWork.stopped.value;
@@ -124,7 +130,9 @@ class _WorkCardState extends State<WorkCard> {
                       if (sent.isNotEmpty) '${sent.length} trên máy tính',
                       if (jobs.isNotEmpty) '${jobs.length} dịch lại',
                       if (metadataPending > 0) '$metadataPending làm tag',
-                      if (metadataErrors > 0) '$metadataErrors lỗi làm tag',
+                      if (translationPending > 0)
+                        '$translationPending chuẩn bị dịch',
+                      if (metadataErrors > 0) '$metadataErrors lỗi',
                       if (stopped.isNotEmpty) '${stopped.length} chờ làm tiếp',
                     ].join(' · '),
                   ),
@@ -183,10 +191,15 @@ class _WorkCardState extends State<WorkCard> {
                   ),
                 for (final w in open ? works : waiting) _WorkRow(work: w),
                 for (final MapEntry(:key, :value) in metadata.entries)
-                  if (open || value.running) _MetadataRow(id: key, job: value),
+                  if (open ||
+                      value.running ||
+                      (!value.metadataOnly && value.error == null))
+                    _MetadataRow(id: key, job: value),
+                for (final job in jobs)
+                  if (open || (job.running && job.autoApply))
+                    _RevisionRow(job: job),
                 if (open) ...[
                   for (final job in sent) PcJobRow(job: job),
-                  for (final job in jobs) _RevisionRow(job: job),
                   for (final w in stopped)
                     _StoppedRow(work: w, canSend: _canSendStopped(w)),
                 ],
@@ -210,7 +223,11 @@ class _MetadataRow extends StatelessWidget {
     final task = job.tagsOnly ? 'tag và thể loại' : 'tiêu đề, tag và thể loại';
     final error = job.error;
     final detail = error != null
-        ? 'Lỗi làm $task. $error'
+        ? '${job.metadataOnly ? 'Lỗi làm $task' : 'Lỗi chuẩn bị dịch'}. $error'
+        : !job.metadataOnly
+        ? job.running
+              ? 'Đang chuẩn bị bản dịch'
+              : 'Đang chờ dịch phụ đề'
         : job.running
         ? 'AI đang làm $task'
         : 'Chờ AI làm $task';
@@ -237,13 +254,67 @@ class _MetadataRow extends StatelessWidget {
           ],
         ],
       ),
-      menu: {
-        if (error != null)
-          'Bỏ thông báo lỗi': () => BatchRetranslate.dismissMetadataError(id),
-      },
+      button: error == null
+          ? TextButton(
+              onPressed: () => unawaited(BatchRetranslate.cancel(id)),
+              child: const Text('Dừng'),
+            )
+          : _removeProgress(() => BatchRetranslate.dismissMetadataError(id)),
     );
   }
 }
+
+/// Shows the background work for the file currently open in a player.
+class SubtitleTaskProgress extends StatelessWidget {
+  const SubtitleTaskProgress({super.key, required this.videoId, this.empty});
+
+  final String videoId;
+  final Widget? empty;
+
+  static final _work = Listenable.merge([
+    BatchRetranslate.metadataWork,
+    SubtitleRevisionManager.instance,
+  ]);
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _work,
+    builder: (context, _) {
+      final pending = BatchRetranslate.metadataWork.value[videoId];
+      if (pending != null) return _MetadataRow(id: videoId, job: pending);
+      final revision = SubtitleRevisionManager.instance.jobFor(videoId);
+      return revision == null
+          ? (empty ?? const SizedBox.shrink())
+          : _RevisionRow(job: revision);
+    },
+  );
+}
+
+Future<void> showSubtitleTaskProgress(BuildContext context, String id) =>
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Tiến trình phụ đề',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              SubtitleTaskProgress(
+                videoId: id,
+                empty: const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('Phim này hiện không có việc đang xử lý.'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
 
 /// The shape every row shares: an icon, words, one button and a menu.
 class _Row extends StatelessWidget {
@@ -252,6 +323,7 @@ class _Row extends StatelessWidget {
     required this.title,
     required this.body,
     this.button,
+    this.quickAction,
     this.menu = const {},
   });
 
@@ -259,6 +331,7 @@ class _Row extends StatelessWidget {
   final String title;
   final Widget body;
   final Widget? button;
+  final Widget? quickAction;
   final Map<String, VoidCallback> menu;
 
   @override
@@ -281,6 +354,7 @@ class _Row extends StatelessWidget {
               ),
             ),
             ?button,
+            ?quickAction,
             if (menu.isNotEmpty)
               PopupMenuButton<VoidCallback>(
                 tooltip: 'Việc khác với phim này',
@@ -296,6 +370,12 @@ class _Row extends StatelessWidget {
     ),
   );
 }
+
+Widget _removeProgress(VoidCallback onPressed) => IconButton(
+  tooltip: 'Xoá khỏi tiến trình',
+  icon: const Icon(Icons.close, size: 19),
+  onPressed: onPressed,
+);
 
 class _WorkRow extends StatelessWidget {
   const _WorkRow({required this.work});
@@ -330,6 +410,11 @@ class _WorkRow extends StatelessWidget {
     listenable: work.session,
     builder: (context, _) {
       final s = work.session;
+      Future<void> stopAndRemove() async {
+        await ActiveWork.stop(s);
+        ActiveWork.forgetStopped(work.id);
+      }
+
       return _Row(
         leading: ActivityIcon(session: s, title: work.title),
         title: work.title,
@@ -346,12 +431,14 @@ class _WorkRow extends StatelessWidget {
                 child: Text(s.retrying ? 'Đang thử…' : 'Thử lại'),
               )
             : null,
+        quickAction: IconButton(
+          tooltip: 'Dừng và xoá khỏi tiến trình',
+          icon: const Icon(Icons.close, size: 19),
+          onPressed: () => unawaited(stopAndRemove()),
+        ),
         menu: {
           'Dừng (giữ phần đã có)': () => unawaited(ActiveWork.stop(s)),
-          'Dừng và xoá khỏi tiến trình': () => unawaited(() async {
-            await ActiveWork.stop(s);
-            ActiveWork.forgetStopped(work.id);
-          }()),
+          'Dừng và xoá khỏi tiến trình': () => unawaited(stopAndRemove()),
           s.preferred ? 'Bỏ ưu tiên' : 'Ưu tiên phim này': () =>
               s.preferred = !s.preferred,
           'Xem tóm tắt': () => unawaited(
@@ -396,6 +483,7 @@ class _StoppedRow extends StatelessWidget {
       onPressed: () => resumeStoredSubtitles(context, work.id),
       child: const Text('Làm tiếp'),
     ),
+    quickAction: _removeProgress(() => ActiveWork.forgetStopped(work.id)),
     menu: {
       if (canSend)
         'Chuyển sang máy tính làm từ đầu': () =>
@@ -482,12 +570,13 @@ class PcJobRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(_state(status), style: Theme.of(context).textTheme.bodySmall),
-          if (status?.progress case final double p) ...[
+          if (status?.progress != null || status?.state == PcJobState.working) ...[
             const SizedBox(height: 4),
-            LinearProgressIndicator(value: p),
+            LinearProgressIndicator(value: status?.progress),
           ],
         ],
       ),
+      quickAction: _removeProgress(() => unawaited(_removeTracking(context))),
       menu: {
         'Mở trang lấy lại link cho máy tính': () =>
             unawaited(_freshLink(context)),
@@ -507,17 +596,26 @@ class _RevisionRow extends StatelessWidget {
   Future<void> _open(BuildContext context) async {
     final id = job.videoId;
     final saved = await SubtitleStore.load(id);
+    final item = id.startsWith('file:')
+        ? VideoItem(File(id.substring(5)), false)
+        : null;
+    final local = item == null
+        ? null
+        : await VideoLibrary.loadSubtitleState(item);
     if (!context.mounted) return;
     await showSubtitleRevision(
       context,
       videoId: id,
       language: job.language,
       title: job.title,
-      filmContext: saved?.filmContext ?? job.filmContext,
+      filmContext: saved?.filmContext ?? local?.filmContext ?? job.filmContext,
       all: job.scope == 'all',
       onlyMissing: job.scope == 'missing',
       currentCues: () => List.of(
-        ActiveWork.find(id)?.session.cues ?? saved?.cues ?? job.before,
+        ActiveWork.find(id)?.session.cues ??
+            saved?.cues ??
+            local?.cues ??
+            job.before,
       ),
       onContextChanged: (text) async {
         final latest = await SubtitleStore.load(id) ?? saved;
@@ -532,6 +630,9 @@ class _RevisionRow extends StatelessWidget {
       onApply: (next) async {
         final latest = await SubtitleStore.load(id) ?? saved;
         if (latest != null) await SubtitleStore.save(latest.withCues(next));
+        if (latest == null && item != null) {
+          await VideoLibrary.saveCues(item, next, language: job.language);
+        }
         ActiveWork.find(id)?.session.applyCues(next);
       },
     );
@@ -578,8 +679,21 @@ class _RevisionRow extends StatelessWidget {
             ),
       button: TextButton(
         onPressed: () => unawaited(_open(context)),
-        child: Text(job.running ? 'Xem' : 'Mở nháp'),
+        child: Text(
+          job.running
+              ? 'Xem'
+              : job.failedLines.isNotEmpty
+              ? 'Xem câu lỗi'
+              : 'Mở nháp',
+        ),
       ),
+      quickAction: job.running
+          ? IconButton(
+              tooltip: 'Dừng dịch lại',
+              icon: const Icon(Icons.stop_circle_outlined),
+              onPressed: () => unawaited(manager.cancel(job.videoId)),
+            )
+          : _removeProgress(() => unawaited(manager.dismiss(job.videoId))),
       menu: {
         if (job.running)
           'Huỷ dịch lại': () => unawaited(manager.cancel(job.videoId))

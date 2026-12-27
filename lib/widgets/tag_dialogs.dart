@@ -21,37 +21,59 @@ class GenrePicker extends StatelessWidget {
   final void Function(String genre, bool on) onChanged;
 
   Future<void> _addOwn(BuildContext context) async {
-    final controller = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Thêm thể loại'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Tên thể loại',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Huỷ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: const Text('Thêm'),
-          ),
-        ],
-      ),
+    final name = await askText(
+      context,
+      'Thêm thể loại',
+      label: 'Tên thể loại',
+      action: 'Thêm',
     );
     final clean = name?.trim() ?? '';
-    if (clean.isEmpty) return;
+    if (clean.isEmpty || !context.mounted) return;
     appSettings.addGenre(clean);
     onChanged(canonicalGenre(clean), true);
   }
+
+  Future<void> _manageSuggestions(BuildContext context) => showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Quản lý thể loại có sẵn'),
+      content: SizedBox(
+        width: 480,
+        height: MediaQuery.sizeOf(ctx).height * 0.58,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Bỏ tích để ẩn thể loại khỏi gợi ý. Tích lại để hiện.'),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListenableBuilder(
+                listenable: appSettings,
+                builder: (context, _) => ListView(
+                  children: [
+                    for (final genre in kFilmGenres.values.expand((g) => g))
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(genre),
+                        value: appSettings.isGenreSuggested(genre),
+                        onChanged: (v) =>
+                            appSettings.setGenreSuggested(genre, v == true),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Xong'),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -67,19 +89,29 @@ class GenrePicker extends StatelessWidget {
         deleteButtonTooltipMessage: 'Bỏ khỏi danh sách gợi ý',
       );
       final label = Theme.of(context).textTheme.labelMedium;
+      final groups = {
+        for (final MapEntry(:key, :value) in kFilmGenres.entries)
+          key: value.where(appSettings.isGenreSuggested).toList(),
+      };
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final MapEntry(:key, :value) in kFilmGenres.entries) ...[
-            Text(key, style: label),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 2,
-              children: [for (final g in value) chip(g)],
-            ),
-            const SizedBox(height: 8),
-          ],
+          TextButton.icon(
+            onPressed: () => _manageSuggestions(context),
+            icon: const Icon(Icons.tune, size: 18),
+            label: const Text('Quản lý gợi ý thể loại…'),
+          ),
+          for (final MapEntry(:key, :value) in groups.entries)
+            if (value.isNotEmpty) ...[
+              Text(key, style: label),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                children: [for (final g in value) chip(g)],
+              ),
+              const SizedBox(height: 8),
+            ],
           Wrap(
             spacing: 6,
             runSpacing: 2,
@@ -131,6 +163,17 @@ class _TagEditDialogState extends State<TagEditDialog> {
   void _addInput() {
     _add(_split(_controller.text));
     _controller.clear();
+  }
+
+  void _removeTag(String tag) {
+    final key = canonicalGenre(tag).toLowerCase();
+    setState(() {
+      if (tagKind(tag) == FilmTagKind.genre) {
+        _tags.removeWhere((t) => canonicalGenre(t).toLowerCase() == key);
+      } else {
+        _tags.remove(tag);
+      }
+    });
   }
 
   Future<void> _renameTag(String tag) async {
@@ -189,7 +232,7 @@ class _TagEditDialogState extends State<TagEditDialog> {
                         avatar: const Icon(Icons.edit_outlined, size: 16),
                         tooltip: 'Đổi tên tag $t',
                         onPressed: () => _renameTag(t),
-                        onDeleted: () => setState(() => _tags.remove(t)),
+                        onDeleted: () => _removeTag(t),
                         deleteButtonTooltipMessage: 'Xoá tag $t',
                       ),
                   ],
@@ -235,15 +278,8 @@ class _TagEditDialogState extends State<TagEditDialog> {
               const Divider(height: 24),
               GenrePicker(
                 tags: _tags,
-                onChanged: (genre, on) => on
-                    ? _add([genre])
-                    : setState(
-                        () => _tags.removeWhere(
-                          (t) =>
-                              canonicalGenre(t).toLowerCase() ==
-                              genre.toLowerCase(),
-                        ),
-                      ),
+                onChanged: (genre, on) =>
+                    on ? _add([genre]) : _removeTag(genre),
               ),
             ],
           ),
@@ -549,32 +585,37 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final q = foldFilmSearch(_filterCtrl.text.trim());
+    final query = _filterCtrl.text.trim();
+    final q = foldFilmSearch(query);
+    final codeQuery = foldFilmSearch(normalizeMovieCodeTag(query));
     final groups = {for (final kind in FilmTagKind.values) kind: <TagStat>[]};
     for (final t in widget.stats) {
       final kind = tagKind(t.label);
+      final search = kind == FilmTagKind.code && codeQuery.isNotEmpty
+          ? codeQuery
+          : q;
       if ((!_genresOnly || kind == FilmTagKind.genre) &&
-          matchesTagSearch(t.label, q)) {
+          matchesTagSearch(t.label, search)) {
         groups[kind]!.add(t);
       }
     }
-    groups.removeWhere((_, tags) => tags.isEmpty);
+    final genres = groups[FilmTagKind.genre]!;
+    final codes = groups[FilmTagKind.code]!;
+    final other = groups[FilmTagKind.other]!;
+    Widget heading(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+      child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+    );
     final rows = <Widget>[
-      for (final MapEntry(:key, :value) in groups.entries) ...[
-        if (groups.length > 1)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
-            child: Text(switch (key) {
-              FilmTagKind.genre => 'Thể loại',
-              FilmTagKind.code => 'Mã phim',
-              FilmTagKind.other => 'Tag khác',
-            }, style: Theme.of(context).textTheme.labelLarge),
-          ),
-        if (key == FilmTagKind.code)
-          for (var start = 0; start < value.length; start += 3)
-            _codes(value, start)
-        else
-          for (final t in value) _tile(t),
+      if (genres.isNotEmpty) ...[
+        heading('Thể loại'),
+        for (final tag in genres) _tile(tag),
+      ],
+      if (codes.isNotEmpty || other.isNotEmpty) ...[
+        heading('Tag chung'),
+        for (var start = 0; start < codes.length; start += 3)
+          _codes(codes, start),
+        for (final tag in other) _tile(tag),
       ],
     ];
     final size = MediaQuery.sizeOf(context);

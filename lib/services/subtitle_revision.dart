@@ -280,6 +280,7 @@ class SubtitleRevisionJob {
   bool autoApply;
   DateTime updated;
   Translator? _translator;
+  int _runVersion = 0;
 
   int get total => before.length;
   int get translatedCount => translated.where((c) => c != null).length;
@@ -439,6 +440,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
     () => _diskQueue = _diskQueue.then((_) async {
       try {
         final dir = await _dir();
+        if (!identical(_jobs[job.videoId], job)) return;
         final file = File(p.join(dir.path, _fileName(job.videoId)));
         final tmp = File('${file.path}.tmp');
         await tmp.writeAsString(jsonEncode(job.toJson()));
@@ -575,6 +577,9 @@ class SubtitleRevisionManager extends ChangeNotifier {
     required int batchSize,
     required RevisionTranslatorFactory createTranslator,
   }) async {
+    final version = ++job._runVersion;
+    bool isCurrent() =>
+        version == job._runVersion && identical(_jobs[job.videoId], job);
     final step = batchSize < 1 ? 15 : batchSize;
     final pendingIndices = <int>[
       for (var i = 0; i < job.before.length; i++)
@@ -597,7 +602,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
     var baseDone = job.translatedCount;
     try {
       for (var start = 0; start < pendingIndices.length; start += step) {
-        if (job.cancelled) break;
+        if (!isCurrent()) return;
         final end = (start + step).clamp(0, pendingIndices.length);
         final sliceIndices = pendingIndices.sublist(start, end);
         final firstIdx = sliceIndices.first;
@@ -629,11 +634,12 @@ class SubtitleRevisionManager extends ChangeNotifier {
         job._translator = translator;
         try {
           await translator.prepare(job.language);
-          if (job.cancelled) break;
+          if (!isCurrent()) return;
           final result = await translator.translateBatch(
             [for (final idx in sliceIndices) job.before[idx].source],
             job.language,
             onProgress: (n) {
+              if (!isCurrent()) return;
               job.done = (baseDone + n).clamp(0, job.total);
               job.updated = DateTime.now();
               BackgroundSubtitles.instance.update(
@@ -644,7 +650,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
               notifyListeners();
             },
           );
-          if (job.cancelled) break;
+          if (!isCurrent()) return;
           for (var j = 0; j < sliceIndices.length; j++) {
             final idx = sliceIndices[j];
             final text = j < result.length ? result[j]?.trim() : null;
@@ -685,36 +691,18 @@ class SubtitleRevisionManager extends ChangeNotifier {
         } finally {
           if (identical(job._translator, translator)) {
             job._translator = null;
+            await translator.dispose();
           }
-          await translator.dispose();
         }
       }
 
-      if (job.cancelled) {
-        job.running = false;
-        job.paused = true;
-        job.draft = job.buildDraft(allowPartial: true);
-        job.updated = DateTime.now();
-        BackgroundSubtitles.instance.cancel(job);
-        KeepAwake.hold(job, false);
-        if (identical(_jobs[job.videoId], job)) {
-          if (job.draft == null) {
-            _jobs.remove(job.videoId);
-            await _deleteJobFile(job.videoId);
-          } else {
-            await _saveJob(job);
-          }
-        }
-        notifyListeners();
-        return;
-      }
+      if (!isCurrent()) return;
 
       final completed = job.buildDraft(allowPartial: false);
       if (completed == null) {
         throw StateError('Chưa dịch được câu nào. Bản cũ vẫn được giữ.');
       }
       job.draft = completed;
-      job.running = false;
       job.paused = false;
       job.applied = false;
       job.appliedMask = null;
@@ -723,34 +711,23 @@ class SubtitleRevisionManager extends ChangeNotifier {
                 'giữ nguyên bản cũ; các câu còn lại xem bên dưới.'
           : null;
       job.updated = DateTime.now();
+      if (job.autoApply) await _autoApply(job, isCurrent);
+      if (!isCurrent()) return;
+      job.running = false;
       BackgroundSubtitles.instance.finish(job);
       KeepAwake.hold(job, false);
-      if (job.autoApply) await _autoApply(job);
       unawaited(_saveJob(job));
       notifyListeners();
     } catch (e) {
-      if (job.cancelled) {
-        job.running = false;
-        job.paused = true;
-        job.draft = job.buildDraft(allowPartial: true);
-        BackgroundSubtitles.instance.cancel(job);
-      } else {
-        job.running = false;
-        job.paused = true;
-        job.draft = job.buildDraft(allowPartial: true);
-        job.error = '$e';
-        BackgroundSubtitles.instance.cancel(job);
-      }
+      if (!isCurrent()) return;
+      job.running = false;
+      job.paused = true;
+      job.draft = job.buildDraft(allowPartial: true);
+      job.error = '$e';
+      BackgroundSubtitles.instance.cancel(job);
       job.updated = DateTime.now();
       KeepAwake.hold(job, false);
-      if (identical(_jobs[job.videoId], job)) {
-        if (job.cancelled && job.draft == null) {
-          _jobs.remove(job.videoId);
-          await _deleteJobFile(job.videoId);
-        } else {
-          await _saveJob(job);
-        }
-      }
+      await _saveJob(job);
       notifyListeners();
     } finally {
       sharedClient?.close();
@@ -759,7 +736,8 @@ class SubtitleRevisionManager extends ChangeNotifier {
 
   Future<void> cancel(String videoId) async {
     final job = _jobs[videoId];
-    if (job == null) return;
+    if (job == null || !job.running) return;
+    job._runVersion++;
     job.cancelled = true;
     job.running = false;
     job.paused = true;
@@ -770,31 +748,37 @@ class SubtitleRevisionManager extends ChangeNotifier {
     job.draft = job.buildDraft(allowPartial: true);
     BackgroundSubtitles.instance.cancel(job);
     KeepAwake.hold(job, false);
+    final Future<void> disk;
     if (job.draft == null) {
       _jobs.remove(videoId);
-      await _deleteJobFile(videoId);
+      disk = _deleteJobFile(videoId);
     } else {
-      await _saveJob(job);
+      disk = _saveJob(job);
     }
     notifyListeners();
+    await disk;
   }
 
   /// Puts a finished [SubtitleRevisionJob.autoApply] job into the saved
   /// subtitles (and the running session, if any). The job keeps its mask
   /// so "Hoàn tác" in the revision sheet still restores the old lines.
-  Future<void> _autoApply(SubtitleRevisionJob job) async {
+  Future<void> _autoApply(
+    SubtitleRevisionJob job,
+    bool Function() isCurrent,
+  ) async {
     try {
       final draft = job.draft;
       if (draft == null) return;
       final live = ActiveWork.find(job.videoId)?.session;
       final saved = await SubtitleStore.load(job.videoId);
+      if (!isCurrent()) return;
       if (saved != null) {
         final result = draft.applyFlexible(
           job.videoId,
           List.of(live?.cues ?? saved.cues),
         );
-        final latest = await SubtitleStore.load(job.videoId) ?? saved;
-        await SubtitleStore.save(latest.withCues(result.cues));
+        await SubtitleStore.save(saved.withCues(result.cues));
+        if (!isCurrent()) return;
         live?.applyCues(result.cues);
         job.applied = true;
         job.appliedMask = result.appliedMask;
@@ -803,7 +787,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
       if (job.videoId.startsWith('file:')) {
         final item = VideoItem(File(job.videoId.substring(5)), false);
         final current = await VideoLibrary.loadCues(item);
-        if (current.isEmpty) return;
+        if (!isCurrent() || current.isEmpty) return;
         final result = draft.applyFlexible(job.videoId, current);
         await VideoLibrary.saveCues(
           item,
@@ -812,11 +796,13 @@ class SubtitleRevisionManager extends ChangeNotifier {
           complete: true,
           imported: true,
         );
+        if (!isCurrent()) return;
         live?.applyCues(result.cues);
         job.applied = true;
         job.appliedMask = result.appliedMask;
       }
     } catch (e) {
+      if (!isCurrent()) return;
       job.error = 'Chưa tự áp dụng được bản dịch mới: $e';
       AppLog.e('dịch lại', 'Chưa tự áp dụng bản dịch mới: $e');
     }
@@ -849,6 +835,7 @@ class SubtitleRevisionManager extends ChangeNotifier {
   Future<void> dismiss(String videoId) async {
     final job = _jobs[videoId];
     if (job != null && job.running) await cancel(videoId);
+    if (_jobs[videoId] != null && !identical(_jobs[videoId], job)) return;
     _jobs.remove(videoId);
     await _deleteJobFile(videoId);
     notifyListeners();

@@ -299,6 +299,7 @@ class PcLink {
                 : cached?.url ?? info.source,
             title: info.title,
             pageTitle: info.pageTitle,
+            pageDescription: saved?.pageDescription ?? '',
             headers: fromCloud || textOnly || !info.source.startsWith('http')
                 ? const {}
                 : (explicitHeaders != null && explicitHeaders.isNotEmpty)
@@ -434,6 +435,7 @@ class PcLink {
             source: src,
             title: saved?.title.isNotEmpty == true ? saved!.title : work.title,
             pageTitle: work.saver?.pageTitle ?? saved?.pageTitle ?? '',
+            pageDescription: s.filmDescription,
             filmContext: s.filmContext.isNotEmpty
                 ? s.filmContext
                 : (saved?.filmContext ?? ''),
@@ -490,6 +492,7 @@ class PcLink {
             source: src,
             title: saved?.title.isNotEmpty == true ? saved!.title : w.title,
             pageTitle: saved?.pageTitle ?? '',
+            pageDescription: saved?.pageDescription ?? '',
             filmContext: saved?.filmContext ?? '',
             headers: headers,
             duration: dur,

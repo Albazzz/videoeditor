@@ -114,6 +114,7 @@ class PcJob {
     required this.source,
     this.title = '',
     this.pageTitle = '',
+    this.pageDescription = '',
     this.filmContext = '',
     this.headers = const {},
     this.duration = 0,
@@ -132,6 +133,7 @@ class PcJob {
   /// The subtitle store's id on the phone; results come back under it.
   final String id;
   final String page, source, title, pageTitle, language, filmContext, mode;
+  final String pageDescription;
 
   /// What the phone's browser sent for this video (user agent, referer,
   /// cookies): signed links often only answer with them.
@@ -166,6 +168,7 @@ class PcJob {
     source: source ?? this.source,
     title: title ?? this.title,
     pageTitle: pageTitle,
+    pageDescription: pageDescription,
     filmContext: filmContext ?? this.filmContext,
     headers: headers ?? this.headers,
     duration: duration ?? this.duration,
@@ -187,6 +190,7 @@ class PcJob {
     'source': source,
     'title': title,
     'pageTitle': pageTitle,
+    if (pageDescription.isNotEmpty) 'pageDescription': pageDescription,
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
     'headers': headers,
     'duration': duration,
@@ -223,6 +227,7 @@ class PcJob {
       title: '${j['title'] ?? ''}',
       filmContext: j['filmContext'] as String? ?? '',
       pageTitle: '${j['pageTitle'] ?? ''}',
+      pageDescription: '${j['pageDescription'] ?? ''}',
       headers: {
         for (final e in ((j['headers'] as Map?) ?? const {}).entries)
           '${e.key}': '${e.value}',
@@ -859,6 +864,9 @@ SavedSubs mergeFromPc(SavedSubs? mine, SavedSubs theirs) {
     complete: theirs.replaceCues ? theirs.complete : (mine.complete || theirs.complete),
     imported: mine.imported,
     pageTitle: mine.pageTitle.isNotEmpty ? mine.pageTitle : theirs.pageTitle,
+    pageDescription: mine.pageDescription.isNotEmpty
+        ? mine.pageDescription
+        : theirs.pageDescription,
     tags: nextTags,
     userTitled: mine.userTitled,
     aiTitled: mine.userTitled ? false : (theirs.aiTitled || mine.aiTitled),

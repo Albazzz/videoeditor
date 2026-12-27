@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import '../widgets/work_sheet.dart';
+import '../widgets/work_cards.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -345,8 +346,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!seekInFlight) {
       _session?.updatePosition(t, duration: _duration);
     }
-    final displayPos = _dragging ?? _seekTarget ?? t;
-    final cue = _showSubs ? cueAt(_cues, displayPos) : null;
+    final cue = _showSubs && !_seeking && _seekLanded == null
+        ? value.isBuffering
+              ? _cueNotifier.value
+              : cueAt(_cues, t)
+        : null;
     if (!identical(cue, _cueNotifier.value)) _cueNotifier.value = cue;
     if (_showControls && (_posNotifier.value - t).abs() > 0.05) {
       _posNotifier.value = t;
@@ -630,7 +634,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       0.0,
       _duration,
     );
-    _cueNotifier.value = _showSubs ? cueAt(_cues, nextTarget) : null;
     _posNotifier.value = nextTarget;
     setState(() => _seekTarget = nextTarget);
     _seekDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -650,6 +653,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     final measure = _seekClock;
     _seeking = true;
+    _cueNotifier.value = null;
     PlaybackTrace.instance.record(
       tabId: 'player',
       videoId: _input,
@@ -662,7 +666,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (!mounted) return;
       if (identical(measure, _seekClock)) {
         final landed = _position;
-        _cueNotifier.value = _showSubs ? cueAt(_cues, landed) : null;
+        if (!_player.value.isPlaying && !_player.value.isBuffering) {
+          _cueNotifier.value = _showSubs ? cueAt(_cues, landed) : null;
+        }
         _posNotifier.value = landed;
         setState(() => _seekTarget = null);
         _session?.updatePosition(landed, duration: _duration, seek: true);
@@ -1194,6 +1200,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                 ),
                 'language' => _changeLanguage(),
                 'revise' => _revise(),
+                'fileProgress' => showSubtitleTaskProgress(
+                  context,
+                  _positionKey ?? _input,
+                ),
                 'stop' => _stopMaking(),
                 'translateSaved' when session != null =>
                   session.translateSavedAudio(),
@@ -1225,6 +1235,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                   const PopupMenuItem(
                     value: 'revise',
                     child: Text('Yêu cầu dịch lại…'),
+                  ),
+                if (_fromFile && _positionKey != null)
+                  const PopupMenuItem(
+                    value: 'fileProgress',
+                    child: Text('Tiến trình phụ đề từ file…'),
                   ),
                 if (session != null)
                   const PopupMenuItem(value: 'stop', child: Text('Dừng dịch')),
@@ -1315,14 +1330,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                           onChanged: (v) {
                             _posNotifier.value = v;
                             _dragging = v;
-                            final cue = _showSubs ? cueAt(_cues, v) : null;
-                            if (!identical(cue, _cueNotifier.value)) {
-                              _cueNotifier.value = cue;
-                            }
                           },
                           onChangeEnd: (v) {
-                            _cueNotifier.value =
-                                _showSubs ? cueAt(_cues, v) : null;
                             _posNotifier.value = v;
                             setState(() {
                               _dragging = null;

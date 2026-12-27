@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import '../widgets/work_sheet.dart';
+import '../widgets/work_cards.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -1781,6 +1782,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         cues: imported.cues,
         duration: _video?.duration ?? 0,
         pageTitle: title,
+        pageDescription: video.description,
         previous: existing,
         preserveContext: false,
       ),
@@ -3586,6 +3588,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   ),
                 ],
               ),
+              if (_fileImported && _fileStoreId != null)
+                SubtitleTaskProgress(videoId: _fileStoreId!),
               Wrap(
                 alignment: WrapAlignment.end,
                 crossAxisAlignment: WrapCrossAlignment.center,

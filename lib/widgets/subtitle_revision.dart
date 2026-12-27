@@ -5,6 +5,7 @@ import '../models/cue.dart';
 import '../services/app_settings.dart';
 import '../services/openrouter_translator.dart';
 import '../services/subtitle_revision.dart';
+import '../services/subtitle_store.dart';
 import '../services/translator.dart';
 import 'common.dart';
 import 'summary_config_dialog.dart';
@@ -109,6 +110,7 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       appSettings.resolveSummaryTarget()?.model ?? kDefaultSummaryModel;
   String? _localError;
   bool _summarizing = false, _applying = false, _starting = false;
+  OpenRouterTranslator? _summarizer;
 
   SubtitleRevisionJob? get _job => _manager.jobFor(widget.videoId);
   bool get _busy => _starting || (_job?.running ?? false) || _applying;
@@ -152,11 +154,18 @@ class _RevisionSheetState extends State<_RevisionSheet> {
   void dispose() {
     // Only detach this modal sheet: background revision keeps running!
     _manager.removeListener(_onManagerChanged);
+    _stopSummary();
     _instruction.dispose();
     _filmContext.dispose();
     _from.dispose();
     _to.dispose();
     super.dispose();
+  }
+
+  void _stopSummary() {
+    final summarizer = _summarizer;
+    _summarizer = null;
+    if (summarizer != null) unawaited(summarizer.dispose());
   }
 
   Future<void> _summarizeContext({SummaryConfigResult? picked}) async {
@@ -195,10 +204,13 @@ class _RevisionSheetState extends State<_RevisionSheet> {
       _summarizing = true;
       _localError = null;
     });
+    _summarizer = t;
     try {
+      final saved = await SubtitleStore.load(widget.videoId);
+      if (!identical(_summarizer, t)) return;
       final text = await t.summarize(
         widget.title,
-        '',
+        saved?.metadataDescription ?? '',
         lines,
         modelOverride: picked?.model ?? _summaryModel,
         providerOverride: picked?.provider,
@@ -209,22 +221,30 @@ class _RevisionSheetState extends State<_RevisionSheet> {
             : null,
         promptOverride: appSettings.summaryPrompt,
         fresh: true,
+        includeMetadata: true,
       );
-      if (mounted && text.isNotEmpty) {
+      if (mounted && identical(_summarizer, t) && text.isNotEmpty) {
         final meta = parseFilmSummaryMetadata(
           text,
-          fallbackTitle: widget.title,
+          fallbackTitle: '${widget.title}\n${saved?.pageTitle ?? ''}',
+          description: saved?.pageDescription ?? '',
         );
         _filmContext.text = meta.filmContext;
         if (picked != null) _summaryModel = picked.model;
         await widget.onContextChanged?.call(meta.filmContext);
-        await widget.onMetadataChanged?.call(meta);
+        if (identical(_summarizer, t)) {
+          await widget.onMetadataChanged?.call(meta);
+        }
       }
     } catch (e) {
-      if (mounted) setState(() => _localError = 'Chưa tóm tắt được: $e');
+      if (mounted && identical(_summarizer, t)) {
+        setState(() => _localError = 'Chưa tóm tắt được: $e');
+      }
     } finally {
-      await t.dispose();
-      if (mounted) setState(() => _summarizing = false);
+      if (identical(_summarizer, t)) {
+        _stopSummary();
+        if (mounted) setState(() => _summarizing = false);
+      }
     }
   }
 
@@ -451,6 +471,14 @@ class _RevisionSheetState extends State<_RevisionSheet> {
                     ),
                   ),
                   if (_summarizing) const LinearProgressIndicator(),
+                  if (_summarizing)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _stopSummary();
+                        _summarizing = false;
+                      }),
+                      child: const Text('Dừng tóm tắt'),
+                    ),
                   Wrap(
                     spacing: 8,
                     children: [

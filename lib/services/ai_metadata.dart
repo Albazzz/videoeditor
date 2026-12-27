@@ -14,8 +14,10 @@ Future<SavedSubs?> saveAiMetadata(
   bool replaceTags = false,
   bool tagsOnly = false,
   bool overwriteUserTitle = false,
+  bool Function()? isCancelled,
 }) async {
   final latest = await SubtitleStore.load(id) ?? fallback;
+  if (isCancelled?.call() ?? false) return null;
   final live = ActiveWork.find(id)?.session;
   if (tagsOnly) {
     meta = meta.onlyTags(

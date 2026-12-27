@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import WebKit
 import BackgroundTasks
 
 @main
@@ -393,6 +394,17 @@ private let netSession: URLSession = {
 /// Kept for the life of the app.
 private var netChannel: FlutterMethodChannel?
 
+private func captureWebView(in view: UIView, window: UIWindow, rect: CGRect) -> WKWebView? {
+  guard !view.isHidden, view.alpha > 0 else { return nil }
+  if let web = view as? WKWebView {
+    let overlap = web.convert(web.bounds, to: window).intersection(rect)
+    if !overlap.isNull, overlap.width >= 2, overlap.height >= 2 { return web }
+  }
+  return view.subviews.reversed().lazy.compactMap {
+    captureWebView(in: $0, window: window, rect: rect)
+  }.first
+}
+
 private func installScreenChannel(_ messenger: FlutterBinaryMessenger) {
   let channel = FlutterMethodChannel(name: "vsub/screen", binaryMessenger: messenger)
   channel.setMethodCallHandler { call, result in
@@ -421,7 +433,12 @@ private func installScreenChannel(_ messenger: FlutterBinaryMessenger) {
         return
       }
       let requested = CGRect(x: x, y: y, width: w, height: h)
-      let crop = requested.intersection(window.bounds)
+      guard let web = captureWebView(in: window, window: window, rect: requested) else {
+        result(nil)
+        return
+      }
+      let webRect = web.convert(web.bounds, to: window)
+      let crop = requested.intersection(window.bounds).intersection(webRect)
       guard !crop.isNull, crop.width >= 2, crop.height >= 2 else {
         result(nil)
         return
@@ -434,14 +451,19 @@ private func installScreenChannel(_ messenger: FlutterBinaryMessenger) {
       fmt.scale = CGFloat(max(1.0, targetScale))
       fmt.opaque = true
       let renderer = UIGraphicsImageRenderer(size: crop.size, format: fmt)
+      var rendered = false
       let image = renderer.image { _ in
         let shifted = CGRect(
-          x: -crop.origin.x,
-          y: -crop.origin.y,
-          width: window.bounds.width,
-          height: window.bounds.height
+          x: webRect.minX - crop.minX,
+          y: webRect.minY - crop.minY,
+          width: webRect.width,
+          height: webRect.height
         )
-        window.drawHierarchy(in: shifted, afterScreenUpdates: false)
+        rendered = web.drawHierarchy(in: shifted, afterScreenUpdates: false)
+      }
+      guard rendered else {
+        result(nil)
+        return
       }
       DispatchQueue.global(qos: .userInitiated).async {
         let data = image.jpegData(compressionQuality: CGFloat(quality))

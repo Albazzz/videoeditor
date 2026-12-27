@@ -401,6 +401,7 @@ class SavedSubs implements SubsHeader {
     this.imported = false,
     this.source = '',
     this.pageTitle = '',
+    this.pageDescription = '',
     this.filmContext = '',
     List<String> tags = const [],
     this.userTitled = false,
@@ -414,7 +415,12 @@ class SavedSubs implements SubsHeader {
 
   /// The page's own title when the subtitles were made: [title] may be
   /// renamed, this tells episodes on one page apart.
-  final String pageTitle, filmContext;
+  final String pageTitle, pageDescription, filmContext;
+
+  String get metadataDescription => [
+    if (pageTitle.isNotEmpty && pageTitle != title) pageTitle,
+    if (pageDescription.isNotEmpty) pageDescription,
+  ].join('\n');
   final List<String> tags;
   final bool userTitled;
   final bool aiTitled;
@@ -465,6 +471,7 @@ class SavedSubs implements SubsHeader {
     bool? complete,
     bool? imported,
     String? pageTitle,
+    String? pageDescription,
     String? filmContext,
     List<String>? tags,
     bool? userTitled,
@@ -486,6 +493,7 @@ class SavedSubs implements SubsHeader {
     complete: complete ?? this.complete,
     imported: imported ?? this.imported,
     pageTitle: pageTitle ?? this.pageTitle,
+    pageDescription: pageDescription ?? this.pageDescription,
     filmContext: filmContext ?? this.filmContext,
     tags: tags ?? this.tags,
     userTitled: userTitled ?? this.userTitled,
@@ -577,6 +585,7 @@ class SavedSubs implements SubsHeader {
     // length would keep the page's video from finding these lines.
     double duration = 0,
     String pageTitle = '',
+    String pageDescription = '',
     String filmContext = '',
     SavedSubs? previous,
     bool preserveContext = true,
@@ -599,6 +608,9 @@ class SavedSubs implements SubsHeader {
     pageTitle: previous != null && previous.pageTitle.isNotEmpty
         ? previous.pageTitle
         : pageTitle,
+    pageDescription: pageDescription.isNotEmpty
+        ? pageDescription
+        : (previous?.pageDescription ?? ''),
     filmContext: filmContext.isNotEmpty
         ? filmContext
         : (preserveContext ? (previous?.filmContext ?? '') : ''),
@@ -654,6 +666,7 @@ class SavedSubs implements SubsHeader {
     'complete': complete,
     'imported': imported,
     if (pageTitle.isNotEmpty) 'pageTitle': pageTitle,
+    if (pageDescription.isNotEmpty) 'pageDescription': pageDescription,
     if (filmContext.isNotEmpty) 'filmContext': filmContext,
     if (tags.isNotEmpty) 'tags': tags,
     if (userTitled) 'userTitled': true,
@@ -695,6 +708,7 @@ class SavedSubs implements SubsHeader {
       imported: j['imported'] == true,
       filmContext: j['filmContext'] as String? ?? '',
       pageTitle: (j['pageTitle'] as String?) ?? '',
+      pageDescription: (j['pageDescription'] as String?) ?? '',
       tags: normalizeFilmTags([
         for (final t in (j['tags'] as List? ?? const [])) '$t',
       ]),
@@ -1423,6 +1437,7 @@ class SessionSaver {
               covered: session.covered,
               duration: length > 0 ? length : session.duration,
               pageTitle: pageTitle,
+              pageDescription: session.filmDescription,
               tags: initialTags,
             ),
           );
@@ -1474,6 +1489,9 @@ class SessionSaver {
           : previous?.filmContext ?? '',
       complete: session.hasWholeVideo || (previous?.complete ?? false),
       pageTitle: pageTitle.isNotEmpty ? pageTitle : (previous?.pageTitle ?? ''),
+      pageDescription: session.filmDescription.isNotEmpty
+          ? session.filmDescription
+          : (previous?.pageDescription ?? ''),
       tags: mergedTags,
       userTitled: prevUserTitled,
       aiTitled: aiGeneratedTitle || (previous?.aiTitled ?? false),

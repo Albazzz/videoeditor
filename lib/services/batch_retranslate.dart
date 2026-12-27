@@ -19,12 +19,19 @@ typedef BatchSummarizerFactory = OpenRouterTranslator? Function(String videoId);
 
 typedef MetadataWork = ({
   String title,
+  bool metadataOnly,
   bool tagsOnly,
   bool running,
   int done,
   int total,
   String? error,
 });
+
+class _BatchTask {
+  bool cancelled = false;
+  bool translating = false;
+  OpenRouterTranslator? summarizer;
+}
 
 /// "Dịch lại" for several saved subtitles at once, one film after another:
 /// keeps the recognized lines and the audio, summarizes first when a film
@@ -37,7 +44,7 @@ class BatchRetranslate {
   /// Films still waiting or being worked on, for screens.
   static final pending = ValueNotifier<int>(0);
   static bool get running => pending.value > 0;
-  static final _queued = <String, int>{};
+  static final _queued = <String, _BatchTask>{};
   static Future<void> _chain = Future.value();
   static final metadataWork = ValueNotifier<Map<String, MetadataWork>>(
     const {},
@@ -46,6 +53,24 @@ class BatchRetranslate {
   static void dismissMetadataError(String id) {
     if (metadataWork.value[id]?.error == null) return;
     metadataWork.value = Map.unmodifiable({...metadataWork.value}..remove(id));
+  }
+
+  static void _hideProgress(String id) {
+    if (!metadataWork.value.containsKey(id)) return;
+    metadataWork.value = Map.unmodifiable({...metadataWork.value}..remove(id));
+  }
+
+  static Future<void> cancel(String id) async {
+    final task = _queued.remove(id);
+    if (task == null) return;
+    task.cancelled = true;
+    _hideProgress(id);
+    pending.value = _queued.length;
+    if (task.translating) {
+      await SubtitleRevisionManager.instance.cancel(id);
+    } else {
+      await task.summarizer?.dispose();
+    }
   }
 
   /// Whether a summarizer is configured (needed for films with no summary).
@@ -75,42 +100,44 @@ class BatchRetranslate {
     RevisionTranslatorFactory? createTranslator,
     void Function(String videoId, String? error)? onFilmDone,
   }) {
-    final fresh = <String>[];
-    for (final id in ids) {
+    final fresh = <String, _BatchTask>{};
+    for (final id in ids.toSet()) {
       if (replaceExisting) {
-        unawaited(SubtitleRevisionManager.instance.cancel(id));
-        _queued[id] = (_queued[id] ?? 0) + 1;
-        fresh.add(id);
-      } else if (!_queued.containsKey(id)) {
-        _queued[id] = 1;
-        fresh.add(id);
+        final inRevision = _queued[id]?.translating ?? false;
+        unawaited(cancel(id));
+        if (!inRevision &&
+            (SubtitleRevisionManager.instance.jobFor(id)?.running ?? false)) {
+          unawaited(SubtitleRevisionManager.instance.cancel(id));
+        }
       }
+      if (_queued.containsKey(id)) continue;
+      fresh[id] = _queued[id] = _BatchTask();
     }
     if (fresh.isEmpty) return 0;
-    if (metadataOnly) {
-      metadataWork.value = Map.unmodifiable({
-        ...metadataWork.value,
-        for (final id in fresh)
-          id: (
-            title: titles[id] ?? 'Phim đã chọn',
-            tagsOnly: tagsOnly,
-            running: false,
-            done: 0,
-            total: 0,
-            error: null,
-          ),
-      });
-    }
+    metadataWork.value = Map.unmodifiable({
+      ...metadataWork.value,
+      for (final id in fresh.keys)
+        id: (
+          title: titles[id] ?? 'Phim đã chọn',
+          metadataOnly: metadataOnly,
+          tagsOnly: tagsOnly,
+          running: false,
+          done: 0,
+          total: 0,
+          error: null,
+        ),
+    });
     pending.value = _queued.length;
-    for (final id in fresh) {
+    for (final MapEntry(key: id, value: task) in fresh.entries) {
       _chain = _chain.then((_) async {
         String? error;
         void progress(String? name, int done, int total) {
-          if (!metadataOnly) return;
+          if (task.cancelled) return;
           metadataWork.value = Map.unmodifiable({
             ...metadataWork.value,
             id: (
               title: name ?? titles[id] ?? 'Phim đã chọn',
+              metadataOnly: metadataOnly,
               tagsOnly: tagsOnly,
               running: true,
               done: done,
@@ -121,36 +148,35 @@ class BatchRetranslate {
         }
 
         try {
-          progress(null, 0, 0);
-          error = await _one(
-            id,
-            resummarize: resummarize || metadataOnly,
-            metadataOnly: metadataOnly,
-            requireSummary: requireSummary,
-            replaceExisting: replaceExisting,
-            replaceTags: replaceTags,
-            tagsOnly: tagsOnly,
-            overwriteUserTitle: overwriteUserTitle,
-            createSummarizer: createSummarizer ?? _defaultSummarizer,
-            createTranslator: createTranslator,
-            onSummaryProgress: metadataOnly ? progress : null,
-          );
+          if (!task.cancelled) {
+            progress(null, 0, 0);
+            error = await _one(
+              id,
+              task: task,
+              resummarize: resummarize || metadataOnly,
+              metadataOnly: metadataOnly,
+              requireSummary: requireSummary,
+              replaceExisting: replaceExisting,
+              replaceTags: replaceTags,
+              tagsOnly: tagsOnly,
+              overwriteUserTitle: overwriteUserTitle,
+              createSummarizer: createSummarizer ?? _defaultSummarizer,
+              createTranslator: createTranslator,
+              onSummaryProgress: progress,
+            );
+          }
         } catch (e) {
           error = '$e';
         } finally {
-          final left = (_queued[id] ?? 1) - 1;
-          if (left <= 0) {
+          if (identical(_queued[id], task)) {
             _queued.remove(id);
-          } else {
-            _queued[id] = left;
-          }
-          pending.value = _queued.length;
-          if (metadataOnly) {
-            final current = metadataWork.value[id]!;
+            pending.value = _queued.length;
+            final current = metadataWork.value[id];
             final next = {...metadataWork.value}..remove(id);
-            if (error != null) {
+            if (error != null && current != null) {
               next[id] = (
                 title: current.title,
+                metadataOnly: metadataOnly,
                 tagsOnly: tagsOnly,
                 running: false,
                 done: current.done,
@@ -161,8 +187,17 @@ class BatchRetranslate {
             metadataWork.value = Map.unmodifiable(next);
           }
         }
-        if (error != null) AppLog.e('dịch lại', 'Bỏ qua $id: $error');
-        onFilmDone?.call(id, error);
+        if (task.cancelled) error = 'đã dừng';
+        if (error != null && !task.cancelled) {
+          AppLog.e('dịch lại', 'Bỏ qua $id: $error');
+        }
+        if (!task.cancelled || !_queued.containsKey(id)) {
+          try {
+            onFilmDone?.call(id, error);
+          } catch (e) {
+            AppLog.e('dịch lại', 'Không thể thông báo kết quả $id: $e');
+          }
+        }
       });
     }
     return fresh.length;
@@ -196,6 +231,7 @@ class BatchRetranslate {
 
   static Future<String?> _one(
     String id, {
+    required _BatchTask task,
     required bool resummarize,
     required bool metadataOnly,
     required bool requireSummary,
@@ -237,6 +273,8 @@ class BatchRetranslate {
       }
     }
     if (saved == null) return 'không còn phụ đề';
+    if (task.cancelled) return null;
+    onSummaryProgress?.call(saved.title, 0, 0);
     final live = ActiveWork.find(id)?.session;
     final rawCues = List.of(live?.cues ?? saved.cues);
     // Ensure imported cues have source populated if loaded from plain .srt.
@@ -250,7 +288,7 @@ class BatchRetranslate {
       for (var i = 0; i < cues.length; i++)
         if (cues[i].source.trim().isNotEmpty) i,
     ];
-    if (indices.isEmpty) return 'chưa có câu gốc';
+    if (indices.isEmpty && !tagsOnly) return 'chưa có câu gốc';
 
     var context = saved.filmContext.trim();
     if (context.isEmpty || resummarize) {
@@ -258,11 +296,12 @@ class BatchRetranslate {
       if (summarizer == null) {
         if (requireSummary || metadataOnly) return 'chưa chọn nguồn tóm tắt';
       } else {
+        task.summarizer = summarizer;
         try {
           final summaryTitle = saved.title;
           final text = (await summarizer.summarize(
             summaryTitle,
-            saved.pageTitle == saved.title ? '' : saved.pageTitle,
+            saved.metadataDescription,
             [for (final i in indices) cues[i].source.trim()],
             promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
             fresh: true,
@@ -271,11 +310,13 @@ class BatchRetranslate {
                 ? null
                 : (done, total) => onSummaryProgress(summaryTitle, done, total),
           )).trim();
+          if (task.cancelled) return null;
           if (text.isEmpty && metadataOnly) return 'AI trả về kết quả trống';
           if (text.isNotEmpty) {
             final meta = parseFilmSummaryMetadata(
               text,
-              fallbackTitle: saved.title,
+              fallbackTitle: '${saved.title}\n${saved.pageTitle}',
+              description: saved.pageDescription,
             );
             if (tagsOnly && !meta.tagged) return 'AI không trả về tag nào';
             context = meta.filmContext;
@@ -287,6 +328,7 @@ class BatchRetranslate {
                 replaceTags: replaceTags,
                 tagsOnly: tagsOnly,
                 overwriteUserTitle: overwriteUserTitle,
+                isCancelled: () => task.cancelled,
               );
             } else if (id.startsWith('file:')) {
               final item = VideoItem(File(id.substring(5)), false);
@@ -302,6 +344,7 @@ class BatchRetranslate {
                 meta,
                 replaceTags: replaceTags,
                 tagsOnly: tagsOnly,
+                isCancelled: () => task.cancelled,
               );
             }
             if (metadataOnly && !meta.tagged) {
@@ -309,9 +352,11 @@ class BatchRetranslate {
             }
           }
         } catch (e) {
+          if (task.cancelled) return null;
           if (requireSummary || metadataOnly) rethrow;
           AppLog.e('dịch lại', 'Bỏ qua bước tóm tắt $id: $e');
         } finally {
+          task.summarizer = null;
           await summarizer.dispose();
         }
       }
@@ -320,10 +365,12 @@ class BatchRetranslate {
       }
     }
 
-    if (metadataOnly) return null;
+    if (metadataOnly || task.cancelled) return null;
 
     // An old finished draft would block a new run: clear it first.
     if (manager.jobFor(id) != null) await manager.dismiss(id);
+    if (task.cancelled) return null;
+    task.translating = true;
     final job = await manager.start(
       videoId: id,
       cues: cues,
@@ -336,8 +383,12 @@ class BatchRetranslate {
       autoApply: true,
       createTranslator: createTranslator,
     );
+    if (!task.cancelled) _hideProgress(id);
     await _finished(manager, job);
-    if (job.cancelled) return 'đã dừng';
+    if (job.cancelled) {
+      task.cancelled = true;
+      return null;
+    }
     return job.applied ? null : (job.error ?? 'chưa dịch xong');
   }
 

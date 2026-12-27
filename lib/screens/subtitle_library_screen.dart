@@ -130,7 +130,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
 
   /// Subtitles picked for an action on several at once.
   final _picked = <String>{};
-  bool get _picking => _picked.isNotEmpty;
+  bool _selectionMode = false;
+  bool get _picking => _selectionMode || _picked.isNotEmpty;
+
+  void _clearSelection() {
+    _picked.clear();
+    _selectionMode = false;
+  }
+
   Timer? _soon;
   Timer? _searchDebounce;
   final _searchFocus = FocusNode();
@@ -139,7 +146,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   String _ratingFilter = 'all';
   String _sort = 'recent';
   final _selectedTags = <String>{};
-  List<({String key, String label, int count})> _cachedTagStats = const [];
+  List<TagStat> _cachedTagStats = const [];
+  List<String> _tagSuggestions = const [];
   Map<String, String> _tagLabelByKey = const {};
   Map<String, ({String text, String compact, Set<String> tagKeys})>
   _entryIndex = const {};
@@ -193,22 +201,30 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     super.dispose();
   }
 
+  String _tagFilterLabel(String tag) {
+    final label = canonicalGenre(tag);
+    return tagKind(label) == FilmTagKind.code
+        ? normalizeMovieCodeTag(label)
+        : label;
+  }
+
   void _rebuildLibraryCaches() {
-    final counts = <String, int>{};
-    final labels = <String, String>{};
-    void addTagsFrom(Iterable<String> tags, Set<String>? outKeys) {
-      final seenInEntry = <String>{};
-      for (final raw in tags) {
-        final clean = canonicalGenre(raw);
-        if (clean.isEmpty) continue;
-        final key = clean.toLowerCase();
-        labels.putIfAbsent(key, () => clean);
-        outKeys?.add(key);
-        if (seenInEntry.add(key)) {
-          counts[key] = (counts[key] ?? 0) + 1;
-        }
-      }
+    final filterStats = <String, TagStat>{};
+    final suggestionStats = <String, TagStat>{};
+    void countTag(Map<String, TagStat> stats, String key, String label) {
+      final previous = stats[key];
+      stats[key] = (
+        key: key,
+        label: previous?.label ?? label,
+        count: (previous?.count ?? 0) + 1,
+      );
     }
+
+    List<TagStat> sortedStats(Map<String, TagStat> stats) =>
+        stats.values.toList()..sort((a, b) {
+          final count = b.count.compareTo(a.count);
+          return count == 0 ? a.label.compareTo(b.label) : count;
+        });
 
     final index =
         <String, ({String text, String compact, Set<String> tagKeys})>{};
@@ -222,7 +238,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       if (e.folder.isEmpty) unclassifiedCount++;
       if (_entryAudioIds(e).isNotEmpty) audioCount++;
       final tagKeys = <String>{};
-      addTagsFrom(e.tags, tagKeys);
+      final suggestionKeys = <String>{};
+      for (final tag in e.tags) {
+        final label = canonicalGenre(tag);
+        if (label.isEmpty) continue;
+        final suggestionKey = label.toLowerCase();
+        if (suggestionKeys.add(suggestionKey)) {
+          countTag(suggestionStats, suggestionKey, label);
+        }
+        final filterLabel = _tagFilterLabel(label);
+        final filterKey = filterLabel.toLowerCase();
+        if (tagKeys.add(filterKey)) {
+          countTag(filterStats, filterKey, filterLabel);
+        }
+      }
       final rawText = foldFilmSearch(
         [
           e.title,
@@ -263,16 +292,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           _orphanAudio.length,
     );
 
-    final keys = counts.keys.toList()
-      ..sort((a, b) {
-        final c = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
-        if (c != 0) return c;
-        return labels[a]!.compareTo(labels[b]!);
-      });
-    _tagLabelByKey = labels;
-    _cachedTagStats = [
-      for (final k in keys) (key: k, label: labels[k]!, count: counts[k]!),
-    ];
+    _tagLabelByKey = {for (final t in filterStats.values) t.key: t.label};
+    _cachedTagStats = sortedStats(filterStats);
+    _tagSuggestions = [for (final t in sortedStats(suggestionStats)) t.label];
     _recomputeVisibleEntries();
   }
 
@@ -286,7 +308,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     final words = foldFilmSearch(
       _query.trim(),
     ).split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    final compactWords = [for (final w in words) w.replaceAll('-', '')];
+    final compactWords = [
+      for (final w in words) w.replaceAll(RegExp(r'[-_]+'), ''),
+    ];
     final out = <SavedLibraryEntry>[];
     for (final e in _entries) {
       final statusOk = switch (_filter) {
@@ -855,7 +879,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       await _deleteAudio(cleanAudioIds);
     }
     if (!mounted) return;
-    if (clearPickedOnSuccess) setState(_picked.clear);
+    if (clearPickedOnSuccess) setState(_clearSelection);
     toast(context, 'Đã xoá khỏi Cloud');
     await _reload(includeVideos: false);
   }
@@ -1150,7 +1174,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       if (!await _relistenOne(info)) kept++;
     }
     if (mounted) {
-      setState(_picked.clear);
+      setState(_clearSelection);
       if (kept > 0) {
         toast(context, '$kept phim chưa nghe lại được, giữ nguyên phụ đề cũ');
       }
@@ -1315,13 +1339,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     switch (choice) {
       case 'retitle':
         await _retitleWithAi(retranslateTargets);
-        if (mounted && targets.length > 1) setState(_picked.clear);
+        if (mounted && targets.length > 1) setState(_clearSelection);
       case 'retranslate':
         if (retranslateTargets.length == 1) {
           await _retranslateSaved(retranslateTargets.single);
         } else {
           await _retranslateMany(retranslateTargets);
-          if (mounted) setState(_picked.clear);
+          if (mounted) setState(_clearSelection);
         }
       case 'relisten':
         await _relistenMany(relistenTargets);
@@ -1356,7 +1380,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             }
           }
           requestOpenPages(openUrls);
-          setState(_picked.clear);
+          setState(_clearSelection);
           await _reload(includeVideos: false);
         }
     }
@@ -1548,13 +1572,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       [for (final s in films) s.id],
       resummarize: resummarize,
       requireSummary: requireSummary,
+      titles: {for (final s in films) s.id: _name(s)},
       onFilmDone: (id, error) {
         if (error == null || !mounted) return;
         final name = films.where((s) => s.id == id).map(_name).firstOrNull;
         toast(context, 'Chưa dịch lại "${name ?? id}": $error');
       },
     );
-    setState(_picked.clear);
+    setState(_clearSelection);
     toast(
       context,
       added == 0
@@ -1862,14 +1887,14 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         if (!await exportJobsFile(context, films, chooseMode: true)) return;
       case 'retitle':
         await _retitleWithAi(chosen);
-        if (mounted) setState(_picked.clear);
+        if (mounted) setState(_clearSelection);
         return;
       case 'retranslate':
         await _retranslateMany(chosen);
         return;
       case 'cleanup':
         await _runQuickCleanup(chosen, scopeTitle: 'Các mục đã chọn');
-        setState(_picked.clear);
+        setState(_clearSelection);
         return;
       case 'retag':
         await _retitleWithAi(chosen, tagsOnly: true);
@@ -1936,7 +1961,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         await Bookmarks.moveSubtitles(subIds, folder);
         await Bookmarks.moveMany(urls, folder);
         if (!mounted) return;
-        _picked.clear();
+        _clearSelection();
         _applyFolderLocal(subIds, urls, folder);
         return;
       case 'audio':
@@ -2018,7 +2043,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
     }
     if (!mounted) return;
-    setState(_picked.clear);
+    setState(_clearSelection);
     await _reload();
   }
 
@@ -2186,7 +2211,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       await Bookmarks.updateRatingMany(saved.map((b) => b.url), clean);
     }
     if (mounted) {
-      setState(_picked.clear);
+      setState(_clearSelection);
       await _reload(includeVideos: false);
     }
   }
@@ -2201,19 +2226,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }) async {
     final folders = await Bookmarks.folders();
     if (!mounted) return;
-    final res = await showDialog<
-      ({String title, String folder, List<String> tags, int rating})
-    >(
-      context: context,
-      builder: (_) => QuickInfoDialog(
-        initialTitle: currentTitle,
-        initialFolder: folders.contains(currentFolder) ? currentFolder : '',
-        folders: folders,
-        initialTags: currentTags,
-        initialRating: currentRating,
-        suggestions: [for (final t in _cachedTagStats) t.label],
-      ),
-    );
+    final res =
+        await showDialog<
+          ({String title, String folder, List<String> tags, int rating})
+        >(
+          context: context,
+          builder: (_) => QuickInfoDialog(
+            initialTitle: currentTitle,
+            initialFolder: folders.contains(currentFolder) ? currentFolder : '',
+            folders: folders,
+            initialTags: currentTags,
+            initialRating: currentRating,
+            suggestions: _tagSuggestions,
+          ),
+        );
     if (res == null || !mounted) return;
     await _applyCardMetadata(
       entry: entry,
@@ -2682,7 +2708,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     await Bookmarks.moveSubtitles(subIds, folder);
     await Bookmarks.moveMany(urls, folder);
     if (!mounted) return;
-    _picked.clear();
+    _clearSelection();
     _applyFolderLocal(subIds, urls, folder);
   }
 
@@ -3301,7 +3327,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               onTap: _picking
                   ? null
                   : () => setState(() {
-                      final key = canonicalGenre(t).toLowerCase();
+                      final key = _tagFilterLabel(t).toLowerCase();
                       if (!_selectedTags.remove(key)) {
                         _selectedTags.add(key);
                       }
@@ -3310,7 +3336,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
-                  color: _selectedTags.contains(canonicalGenre(t).toLowerCase())
+                  color:
+                      _selectedTags.contains(_tagFilterLabel(t).toLowerCase())
                       ? Theme.of(context).colorScheme.primaryContainer
                       : Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(8),
@@ -3379,13 +3406,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     SubsInfo? sub,
   }) async {
     final initial = entry?.tags ?? sub?.tags ?? const <String>[];
-    final existingPool = [for (final t in _cachedTagStats) t.label];
     final savedTags = await showDialog<List<String>>(
       context: context,
-      builder: (_) => TagEditDialog(
-        initialTags: initial,
-        suggestions: existingPool,
-      ),
+      builder: (_) =>
+          TagEditDialog(initialTags: initial, suggestions: _tagSuggestions),
     );
     if (savedTags == null || !mounted) return;
     await _applyCardMetadata(entry: entry, sub: sub, tags: savedTags);
@@ -3420,7 +3444,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       );
     }
     if (mounted) {
-      setState(_picked.clear);
+      setState(_clearSelection);
       await _reload(includeVideos: false);
     }
   }
@@ -3492,7 +3516,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     if (!_showSuggestions) return const SizedBox.shrink();
     final raw = foldFilmSearch(_search.text.trim());
     if (raw.isEmpty) return const SizedBox.shrink();
-    final compactRaw = raw.replaceAll('-', '');
+    final compactRaw = raw.replaceAll(RegExp(r'[-_\s]+'), '');
 
     final tagMatches = <TagStat>[];
     final codeMatches = <TagStat>[];
@@ -4151,10 +4175,9 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       return selectionBar(
         context,
         count: _picked.length,
-        onDone: () => setState(_picked.clear),
-        onAll: () => setState(
-          () => _picked.addAll(_visibleEntries.map((e) => e.id)),
-        ),
+        onDone: () => setState(_clearSelection),
+        onAll: () =>
+            setState(() => _picked.addAll(_visibleEntries.map((e) => e.id))),
         actions: [
           if (chosen.isNotEmpty || _pickedBookmarks.isNotEmpty)
             IconButton(
@@ -4184,7 +4207,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           IconButton(
             tooltip: 'Thêm',
             icon: const Icon(Icons.more_vert),
-            onPressed: _openSelectionActions,
+            onPressed: _picked.isEmpty ? null : _openSelectionActions,
           ),
         ],
       );
@@ -4208,9 +4231,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           IconButton(
             tooltip: 'Chọn nhiều',
             icon: const Icon(Icons.checklist),
-            onPressed: () => setState(
-              () => _picked.add(_entries.first.id),
-            ),
+            onPressed: () => setState(() => _selectionMode = true),
           ),
         ],
         IconButton(
@@ -4228,7 +4249,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     return PopScope(
       canPop: !_picking,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(_picked.clear);
+        if (!didPop) setState(_clearSelection);
       },
       child: Scaffold(
         appBar: _appBar(web),

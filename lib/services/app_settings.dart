@@ -162,11 +162,30 @@ class AppSettings extends ChangeNotifier {
 
   /// Genres the user added to the suggested ones.
   List<String> customGenres = const [];
+  Set<String> _hiddenSuggestedGenres = {};
+
+  bool isGenreSuggested(String name) =>
+      !_hiddenSuggestedGenres.contains(canonicalGenre(name).toLowerCase());
+
+  void setGenreSuggested(String name, bool shown) {
+    final key = canonicalGenre(name).toLowerCase();
+    if (key.isEmpty) return;
+    final changed = shown
+        ? _hiddenSuggestedGenres.remove(key)
+        : _hiddenSuggestedGenres.add(key);
+    if (!changed) return;
+    _prefs?.setStringList(
+      'hiddenSuggestedGenres',
+      _hiddenSuggestedGenres.toList(),
+    );
+    notifyListeners();
+  }
 
   void addGenre(String name) {
     final clean = name.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (clean.isEmpty ||
-        filmTagKind(clean, custom: customGenres) == FilmTagKind.genre) {
+    if (clean.isEmpty) return;
+    if (filmTagKind(clean, custom: customGenres) == FilmTagKind.genre) {
+      setGenreSuggested(clean, true);
       return;
     }
     customGenres = List.unmodifiable([...customGenres, clean]);
@@ -541,6 +560,8 @@ class AppSettings extends ChangeNotifier {
     customGenres = List.unmodifiable(
       prefs.getStringList('customGenres') ?? const <String>[],
     );
+    _hiddenSuggestedGenres =
+        (prefs.getStringList('hiddenSuggestedGenres') ?? const []).toSet();
     summaryEngine = prefs.getString('summaryEngine') ?? '';
     summaryModel = prefs.getString('summaryModel') ?? kDefaultSummaryModel;
     summaryEndpoint = prefs.getString('summaryEndpoint') ?? '';

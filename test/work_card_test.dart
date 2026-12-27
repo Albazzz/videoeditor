@@ -67,9 +67,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text(work.title), findsOneWidget);
-    await tester.tap(find.byTooltip('Việc khác với phim này'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Xoá khỏi tiến trình'));
+    await tester.tap(find.byTooltip('Xoá khỏi tiến trình'));
     await tester.pumpAndSettle();
     expect(ActiveWork.stopped.value, isEmpty);
     expect(find.text(work.title), findsNothing);

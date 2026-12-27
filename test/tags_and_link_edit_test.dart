@@ -94,6 +94,14 @@ void main() {
           tags: ['XYZ-999', 'Cổ trang', 'Hành động'],
         ),
       );
+      await SubtitleStore.save(
+        makeSub(
+          id: 'sub-3',
+          title: 'ABC-122 - Phim Ba',
+          page: 'https://phim.example/3',
+          tags: ['ABC-122', 'abc_123'],
+        ),
+      );
     });
 
     await tester.pumpWidget(
@@ -108,6 +116,16 @@ void main() {
       ),
     );
     await waitFor(tester, find.text('ABC-121 - Phim Một'));
+
+    await tester.tap(find.byTooltip('Chọn nhiều'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn 0'), findsOneWidget);
+    expect(find.byTooltip('Làm lại nhanh'), findsNothing);
+    await tester.tap(find.text('ABC-121 - Phim Một'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đã chọn 1'), findsOneWidget);
+    await tester.tap(find.byTooltip('Thôi chọn'));
+    await tester.pumpAndSettle();
 
     // Open "Lọc" sheet -> all tags sorted with counts ("2 phim", "1 phim").
     expect(find.text('Lọc'), findsOneWidget);
@@ -129,6 +147,23 @@ void main() {
     await settle(tester);
     expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
 
+    await tester.tap(find.text('Lọc'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilterChip, 'ABC (2)'), findsOneWidget);
+    expect(find.widgetWithText(FilterChip, 'XYZ (1)'), findsOneWidget);
+    expect(find.widgetWithText(FilterChip, 'ABC-121 (1)'), findsNothing);
+    expect(find.widgetWithText(FilterChip, 'ABC-122 (1)'), findsNothing);
+    await tester.tap(find.widgetWithText(FilterChip, 'ABC (2)'));
+    await tester.pumpAndSettle();
+    Navigator.of(tester.element(find.text('Tìm tag…'))).pop();
+    await settle(tester);
+    expect(find.widgetWithText(FilterChip, 'ABC'), findsOneWidget);
+    expect(find.text('ABC-121 - Phim Một'), findsOneWidget);
+    expect(find.text('ABC-122 - Phim Ba'), findsOneWidget);
+    expect(find.text('XYZ-999 - Phim Hai'), findsNothing);
+    await tester.tap(find.text('Xoá lọc'));
+    await settle(tester);
+
     // Search compact code "abc121" -> debounced filter + suggestions match "ABC-121".
     await tester.enterText(find.byType(TextField).first, 'abc121');
     await settle(tester);
@@ -146,6 +181,7 @@ void main() {
       ),
       findsNothing,
     );
+    expect(find.text('ABC-122 - Phim Ba'), findsNothing);
   });
 
   testWidgets('manual tag edit and edit video link update Bookmark + SavedSubs + thumb key', (

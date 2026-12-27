@@ -217,6 +217,9 @@ abstract class Translator {
       summaryApiKey: target.apiKey,
       summaryEndpoint: customEndpoint ? target.endpoint : null,
       summaryPrompt: target.prompt,
+      tagFallbackModel: !customEndpoint && baseProv == kOpenRouter
+          ? appSettings.modelFor(kOpenRouter)
+          : null,
     );
   }
 

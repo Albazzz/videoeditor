@@ -39,11 +39,13 @@ class _FakeRevisionTranslator extends Translator {
     this.delay = Duration.zero,
     this.failOnceAtLine,
     this.callsLog,
+    this.waitForBatch,
   });
 
   final Duration delay;
   final int? failOnceAtLine;
   final List<List<String>>? callsLog;
+  final Future<void>? waitForBatch;
   static bool failTriggered = false;
   bool disposed = false;
   int preparedCount = 0;
@@ -70,6 +72,7 @@ class _FakeRevisionTranslator extends Translator {
     void Function(int completed)? onProgress,
   }) async {
     callsLog?.add(List.of(lines));
+    await waitForBatch;
     if (delay > Duration.zero) await Future<void>.delayed(delay);
     if (disposed) return List<String?>.filled(lines.length, null);
     final out = <String?>[];
@@ -650,6 +653,61 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     }
+
+    test('retry ignores results returned by a stopped run', () async {
+      final manager = SubtitleRevisionManager.instance;
+      final oldReply = Completer<void>();
+      final newReply = Completer<void>();
+      final calls = <List<String>>[];
+      final job = await manager.start(
+        videoId: 'rev-retry',
+        cues: const [
+          Cue(start: 0, end: 2, text: 'Cũ 1', source: 'S1'),
+          Cue(start: 3, end: 5, text: 'Cũ 2', source: 'S2'),
+        ],
+        indices: [0, 1],
+        language: 'en',
+        batchSize: 1,
+        createTranslator: ({
+          required videoId,
+          required instruction,
+          required filmContext,
+          required contextBefore,
+        }) => _FakeRevisionTranslator(
+          callsLog: calls,
+          waitForBatch: contextBefore.isEmpty ? null : oldReply.future,
+        ),
+      );
+      try {
+        await waitUntil(() => calls.length == 2);
+        expect(job.translatedCount, 1);
+        await manager.cancel(job.videoId);
+        await manager.retry(
+          job.videoId,
+          createTranslator: ({
+            required videoId,
+            required instruction,
+            required filmContext,
+            required contextBefore,
+          }) => _FakeRevisionTranslator(
+            callsLog: calls,
+            waitForBatch: newReply.future,
+          ),
+        );
+        await waitUntil(() => calls.length == 3);
+        oldReply.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(job.running, isTrue);
+        expect(job.translatedCount, 1);
+        newReply.complete();
+        await waitUntil(() => !job.running);
+        expect(job.failedLines, isEmpty);
+        expect(job.draft?.after.last.text, 'Mới: S2');
+      } finally {
+        if (!oldReply.isCompleted) oldReply.complete();
+        if (!newReply.isCompleted) newReply.complete();
+      }
+    });
 
     test(
       'continues after modal closes, deduplicates concurrent starts, cancels, retries & preserves concurrent cue edits',

@@ -18,7 +18,15 @@ function page() {
     },
   };
   const listeners = {};
+  function element() {
+    return {
+      style: {}, children: [], setAttribute() {},
+      appendChild(child) { child.parentNode = this; this.children.push(child); },
+    };
+  }
   const document = {
+    body: element(),
+    createElement: element,
     querySelectorAll: (selector) =>
       selector === 'video' || selector === 'video,audio' ? videos : [],
     getElementsByTagName: () => videos,
@@ -32,13 +40,14 @@ function page() {
     setInterval: (fn) => intervals.push(fn), setTimeout: (fn) => timeouts.push(fn),
   });
   const report = () => { reports.length = 0; intervals[0](); return reports; };
-  return { videos, window, listeners, report, draw: () => timeouts.shift()() };
+  return { videos, window, listeners, report, document, draw: () => timeouts.shift()() };
 }
 
 function video(src) {
   const tracks = [];
   return {
     currentSrc: src, src, currentTime: 2, paused: false, duration: 100,
+    tagName: 'VIDEO',
     muted: false, webkitDisplayingFullscreen: true, tracks,
     getBoundingClientRect: () => ({ left: 0, right: 640, top: 0, bottom: 360, width: 640, height: 360 }),
     hasAttribute: () => true, setAttribute() {}, addEventListener() {},
@@ -332,8 +341,40 @@ test('seek and seeked immediately refresh or clear displayed cue in silence gap'
   // Seek to active cue at 11s -> drawn immediately without waiting for timer.
   p.window.__vsubSend({ __vsub: 'seek', target: a.src, element: a.element, t: 11 });
   assert.equal(p.videos[0].currentTime, 11);
+  const box = p.document.body.children[0];
+  assert.equal(box.children[0].children[1].textContent, 'Second');
   // Seek into silence gap (5s) -> clears immediately on seek & seeked.
   p.window.__vsubSend({ __vsub: 'seek', target: a.src, element: a.element, t: 5 });
   p.listeners.seeked({ target: p.videos[0] });
   assert.equal(p.videos[0].currentTime, 5);
+  assert.equal(box.style.display, 'none');
+});
+
+test('subtitles wait for the presented frame during buffering and after seeking', () => {
+  const p = page();
+  const [a] = p.report();
+  const [v] = p.videos;
+  v.webkitDisplayingFullscreen = false;
+  let frame;
+  v.requestVideoFrameCallback = (callback) => { frame = callback; return 1; };
+  p.window.__vsubSend({
+    __vsub: 'cues', target: a.src, element: a.element,
+    list: [[1, 3, 'Before', ''], [10, 12, 'After', '']],
+  });
+  frame(0, { mediaTime: 2 });
+  const box = p.document.body.children[0];
+  const text = box.children[0].children[1];
+  v.currentTime = 11;
+  p.listeners.waiting({ target: v });
+  assert.equal(text.textContent, 'Before');
+  v.seeking = true;
+  p.listeners.seeking({ target: v });
+  assert.equal(box.style.display, 'none');
+  v.seeking = false;
+  p.listeners.seeked({ target: v });
+  assert.equal(box.style.display, 'none');
+  frame(0, { mediaTime: 11 });
+  p.draw();
+  assert.equal(box.style.display, 'block');
+  assert.equal(text.textContent, 'After');
 });

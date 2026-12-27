@@ -181,7 +181,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     this.onCue,
     SavedSubs? saved,
     String initialContext = '',
-    this.filmDescription = '',
+    String filmDescription = '',
     List<Cue> initialCues = const [],
     List<(double, double)> initialCovered = const [],
     this._mode = SubtitleMode.whole,
@@ -195,6 +195,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     this.audioRetryDelay,
     bool? requireApproval,
   }) : videoId = videoId ?? input,
+       filmDescription = filmDescription.isNotEmpty
+           ? filmDescription
+           : (saved?.pageDescription ?? ''),
        _requireApproval = requireApproval ?? appSettings.contextApproval,
        _language = VideoLanguage(
          saved?.language.isNotEmpty == true ? saved!.language : language,
@@ -299,7 +302,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _applySummaryOutput(String raw) {
-    final meta = parseFilmSummaryMetadata(raw, fallbackTitle: audioTitle);
+    final meta = parseFilmSummaryMetadata(
+      raw,
+      fallbackTitle: audioTitle,
+      description: filmDescription,
+    );
     applySummaryMetadata(meta);
   }
 

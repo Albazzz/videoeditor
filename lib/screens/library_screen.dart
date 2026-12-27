@@ -19,6 +19,7 @@ import '../services/watch_position.dart';
 import '../widgets/common.dart';
 import '../widgets/pc_link_ui.dart';
 import '../widgets/subtitle_import.dart';
+import '../widgets/work_cards.dart';
 import '../widgets/video_tile.dart';
 import 'cloud_tab.dart';
 import 'player_screen.dart';
@@ -454,6 +455,7 @@ class _LocalListState extends State<_LocalList> {
         builder: (context, _) => MediaBrowser(
           screen: 'local',
           bottom: 96,
+          headers: const [WorkCard()],
           itemCount: items.length,
 
           itemBuilder: (context, i) {

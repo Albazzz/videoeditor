@@ -148,7 +148,38 @@ Iterable<String> genresInSummary(String text) sync* {
 /// What a tag is about, for grouping them on screen.
 enum FilmTagKind { genre, code, other }
 
-final _code = RegExp(r'^[A-Z]{2,6}(?:[-_ ]?\d{3,5})?$');
+final _code = RegExp(r'^[A-Z]{2,6}$');
+final _fullCode = RegExp(r'^([A-Za-z]{2,6})([-_\s]?)\d{3,5}$');
+const _ignoredCodePrefixes = {
+  'MP',
+  'MKV',
+  'H264',
+  'H265',
+  'X264',
+  'X265',
+  'AVC',
+  'HEVC',
+  'AAC',
+  'UTF',
+  'HTTP',
+  'HTTPS',
+  'VP',
+  'AV',
+  'HD',
+  'FHD',
+  'UHD',
+  'EP',
+  'CH',
+};
+
+/// Uses the letters of a standalone film code as its tag, e.g. ABC-121 → ABC.
+/// Ordinary tags are returned as written, and technical codes yield ''.
+String normalizeMovieCodeTag(String tag) {
+  final match = _fullCode.firstMatch(tag);
+  if (match == null) return tag;
+  final prefix = match.group(1)!.toUpperCase();
+  return _ignoredCodePrefixes.contains(prefix) ? '' : prefix;
+}
 
 /// [custom]: genres the user added, in any case.
 FilmTagKind filmTagKind(String tag, {Iterable<String> custom = const []}) {
@@ -158,7 +189,15 @@ FilmTagKind filmTagKind(String tag, {Iterable<String> custom = const []}) {
       custom.any((g) => g.toLowerCase() == key)) {
     return FilmTagKind.genre;
   }
-  return _code.hasMatch(tag.trim()) ? FilmTagKind.code : FilmTagKind.other;
+  final label = tag.trim();
+  if (_code.hasMatch(label)) return FilmTagKind.code;
+  final full = _fullCode.firstMatch(label);
+  if (full != null &&
+      (full.group(2)!.isNotEmpty || _code.hasMatch(full.group(1)!)) &&
+      normalizeMovieCodeTag(label).isNotEmpty) {
+    return FilmTagKind.code;
+  }
+  return FilmTagKind.other;
 }
 
 /// Genres first, then the rest, each in the order they were given.

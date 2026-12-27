@@ -104,6 +104,121 @@ void main() {
     expect(meta.tagged, isTrue);
   });
 
+  test('new AI tags use the code prefix and credited performers', () async {
+    final entry = film(
+      'a',
+    ).copyWith(pageDescription: 'Diễn viên: Yuna Hayashi, Aoki Mei\nMô tả');
+    await SubtitleStore.save(entry);
+    final saved = (await SubtitleStore.load('a'))!;
+    final meta = parseFilmSummaryMetadata(
+      'Tags: ABC-121, từ khóa khác, XYZ\nDiễn viên: Tên nhân vật\nThể loại: Hài',
+      fallbackTitle: saved.title,
+      description: saved.pageDescription,
+    );
+    expect(meta.suggestedTags, ['ABC', 'Hài', 'Yuna Hayashi', 'Aoki Mei']);
+  });
+
+  test(
+    'OpenRouter retag submits a compact request and reports model errors',
+    () async {
+      final models = <String>[];
+      final translator = OpenRouterTranslator(
+        apiKey: 'test',
+        model: 'wrong-model',
+        tagFallbackModel: 'translation-model',
+        client: MockClient((request) async {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          models.add(body['model'] as String);
+          expect(body.containsKey('temperature'), isFalse);
+          expect(body['max_tokens'], 600);
+          final data = jsonDecode(body['messages'][1]['content'] as String);
+          expect(data['dialogue'], hasLength(40));
+          expect(data['dialogue'].last, 'Dòng 699');
+          if (models.length == 1) {
+            return http.Response(
+              '{"error":{"message":"Not a valid model"}}',
+              400,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'error': {
+                'message': 'Provider returned error',
+                'metadata': {
+                  'raw': '{"error":{"message":"Provider rejected the request"}}',
+                },
+              },
+            }),
+            400,
+          );
+        }),
+      );
+      addTearDown(translator.dispose);
+      await expectLater(
+        translator.summarize(
+          'ABC-121',
+          '',
+          List.generate(700, (i) => 'Dòng $i'),
+          promptOverride: kTagPrompt,
+        ),
+        throwsA(
+          isA<OpenRouterError>().having(
+            (error) => error.message,
+            'message',
+            contains('HTTP 400) · Provider rejected the request'),
+          ),
+        ),
+      );
+      expect(models, ['wrong-model', 'translation-model']);
+    },
+  );
+
+  test('queued file translation and running tag work can be stopped', () async {
+    await SubtitleStore.save(film('a'));
+    await SubtitleStore.save(film('b'));
+    final reply = Completer<void>();
+    final started = Completer<void>();
+    BatchRetranslate.enqueueRetitle(
+      ['a'],
+      tagsOnly: true,
+      createSummarizer: (id) {
+        started.complete();
+        return ai(
+          id,
+          'Tags: ABC\nDiễn viên: Yuna\nThể loại: Hài',
+          wait: reply.future,
+        );
+      },
+    );
+    BatchRetranslate.enqueue(
+      ['b'],
+      requireSummary: false,
+      titles: {'b': 'Phim từ file'},
+      createTranslator:
+          ({
+            required videoId,
+            required instruction,
+            required filmContext,
+            required contextBefore,
+          }) => throw StateError('Việc đã dừng không được dịch'),
+    );
+    expect(BatchRetranslate.metadataWork.value['b']?.metadataOnly, isFalse);
+    expect(BatchRetranslate.metadataWork.value['b']?.title, 'Phim từ file');
+    expect(BatchRetranslate.metadataWork.value['b']?.running, isFalse);
+    try {
+      await started.future;
+      await BatchRetranslate.cancel('b');
+      await BatchRetranslate.cancel('a');
+      await BatchRetranslate.idle().timeout(const Duration(seconds: 3));
+      expect(BatchRetranslate.metadataWork.value, isEmpty);
+      expect((await SubtitleStore.load('a'))?.tags, ['Tag cũ']);
+      expect((await SubtitleStore.load('b'))?.cues.single.text, 'Chào');
+    } finally {
+      reply.complete();
+      await BatchRetranslate.idle();
+    }
+  });
+
   test(
     'AI metadata work shows progress and saves genres from a summary',
     () async {
@@ -170,36 +285,52 @@ void main() {
     appSettings.removeGenre('Bếp núc');
   });
 
-  test('redoing all tags of the chosen films keeps title and context', () async {
-    for (final id in ['a', 'b']) {
-      await SubtitleStore.save(film(id));
-      await Bookmarks.add('https://phim.example/$id', 'Tên cũ');
-      await Bookmarks.update('https://phim.example/$id', tags: ['Tag cũ']);
-    }
-    final errors = <String?>[];
-    final added = BatchRetranslate.enqueueRetitle(
-      ['a', 'b'],
-      tagsOnly: true,
-      createSummarizer: (id) => ai(id, 'Tags: Yuna\nThể loại: Hài, Công sở'),
-      onFilmDone: (_, e) => errors.add(e),
-    );
-    expect(added, 2);
-    await BatchRetranslate.idle();
-    expect(errors, [null, null]);
-    for (final id in ['a', 'b']) {
-      final now = (await SubtitleStore.load(id))!;
-      expect(now.tags, ['ABC', 'Hài', 'Công sở', 'Yuna']);
-      expect(now.title, 'ABC-121 - Tên cũ');
-      expect(now.filmContext, 'Bối cảnh cũ');
-      expect(now.cues.single.text, 'Chào');
-      final mark = (await Bookmarks.load()).firstWhere(
-        (b) => b.url.endsWith('/$id'),
-      );
-      expect(mark.tags, now.tags);
-      expect(mark.title, 'Tên cũ');
-    }
-    expect(prompts.toSet().single, contains('Trả lời ĐÚNG 2 dòng'));
+  test('hidden genre suggestions persist and can be restored', () async {
+    appSettings.setGenreSuggested('hài hước', false);
+    final reloaded = AppSettings();
+    await reloaded.load();
+    expect(reloaded.isGenreSuggested('Hài'), isFalse);
+    expect(filmTagKind('Hài'), FilmTagKind.genre);
+    reloaded.addGenre('Hài');
+    expect(reloaded.isGenreSuggested('Hài'), isTrue);
+    expect(reloaded.customGenres, isEmpty);
+    await appSettings.load();
+    expect(appSettings.isGenreSuggested('Hài'), isTrue);
   });
+
+  test(
+    'redoing all tags of the chosen films keeps title and context',
+    () async {
+      for (final id in ['a', 'b']) {
+        await SubtitleStore.save(film(id));
+        await Bookmarks.add('https://phim.example/$id', 'Tên cũ');
+        await Bookmarks.update('https://phim.example/$id', tags: ['Tag cũ']);
+      }
+      final errors = <String?>[];
+      final added = BatchRetranslate.enqueueRetitle(
+        ['a', 'b'],
+        tagsOnly: true,
+        createSummarizer: (id) => ai(id, 'Tags: Yuna\nThể loại: Hài, Công sở'),
+        onFilmDone: (_, e) => errors.add(e),
+      );
+      expect(added, 2);
+      await BatchRetranslate.idle();
+      expect(errors, [null, null]);
+      for (final id in ['a', 'b']) {
+        final now = (await SubtitleStore.load(id))!;
+        expect(now.tags, ['ABC', 'Hài', 'Công sở', 'Yuna']);
+        expect(now.title, 'ABC-121 - Tên cũ');
+        expect(now.filmContext, 'Bối cảnh cũ');
+        expect(now.cues.single.text, 'Chào');
+        final mark = (await Bookmarks.load()).firstWhere(
+          (b) => b.url.endsWith('/$id'),
+        );
+        expect(mark.tags, now.tags);
+        expect(mark.title, 'Tên cũ');
+      }
+      expect(prompts.toSet().single, contains('Trả lời ĐÚNG 3 dòng'));
+    },
+  );
 
   test('old tags stay when the AI names none', () async {
     await SubtitleStore.save(film('a'));
@@ -304,6 +435,45 @@ void main() {
       );
       expect(tags, ['Yuna', 'Công sở', 'Lãng mạn']);
     });
+
+    testWidgets(
+      'hiding suggestions and deleting genres from a film are separate',
+      (tester) async {
+        final tags = await run(
+          tester,
+          (c) => showDialog<List<String>>(
+            context: c,
+            builder: (_) => const TagEditDialog(
+              initialTags: ['Yuna', 'Hài', 'hài hước'],
+              suggestions: [],
+            ),
+          ),
+          () async {
+            await tapText(tester, 'Quản lý gợi ý thể loại…');
+            await tester.tap(find.widgetWithText(CheckboxListTile, 'Hài'));
+            await tester.pumpAndSettle();
+            await tapText(tester, 'Xong');
+            expect(find.widgetWithText(FilterChip, 'Hài'), findsNothing);
+
+            final remove = find.byTooltip('Xoá tag Hài');
+            expect(remove, findsOneWidget);
+            await tester.ensureVisible(remove);
+            await tester.tap(remove);
+            await tester.pumpAndSettle();
+            expect(find.widgetWithText(InputChip, 'hài hước'), findsNothing);
+
+            await tapText(tester, 'Quản lý gợi ý thể loại…');
+            await tester.tap(find.widgetWithText(CheckboxListTile, 'Hài'));
+            await tester.pumpAndSettle();
+            await tapText(tester, 'Xong');
+            final restored = find.widgetWithText(FilterChip, 'Hài');
+            expect(tester.widget<FilterChip>(restored).selected, isFalse);
+            await tapText(tester, 'Lưu');
+          },
+        );
+        expect(tags, ['Yuna']);
+      },
+    );
 
     testWidgets('many films: every old tag can be replaced', (tester) async {
       final change =

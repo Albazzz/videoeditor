@@ -60,11 +60,19 @@ class PcQueued {
   bool resummarize;
   bool replaceTags;
   SubtitleSession? session;
+  Translator? _translator;
   Timer? retryTimer;
   Completer<void>? finished;
 
   /// Incremented on stop/restart/forget so stale async runs bail out cleanly.
   int runEpoch = 0;
+
+  void _invalidateRun() {
+    runEpoch++;
+    final translator = _translator;
+    _translator = null;
+    if (translator != null) unawaited(translator.dispose());
+  }
 
   /// While translating again: lines done of all.
   int translated = 0, toTranslate = 0;
@@ -424,6 +432,9 @@ class PcQueue extends ChangeNotifier
             pageTitle: job.pageTitle.isNotEmpty
                 ? job.pageTitle
                 : (existing?.pageTitle ?? ''),
+            pageDescription: job.pageDescription.isNotEmpty
+                ? job.pageDescription
+                : (existing?.pageDescription ?? ''),
             filmContext: job.filmContext.isNotEmpty
                 ? job.filmContext
                 : (existing?.filmContext ?? ''),
@@ -558,8 +569,8 @@ class PcQueue extends ChangeNotifier
     for (final id in ids) {
       final q = _items.remove(id);
       if (q == null) continue;
+      q._invalidateRun();
       await _preloadDownloads.remove(id)?.close();
-      q.runEpoch++;
       q.retryTimer?.cancel();
       if (q.session != null) await _stop(q);
       // The phone has its copy now: free the computer's disk.
@@ -582,8 +593,8 @@ class PcQueue extends ChangeNotifier
     final q = _items[id];
     if (q == null) return;
     if (q.state != PcJobState.working && q.state != PcJobState.queued) return;
+    q._invalidateRun();
     await _preloadDownloads.remove(id)?.close();
-    q.runEpoch++;
     q.retryTimer?.cancel();
     q.resummarize = false;
     q.replaceTags = false;
@@ -617,7 +628,7 @@ class PcQueue extends ChangeNotifier
   }) async {
     final q = _items[id];
     if (q == null) return;
-    q.runEpoch++;
+    q._invalidateRun();
     q.retryTimer?.cancel();
     await _preloadDownloads.remove(id)?.close();
     if (q.session != null) await _stop(q);
@@ -857,6 +868,7 @@ source: fresh.src,
     bool replaceTags = false,
     bool tagsOnly = false,
   }) async {
+    final epoch = q.runEpoch;
     final summarizer =
         makeSummarizer?.call(q.job.id) ??
         Translator.createSummarizer(
@@ -866,34 +878,50 @@ source: fresh.src,
     if (summarizer == null) {
       throw StateError('Chưa chọn nguồn hoặc API key tóm tắt');
     }
+    q._translator = summarizer;
     try {
       final text = (await summarizer.summarize(
         saved.title.isNotEmpty ? saved.title : q.job.title,
-        saved.pageTitle == saved.title ? '' : saved.pageTitle,
+        saved.metadataDescription,
         lines,
         promptOverride: tagsOnly ? kTagPrompt : appSettings.summaryPrompt,
         fresh: true,
         includeMetadata: !tagsOnly,
+        onProgress: (done, total) {
+          if (_isStale(q, epoch)) return;
+          final task = tagsOnly ? 'làm lại tag' : 'tóm tắt';
+          q.detail = 'AI đang $task · $done/$total lượt';
+          notifyListeners();
+        },
       )).trim();
+      if (_isStale(q, epoch)) throw const TranslationCancelled();
       if (text.isEmpty) throw StateError('AI trả về tóm tắt trống');
       final meta = parseFilmSummaryMetadata(
         text,
-        fallbackTitle: saved.title.isNotEmpty ? saved.title : q.job.title,
+        fallbackTitle:
+            '${saved.title.isNotEmpty ? saved.title : q.job.title}'
+            '\n${saved.pageTitle}',
+        description: saved.pageDescription,
       );
       if (tagsOnly && !meta.tagged) throw StateError('AI không trả về tag nào');
-      var updated = (await saveAiMetadata(
+      var updated = await saveAiMetadata(
         q.job.id,
         meta,
         fallback: saved,
         replaceTags: replaceTags,
         tagsOnly: tagsOnly,
-      ))!;
+        isCancelled: () => _isStale(q, epoch),
+      );
+      if (updated == null || _isStale(q, epoch)) {
+        throw const TranslationCancelled();
+      }
       final shouldReplace = replaceTags && meta.tagged;
       if (updated.replaceTags != shouldReplace) {
         // The phone replaces its tags too when it fetches this film.
         updated = updated.copyWith(replaceTags: shouldReplace);
         await SubtitleStore.save(updated);
       }
+      if (_isStale(q, epoch)) throw const TranslationCancelled();
       q.job = q.job.copyWith(
         title: updated.title,
         filmContext: updated.filmContext,
@@ -901,7 +929,10 @@ source: fresh.src,
       );
       return updated;
     } finally {
-      await summarizer.dispose();
+      if (identical(q._translator, summarizer)) {
+        q._translator = null;
+        await summarizer.dispose();
+      }
     }
   }
 
@@ -920,7 +951,7 @@ source: fresh.src,
         if ((c.source.isEmpty ? c.text : c.source).trim().isNotEmpty)
           (c.source.isEmpty ? c.text : c.source).trim(),
     ];
-    if (saved == null || lines.isEmpty) {
+    if (saved == null || (lines.isEmpty && !tagsOnly)) {
       q
         ..state = PcJobState.failed
         ..detail = 'Chưa có câu thoại để làm tiêu đề & tag';
@@ -1011,6 +1042,7 @@ source: fresh.src,
       videoId: q.job.id,
       filmContext: saved.filmContext,
     );
+    q._translator = translator;
     try {
       final lang = saved.language.isEmpty ? 'auto' : saved.language;
       await translator.prepare(lang);
@@ -1069,7 +1101,10 @@ source: fresh.src,
         ..state = PcJobState.failed
         ..detail = 'Dịch lại lỗi: $e';
     } finally {
-      await translator.dispose();
+      if (identical(q._translator, translator)) {
+        q._translator = null;
+        await translator.dispose();
+      }
       if (!_isStale(q, epoch)) {
         q.mode = PcRunMode.make;
         q.resummarize = false;
@@ -1138,6 +1173,9 @@ source: fresh.src,
               : job.language,
           videoId: job.id,
           headers: job.headers,
+          filmDescription: job.pageDescription.isNotEmpty
+              ? job.pageDescription
+              : (before?.pageDescription ?? ''),
           initialContext: q.mode == PcRunMode.redo
               ? ''
               : (job.filmContext.isNotEmpty
@@ -1351,6 +1389,7 @@ source: fresh.src,
   void dispose() {
     for (final q in _items.values) {
       q.retryTimer?.cancel();
+      q._invalidateRun();
     }
     super.dispose();
   }

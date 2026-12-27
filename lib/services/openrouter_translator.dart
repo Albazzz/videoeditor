@@ -75,16 +75,20 @@ const _genreLine =
     'Hoạt hình, Tài liệu, Người lớn, Hiện đại, Cổ trang, Cung đấu, Gia đình, Công sở, Học đường, Y khoa, '
     'Pháp đình, Quân đội, Giải trí, Nông thôn, Phim lẻ, Phim bộ, Phim ngắn, Chương trình>';
 
+const _tagLines =
+    'Tags: <chỉ ghi phần chữ của mã phim có trong dữ liệu, ví dụ ABC-121 ghi ABC; để trống nếu không có>\n'
+    'Diễn viên: <từng tên diễn viên có trong tiêu đề hoặc mô tả, giữ nguyên tên, cách nhau bằng dấu phẩy; '
+    'không lấy tên nhân vật hay suy đoán, để trống nếu không có>\n'
+    '$_genreLine';
+
 /// Asks for the tags and genres alone: short, and independent of a summary
 /// prompt the user rewrote.
 const kTagPrompt =
     'Dựa trên dữ liệu JSON của ĐÚNG MỘT bộ phim gồm `title`, `description` và `dialogue` (lời thoại nhận dạng '
     'bằng máy, có thể nghe nhầm), hãy gắn tag cho phim. Chỉ dùng thông tin có thật trong dữ liệu, không bịa mã '
     'phim hay tên diễn viên.\n\n'
-    'Trả lời ĐÚNG 2 dòng, không thêm gì khác:\n'
-    'Tags: <2–8 tag ngắn gọn, phân tách bằng dấu phẩy: phần chữ của mã phim nếu có (ABC-121 chỉ ghi ABC), tên '
-    'diễn viên nếu biết, vài từ khoá nổi bật. Không ghi lại thể loại, không dùng dấu #>\n'
-    '$_genreLine';
+    'Trả lời ĐÚNG 3 dòng, không thêm gì khác:\n'
+    '$_tagLines';
 
 /// Default system prompt used when summarizing a film's setting, title,
 /// tags, and plot/pronouns.
@@ -93,16 +97,14 @@ const kDefaultSummaryPrompt =
     '`title` (tiêu đề trang hiện tại), `description` (mô tả nếu có) và `dialogue` '
     '(lời thoại do nhận dạng giọng nói nên có thể có từ nghe nhầm). '
     'Chỉ sử dụng thông tin có thật trong dữ liệu của phim này; TUYỆT ĐỐI không suy đoán từ phim khác, '
-    'không tự bịa mã phim (code) hay tên diễn viên nếu không xuất hiện trong `title`, `description` hoặc `dialogue`.\n\n'
-    'Trả lời bằng tiếng Việt theo ĐÚNG cấu trúc 6 phần dưới đây (không thêm lời dẫn hay giải thích ngoài cấu trúc):\n\n'
+    'mã phim và tên diễn viên phải có trong `title` hoặc `description`.\n\n'
+    'Trả lời bằng tiếng Việt theo đúng cấu trúc dưới đây:\n\n'
     'Tiêu đề: <Chuẩn hoá thật ngắn gọn từ `title` và `dialogue` theo mẫu: "MÃ CODE - Tựa đề ngắn gọn - Tên diễn viên". '
     'Quy tắc: (1) Nếu có mã phim/mã tập như ABC-121, SSIS-001, EP05… phải giữ chính xác mã đó viết hoa ở đầu; '
     '(2) Bỏ toàn bộ rác quảng cáo, tên website, domain, chữ [HD], [Vietsub], Free, Watch online…; '
     '(3) Nếu không rõ tựa đề hoặc chỉ có mã và diễn viên thì ghi "MÃ CODE - Tên diễn viên" hoặc "MÃ CODE - Tựa đề ngắn gọn"; '
     'nếu không có mã thì ghi "Tựa đề ngắn gọn - Tên diễn viên">\n'
-    'Tags: <Danh sách 3–8 tag ngắn gọn, phân tách bằng dấu phẩy, gồm: phần đầu mã phim KHÔNG kèm số (ví dụ phim ABC-121 chỉ ghi tag ABC, ADCM-231 chỉ ghi tag ADCM), tên từng diễn viên (nếu biết), '
-    'và vài từ khoá nổi bật của phim. Không ghi lại thể loại. Không dùng dấu #>\n'
-    '$_genreLine\n'
+    '$_tagLines\n'
     '1. Thể loại, thế giới, giọng điệu: <Thể loại phim, thời đại/bối cảnh thế giới, giọng điệu chung>\n'
     '2. Nội dung chính: <Diễn biến chính của phim, ngắn gọn, bám sát lời thoại>\n'
     '3. Xưng hô lẫn nhau: <Với từng cặp nhân vật hay nói chuyện với nhau, ghi rõ họ xưng hô tiếng Việt thế nào '
@@ -140,45 +142,17 @@ class FilmSummaryMetadata {
       : mergeFilmTags(current, suggestedTags);
 }
 
-const _ignoredCodePrefixes = {
-  'MP',
-  'MKV',
-  'H264',
-  'H265',
-  'X264',
-  'X265',
-  'AVC',
-  'HEVC',
-  'AAC',
-  'UTF',
-  'HTTP',
-  'HTTPS',
-  'VP',
-  'AV',
-  'HD',
-  'FHD',
-  'UHD',
-  'EP',
-  'CH',
-};
-
 final _movieCodePattern = RegExp(
-  r'(?<![A-Za-z0-9])([A-Za-z]{2,6})[-_\s]?(\d{3,5})(?![A-Za-z0-9])',
+  r'(?<![A-Za-z0-9])[A-Za-z]{2,6}[-_\s]?\d{3,5}(?![A-Za-z0-9])',
 );
-final _exactMovieCodePattern = RegExp(r'^([A-Za-z]{2,6})[-_\s]?(\d{3,5})$');
 
 /// Normalizes a single summary tag token, stripping trailing episode/catalog
 /// digits from standalone movie codes (e.g. `adcm-231` -> `ADCM`).
 String _normalizeSummaryTagToken(String raw) {
-  final clean = _stripWrappingDecorations(raw)
-      .replaceAll(RegExp(r'^#+'), '')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
-  final exactCode = _exactMovieCodePattern.firstMatch(clean);
-  if (exactCode == null) return clean;
-  final prefix = exactCode.group(1)!.toUpperCase();
-  if (_ignoredCodePrefixes.contains(prefix)) return '';
-  return prefix;
+  final clean = _stripWrappingDecorations(
+    raw,
+  ).replaceAll(RegExp(r'^#+'), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+  return normalizeMovieCodeTag(clean);
 }
 
 /// Clamps a user film rating to `0..5` (`0` = unrated, `1..5` = stars).
@@ -219,11 +193,8 @@ List<String> extractMovieCodes(String text) {
   final found = <String>[];
   final seen = <String>{};
   for (final m in _movieCodePattern.allMatches(text)) {
-    final prefix = m.group(1)!.toUpperCase();
-    final digits = m.group(2)!;
-    if (_ignoredCodePrefixes.contains(prefix)) continue;
-    if (RegExp(r'^\d+P$').hasMatch('$prefix$digits')) continue;
-    if (seen.add(prefix)) found.add(prefix);
+    final prefix = normalizeMovieCodeTag(m.group(0)!);
+    if (prefix.isNotEmpty && seen.add(prefix)) found.add(prefix);
   }
   return List.unmodifiable(found);
 }
@@ -234,26 +205,42 @@ String _stripWrappingDecorations(String value) => value
     .replaceFirst(RegExp(r'[\*`_"\s]+$'), '')
     .trim();
 
+final _actorLine = RegExp(
+  r'^(?:diễn[^\S\r\n]*viên|actors?|cast)[^\S\r\n]*[:：][^\S\r\n]*(.*)$',
+  caseSensitive: false,
+  multiLine: true,
+);
+
+Iterable<String> _actorNames(String value) => value
+    .split(RegExp(r'[,;|•、，]+'))
+    .map(_stripWrappingDecorations)
+    .where((name) => name.length <= 80 && !name.contains(RegExp(r'[/<>:\d]')));
+
 /// Parses AI summary output into clean [filmContext] (3 sections 1..3),
 /// [suggestedTitle], and [suggestedTags]. If the model output does not contain
 /// `Tiêu đề:` or `Tags:` (custom prompt or legacy summary), keeps [raw] as-is.
 FilmSummaryMetadata parseFilmSummaryMetadata(
   String raw, {
   String fallbackTitle = '',
+  String description = '',
 }) {
   final trimmed = raw.trim();
+  final credits = normalizeFilmTags([
+    for (final m in _actorLine.allMatches(description)) ..._actorNames(m[1]!),
+  ]);
   if (trimmed.isEmpty) {
     return FilmSummaryMetadata(
       filmContext: '',
-      suggestedTags: extractMovieCodes(fallbackTitle),
+      suggestedTags: mergeFilmTags(extractMovieCodes(fallbackTitle), credits),
       tagged: false,
     );
   }
   String title = '';
-  final parsedTags = <String>[], genres = <String>[];
+  final parsedTags = <String>[], genres = <String>[], actors = <String>[];
   final contextLines = <String>[];
   final contextualGenres = <String>{};
   var sawHeaderField = false;
+  var sawActorField = false;
 
   for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
     final cleanLine = rawLine
@@ -290,6 +277,13 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       }
       continue;
     }
+    final actorsMatch = _actorLine.firstMatch(cleanLine);
+    if (actorsMatch != null && contextLines.every(_isSummaryFenceOrBlank)) {
+      sawHeaderField = true;
+      sawActorField = true;
+      actors.addAll(_actorNames(actorsMatch[1]!));
+      continue;
+    }
     final genreMatch = RegExp(
       r'^(\d+[.)]\s*)?(?:thể\s*loại|genres?)(\s*,[^:：]+)?\s*[:：]\s*(.*)$',
       caseSensitive: false,
@@ -297,9 +291,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     if (genreMatch != null &&
         genreMatch.group(1) == null &&
         genreMatch.group(2) == null &&
-        contextLines.every(
-          (l) => l.trim().isEmpty || l.trim().startsWith('```'),
-        )) {
+        contextLines.every(_isSummaryFenceOrBlank)) {
       sawHeaderField = true;
       genres.addAll(
         genreMatch
@@ -319,13 +311,18 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       ? contextLines.join('\n').trim()
       : trimmed;
   final codes = [
-    ...extractMovieCodes(title),
+    if (!sawActorField) ...extractMovieCodes(title),
     ...extractMovieCodes(fallbackTitle),
   ];
+  final evidence = '$fallbackTitle\n$description'.toLowerCase();
   final explicitGenres = normalizeFilmTags(genres);
   final named = normalizeFilmTags([
     ...explicitGenres,
-    for (final t in parsedTags) canonicalGenre(t),
+    if (!sawActorField)
+      for (final t in parsedTags) canonicalGenre(t),
+    ...credits,
+    for (final actor in actors)
+      if (actor.isNotEmpty && evidence.contains(actor.toLowerCase())) actor,
     if (explicitGenres.isEmpty) ...contextualGenres,
   ]);
   final tags = normalizeFilmTags([...codes, ...named]);
@@ -333,9 +330,12 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     filmContext: context.isNotEmpty ? context : trimmed,
     suggestedTitle: title,
     suggestedTags: tags,
-    tagged: named.isNotEmpty,
+    tagged: named.isNotEmpty || (sawActorField && codes.isNotEmpty),
   );
 }
+
+bool _isSummaryFenceOrBlank(String line) =>
+    line.trim().isEmpty || line.trim().startsWith('```');
 
 /// Normalizes an OpenAI-compatible base URL or full completions URL into a
 /// `/chat/completions` endpoint URI string.
@@ -520,6 +520,7 @@ class OpenRouterError implements Exception {
     this.account = false,
     this.blocked = false,
     this.permanent = false,
+    this.incompatibleModel = false,
   });
   final String message;
 
@@ -528,6 +529,7 @@ class OpenRouterError implements Exception {
   final bool account;
   final bool blocked;
   final bool permanent;
+  final bool incompatibleModel;
   @override
   String toString() => message;
 }
@@ -587,6 +589,7 @@ class OpenRouterTranslator implements Translator {
     this.summaryApiKey,
     this.summaryEndpoint,
     this.summaryPrompt,
+    this.tagFallbackModel,
     this.keyEnabled,
     this.slotPriority,
     http.Client? client,
@@ -638,6 +641,7 @@ class OpenRouterTranslator implements Translator {
   final String? summaryApiKey;
   final String? summaryEndpoint;
   final String? summaryPrompt;
+  final String? tagFallbackModel;
   final bool review;
   String filmContext;
   void setFilmContext(String text) {
@@ -670,9 +674,53 @@ class OpenRouterTranslator implements Translator {
         : kDefaultSummaryPrompt;
     if (includeMetadata && instruction != kDefaultSummaryPrompt) {
       instruction +=
-          '\n\nBắt đầu câu trả lời bằng 3 dòng metadata: '
-          'Tiêu đề: <tựa phim chuẩn>\nTags: <tag cách nhau bằng dấu phẩy>\n'
-          '$_genreLine\nSau đó viết tóm tắt theo yêu cầu ở trên.';
+          '\n\nBắt đầu bằng các dòng sau:\n'
+          'Tiêu đề: <tựa phim chuẩn>\n'
+          '$_tagLines\nSau đó viết tóm tắt theo yêu cầu ở trên.';
+    }
+    if (instruction == kTagPrompt) {
+      String limit(String value, int length) => value.length <= length
+          ? value
+          : String.fromCharCodes(value.runes.take(length));
+      const sampleSize = 40;
+      final sample = lines.length <= sampleSize
+          ? lines
+          : [
+              for (var i = 0; i < sampleSize; i++)
+                lines[i * (lines.length - 1) ~/ (sampleSize - 1)],
+            ];
+      final data = {
+        'title': limit(title, 500),
+        'description': limit(description, 1500),
+        'dialogue': [for (final line in sample) limit(line, 140)],
+      };
+      Future<String> tagWith(String? selected) => askModel(
+        instruction,
+        data,
+        tokens: 600,
+        modelOverride: selected,
+        providerOverride: useProvider,
+        apiKeyOverride: useKey,
+        endpointOverride: useEndpoint,
+        setTemperature: false,
+      );
+      onProgress?.call(0, 1);
+      String result;
+      try {
+        result = await tagWith(useModel);
+      } on OpenRouterError catch (error) {
+        final fallback = tagFallbackModel;
+        if (!error.incompatibleModel ||
+            fallback == null ||
+            fallback == (useModel ?? model) ||
+            (useProvider ?? provider) != kOpenRouter ||
+            (useEndpoint?.trim().isNotEmpty ?? false)) {
+          rethrow;
+        }
+        result = await tagWith(fallback);
+      }
+      onProgress?.call(1, 1);
+      return result;
     }
     Future<String> digest(List<String> input) => askModel(
       instruction,
@@ -1246,6 +1294,7 @@ class OpenRouterTranslator implements Translator {
     AiProvider? providerOverride,
     String? apiKeyOverride,
     String? endpointOverride,
+    bool setTemperature = true,
   }) async {
     final activeProvider = providerOverride ?? provider;
     final activeModel =
@@ -1335,7 +1384,7 @@ class OpenRouterTranslator implements Translator {
                 })
                 ..body = jsonEncode({
                   'model': hasOverride ? activeModel : slot.model,
-                  'temperature': 0.1,
+                  if (setTemperature) 'temperature': 0.1,
                   'max_tokens': tokens,
                   'messages': [
                     {
@@ -1385,8 +1434,24 @@ class OpenRouterTranslator implements Translator {
           continue;
         }
         if (res.statusCode != 200) {
+          var detail = _errorText(
+            utf8.decode(res.bodyBytes, allowMalformed: true),
+            includeRawBody: false,
+          ).trim();
+          final unavailable = RegExp(
+            r'no endpoints found|not a valid model|model(?:\s+\S+){0,5}\s+(?:not found|not available|not supported|does not exist)|unsupported model',
+            caseSensitive: false,
+          ).hasMatch(detail);
+          for (final key in {activeKey, slot.apiKey}) {
+            if (key.isNotEmpty) detail = detail.replaceAll(key, '***');
+          }
+          detail = AppLog.sanitize(detail).replaceAll(RegExp(r'\s+'), ' ');
+          if (detail.length > 240) detail = '${detail.substring(0, 240)}…';
           throw OpenRouterError(
-            'Không thể rà nội dung (HTTP ${res.statusCode})',
+            'Không thể rà nội dung (HTTP ${res.statusCode})'
+            '${detail.isEmpty ? '' : ' · $detail'}',
+            incompatibleModel:
+                (res.statusCode == 400 || res.statusCode == 404) && unavailable,
           );
         }
         final decoded = jsonDecode(utf8.decode(res.bodyBytes));
@@ -1948,12 +2013,32 @@ class OpenRouterTranslator implements Translator {
     }
   }
 
-  static String _errorText(String body) {
+  static String _errorText(String body, {bool includeRawBody = true}) {
     try {
       final j = jsonDecode(body);
       final m = j is Map ? j['error'] : null;
-      if (m is Map && m['message'] != null) return '${m['message']}';
-    } catch (_) {}
+      if (m is Map) {
+        final message = m['message'] is String ? m['message'] as String : '';
+        final metadata = m['metadata'];
+        final raw = metadata is Map ? metadata['raw'] : null;
+        if (raw is String && raw.length < 8192 &&
+            (message.trim().isEmpty || message == 'Provider returned error')) {
+          try {
+            final upstream = jsonDecode(raw);
+            final error = upstream is Map ? upstream['error'] : null;
+            if (error is Map && error['message'] is String) {
+              return error['message'] as String;
+            }
+          } on FormatException {
+            // The upstream body may be HTML or plain text.
+          }
+        }
+        if (message.isNotEmpty) return message;
+      }
+    } on FormatException {
+      // Some compatible servers send an HTML error page.
+    }
+    if (!includeRawBody) return '';
     return body.length > 200 ? body.substring(0, 200) : body;
   }
 

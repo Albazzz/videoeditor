@@ -165,10 +165,6 @@ const String kPageScript = r'''
       setTimeout(function () { target.__vsubBgPausing = false; }, 120);
     }
   }, true);
-  document.addEventListener('seeked', function () {
-    try { draw(); } catch (e) {}
-  }, true);
-
   // On pages that feed the player through a blob, remember the playlist.
   var playlist = '', playlists = [];
   var frameId = Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -207,6 +203,8 @@ const String kPageScript = r'''
       cueElement = '';
       clearTrack();
       if (track) { track.mode = 'disabled'; track = null; trackVideo = null; }
+      fullscreen = false;
+      followFrames(null);
       shown = '';
       hide();
     }
@@ -309,6 +307,39 @@ const String kPageScript = r'''
 
   // ---- box drawn over the video ----
   var box = null, inner = null, main = null, orig = null, shown = '';
+  var frameVideo = null, frameTime = null, frameRequest = null, needFrame = false;
+  function followFrames(v) {
+    if (frameVideo === v) return;
+    if (frameVideo && frameRequest !== null && frameVideo.cancelVideoFrameCallback) {
+      frameVideo.cancelVideoFrameCallback(frameRequest);
+    }
+    frameVideo = v;
+    frameTime = null;
+    frameRequest = null;
+    needFrame = false;
+    if (!v || !v.requestVideoFrameCallback) return;
+    function presented(_, metadata) {
+      if (frameVideo !== v) return;
+      if (isFinite(metadata.mediaTime) &&
+          (!v.seeking || Math.abs(metadata.mediaTime - v.currentTime) < 0.3)) {
+        frameTime = metadata.mediaTime;
+        needFrame = false;
+      }
+      frameRequest = v.requestVideoFrameCallback(presented);
+    }
+    frameRequest = v.requestVideoFrameCallback(presented);
+  }
+  ['timeupdate', 'seeking', 'seeked', 'waiting', 'stalled', 'playing', 'pause',
+    'ratechange'].forEach(function (name) {
+    document.addEventListener(name, function (ev) {
+      if (!ev.target || ev.target.tagName !== 'VIDEO') return;
+      if (name === 'seeking' && ev.target === frameVideo) {
+        needFrame = needFrame || frameTime !== null;
+        frameTime = null;
+      }
+      try { draw(); } catch (e) {}
+    }, true);
+  });
   function ensureBox() {
     if (box) return box;
     box = document.createElement('div');
@@ -342,13 +373,17 @@ const String kPageScript = r'''
   }
   function hide() { if (box) box.style.display = 'none'; }
   function draw() {
-    if (!cues.length) return hide();
+    if (!cues.length) { followFrames(null); return hide(); }
     var v = cueElement ? elementById(cueElement) : pick();
     if (v && cueSource && srcOf(v) !== cueSource) {
       clearTrack();
+      followFrames(null);
       return hide();
     }
-    var c = v ? cueAt(v.currentTime || 0) : null;
+    followFrames(v);
+    var c = v && !v.seeking && !needFrame
+        ? cueAt(frameTime === null ? (v.currentTime || 0) : frameTime)
+        : null;
     if (!v || !c || fullscreen) return hide();
     var r = v.getBoundingClientRect();
     if (r.width < 60 || r.height < 40 || r.bottom < 0 || r.top > innerHeight) {
@@ -470,6 +505,7 @@ const String kPageScript = r'''
         cues = [];
         cueSource = ''; cueElement = '';
         clearTrack();
+        followFrames(null);
         shown = '';
         hide();
       } else if (d.__vsub === 'frame') {
@@ -614,6 +650,51 @@ const String kPageScript = r'''
   }
   document.addEventListener('DOMContentLoaded', inline);
 
+  var pageDescription = '', metadataAt = 0, metadataUrl = '';
+  function describePage() {
+    var now = Date.now();
+    if (metadataUrl === location.href && now - metadataAt < 3000) {
+      return pageDescription;
+    }
+    metadataAt = now;
+    metadataUrl = location.href;
+    var credits = [], notes = [];
+    function addName(name) {
+      if (typeof name !== 'string') return;
+      name = name.trim();
+      if (name && name.length <= 80 && !/[<>\/\n\r]/.test(name) && credits.indexOf(name) < 0) {
+        credits.push(name);
+      }
+    }
+    function actors(data) {
+      if (!data) return;
+      if (Array.isArray(data)) return data.slice(0, 40).forEach(actors);
+      if (Array.isArray(data['@graph'])) data['@graph'].slice(0, 40).forEach(actors);
+      if (data.actor) {
+        [].concat(data.actor).slice(0, 20).forEach(function (credit) {
+          addName(typeof credit === 'string' ? credit : (credit && credit.name));
+        });
+      }
+    }
+    try {
+      document.querySelectorAll('meta[property="video:actor"]').forEach(function (m) {
+        addName(m.content);
+      });
+      Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0, 12)
+        .forEach(function (s) {
+          try {
+            if (s.textContent.length <= 150000) actors(JSON.parse(s.textContent));
+          } catch (e) {}
+        });
+      document.querySelectorAll('meta[property="og:description"],meta[name="description"],meta[name="keywords"]').forEach(function (m) {
+        if (m.content && notes.indexOf(m.content) < 0) notes.push(m.content);
+      });
+    } catch (e) {}
+    pageDescription = (credits.length ? 'Diễn viên: ' + credits.slice(0, 12).join(', ') + '\n' : '') +
+        notes.join(' ');
+    return (pageDescription = pageDescription.slice(0, 1200));
+  }
+
   setInterval(function () {
     inline();
     if (!window.flutter_inappwebview) return;
@@ -637,11 +718,7 @@ const String kPageScript = r'''
         dur: isFinite(v.duration) ? v.duration : 0,
         page: location.href,
         ua: navigator.userAgent,
-        description: (function(){
-          try {
-            return Array.from(document.querySelectorAll('meta[property="og:description"],meta[name="description"],meta[name="keywords"],meta[property="video:actor"]')).map(function(m){return m.content;}).join(' ').slice(0,1200);
-          } catch(e) {return '';}
-        })(),
+        description: describePage(),
         n: (!cueSource || cueSource === src) && (!cueElement || cueElement === elementId(v)) ? cues.length : 0,
         area: Math.round(w * h),
         muted: !!v.muted
