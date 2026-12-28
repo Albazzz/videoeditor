@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -166,6 +168,7 @@ void progressTests() {
     'session waits for full audio, summarizes with summary model, pauses for approval, and translates only after approve',
     () async {
       SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
       OpenRouterTranslator.resetRateLimits();
       await appSettings.load();
       final root = await Directory.systemTemp.createTemp('plan_approval_');
@@ -237,13 +240,52 @@ void progressTests() {
       )..duration = 100;
       addTearDown(() async {
         s.dispose();
-        await root.delete(recursive: true);
+        await s.closeAudio();
+        try {
+          if (await root.exists()) await root.delete(recursive: true);
+        } on FileSystemException {
+          // Best-effort temp cleanup.
+        }
       });
 
-      await s.start(0);
-      for (var i = 0; i < 500 && !s.awaitingApproval; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+      Future<void> waitFor(bool Function() done, String label) async {
+        if (done()) return;
+        final finished = Completer<void>();
+        void check() {
+          if (!finished.isCompleted && (done() || s.error != null)) {
+            finished.complete();
+          }
+        }
+
+        s.addListener(check);
+        final timer = Timer.periodic(
+          const Duration(milliseconds: 20),
+          (_) => check(),
+        );
+        try {
+          await finished.future.timeout(
+            const Duration(seconds: 20),
+            onTimeout: () {},
+          );
+        } finally {
+          timer.cancel();
+          s.removeListener(check);
+        }
+        expect(
+          done(),
+          isTrue,
+          reason:
+              '$label (activity=${s.activity}, awaitingApproval=${s.awaitingApproval}, '
+              'status=${s.status}, error=${s.error}, summaryNote=${s.summaryNote}, '
+              'requests=${requests.length})',
+        );
       }
+
+      await s.start(0);
+      await waitFor(
+        () => s.awaitingApproval && s.activity == SessionActivity.awaitingApproval,
+        'awaiting context approval',
+      );
 
       expect(s.awaitingApproval, isTrue);
       expect(s.activity, SessionActivity.awaitingApproval);
@@ -256,9 +298,10 @@ void progressTests() {
       expect(s.cues.single.text, 'Hello there');
 
       s.approveContext('An là chị, Bình là em');
-      for (var i = 0; i < 500 && s.activity != SessionActivity.done; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await waitFor(
+        () => s.activity == SessionActivity.done,
+        'finishing translation after approval',
+      );
 
       expect(s.awaitingApproval, isFalse);
       expect(s.activity, SessionActivity.done);

@@ -430,9 +430,9 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       if (_disposed || stopped) return;
       summaryNote = 'Chưa tóm tắt được: $e';
     } finally {
-      if (exec.owns) await exec.summarizer.dispose();
       _writingContext = false;
       if (!_disposed && !stopped) notifyListeners();
+      if (exec.owns) await exec.summarizer.dispose();
     }
   }
 
@@ -617,15 +617,17 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
       cueRevision++;
       awaitingApproval = true;
       _elapsed.stop();
+      _writingContext = false;
       _set('Đã tóm tắt lại — chờ duyệt để bắt đầu dịch');
     } catch (e) {
       if (_disposed || stopped) return;
       summaryNote = 'Chưa tóm tắt lại được: $e';
+      _writingContext = false;
       _set('Chưa tóm tắt lại được — vẫn chờ duyệt');
     } finally {
-      if (exec.owns) await exec.summarizer.dispose();
       _writingContext = false;
       if (!_disposed && !stopped) notifyListeners();
+      if (exec.owns) await exec.summarizer.dispose();
     }
   }
 
@@ -690,6 +692,7 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
         if (_requireApproval) {
           awaitingApproval = true;
           _elapsed.stop();
+          _writingContext = false;
           _set('Đã tóm tắt xong — chờ bạn duyệt bối cảnh để dịch');
         } else {
           readyToTranslate = true;
@@ -707,18 +710,19 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           _elapsed.stop();
           summaryNote =
               'Chưa tóm tắt được tự động ($e). Bạn có thể sửa/tóm tắt lại hoặc bấm Duyệt để dịch ngay.';
+          _writingContext = false;
           _set('Chưa tóm tắt được — chờ bạn duyệt để dịch');
         } else {
           readyToTranslate = true;
           AppLog.i('dịch', 'Chưa soạn được bối cảnh, tiếp tục dịch câu');
         }
       } finally {
-        if (exec.owns) await exec.summarizer.dispose();
         _writingContext = false;
         if (!_disposed && !stopped) {
           if (readyToTranslate) _retranslate();
           notifyListeners();
         }
+        if (exec.owns) await exec.summarizer.dispose();
       }
     }());
   }
