@@ -694,6 +694,7 @@ const String kPageScript = r'''
         notes.join(' ');
     return (pageDescription = pageDescription.slice(0, 1200));
   }
+  window.__vsubDescribePage = describePage;
 
   setInterval(function () {
     inline();

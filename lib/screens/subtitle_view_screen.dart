@@ -642,6 +642,8 @@ class _SubtitleViewState extends State<SubtitleViewScreen> {
           }
         },
       );
+    } else {
+      enqueueImportedFilmMetadata(latest.id);
     }
     if (mounted) {
       toast(

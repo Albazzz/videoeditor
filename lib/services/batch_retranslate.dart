@@ -9,6 +9,7 @@ import 'ai_work.dart';
 import 'app_log.dart';
 import 'app_settings.dart';
 import 'ai_metadata.dart';
+import 'bookmarks.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_revision.dart';
 import 'subtitle_store.dart';
@@ -36,6 +37,8 @@ class _BatchTask {
   OpenRouterTranslator? summarizer;
 }
 
+typedef _MetadataProgress = void Function(String? title, int done, int total);
+
 /// "Dịch lại" for several saved subtitles at once, one film after another:
 /// keeps the recognized lines and the audio, summarizes first when a film
 /// has no summary yet (or when asked to redo every summary), then
@@ -52,10 +55,17 @@ class BatchRetranslate {
   static final metadataWork = ValueNotifier<Map<String, MetadataWork>>(
     const {},
   );
+  static final _metadataRetries = <String, VoidCallback>{};
+  static final _completedMetadata = <(String, String), FilmSummaryMetadata>{};
+
+  static bool canRetryMetadata(String id) => _metadataRetries.containsKey(id);
+
+  static void retryMetadata(String id) => _metadataRetries[id]?.call();
 
   static void dismissMetadataError(String id) {
     if (metadataWork.value[id]?.error == null) return;
     metadataWork.value = Map.unmodifiable({...metadataWork.value}..remove(id));
+    _metadataRetries.remove(id);
   }
 
   static void _hideProgress(String id) {
@@ -67,6 +77,7 @@ class BatchRetranslate {
     final task = _queued.remove(id);
     if (task == null) return;
     task.cancelled = true;
+    _metadataRetries.remove(id);
     _hideProgress(id);
     pending.value = _queued.length;
     if (task.translating) {
@@ -101,6 +112,37 @@ class BatchRetranslate {
     BatchSummarizerFactory? createSummarizer,
     RevisionTranslatorFactory? createTranslator,
     void Function(String videoId, String? error)? onFilmDone,
+  }) => _enqueue(
+    ids,
+    resummarize: resummarize,
+    metadataOnly: metadataOnly,
+    requireSummary: requireSummary,
+    replaceExisting: replaceExisting,
+    importedFile: importedFile,
+    replaceTags: replaceTags,
+    tagsOnly: tagsOnly,
+    overwriteUserTitle: overwriteUserTitle,
+    titles: titles,
+    createSummarizer: createSummarizer,
+    createTranslator: createTranslator,
+    onFilmDone: onFilmDone,
+  );
+
+  static int _enqueue(
+    List<String> ids, {
+    bool resummarize = false,
+    bool metadataOnly = false,
+    bool requireSummary = true,
+    bool replaceExisting = false,
+    bool importedFile = false,
+    bool replaceTags = false,
+    bool tagsOnly = false,
+    bool overwriteUserTitle = false,
+    Map<String, String> titles = const {},
+    BatchSummarizerFactory? createSummarizer,
+    RevisionTranslatorFactory? createTranslator,
+    void Function(String videoId, String? error)? onFilmDone,
+    Future<String?> Function(_BatchTask, _MetadataProgress)? automaticMetadata,
   }) {
     final fresh = <String, _BatchTask>{};
     for (final id in ids.toSet()) {
@@ -158,7 +200,9 @@ class BatchRetranslate {
         try {
           if (!task.cancelled) {
             progress(null, 0, 0);
-            error = batchConfigurationError == null
+            error = automaticMetadata != null
+                ? await automaticMetadata(task, progress)
+                : batchConfigurationError == null
                 ? await _one(
                     id,
                     task: task,
@@ -208,6 +252,7 @@ class BatchRetranslate {
               );
             }
             metadataWork.value = Map.unmodifiable(next);
+            if (error == null) _metadataRetries.remove(id);
           }
         }
         if (task.cancelled) error = 'đã dừng';
@@ -224,6 +269,285 @@ class BatchRetranslate {
       });
     }
     return fresh.length;
+  }
+
+  /// Queues titles and tags independently of subtitle translation and context.
+  /// [bookmark] is supplied only for an explicit save of a web page.
+  static bool enqueueAutomaticMetadata(
+    String id, {
+    Bookmark? bookmark,
+    String title = '',
+    String description = '',
+    bool refreshPerformers = false,
+  }) {
+    if (_queued.containsKey(id)) return false;
+    final epoch = SubtitleStore.epochOf(id);
+    void retry() => enqueueAutomaticMetadata(
+      id,
+      bookmark: bookmark,
+      title: title,
+      description: description,
+      refreshPerformers: refreshPerformers,
+    );
+    _metadataRetries[id] = retry;
+    return _enqueue(
+          [id],
+          metadataOnly: true,
+          titles: {if (title.isNotEmpty) id: title},
+          automaticMetadata: (task, progress) async {
+            bool obsolete() =>
+                task.cancelled || SubtitleStore.epochOf(id) != epoch;
+            final live = ActiveWork.find(id);
+            final localVideo = bookmark == null && id.startsWith('file:')
+                ? VideoItem(File(id.substring(5)), false)
+                : null;
+            final saved = bookmark != null
+                ? null
+                : localVideo == null
+                ? await SubtitleStore.load(id)
+                : await VideoLibrary.loadSubtitleState(localVideo);
+            if (obsolete() ||
+                (bookmark == null &&
+                    saved == null &&
+                    live == null &&
+                    localVideo == null)) {
+              return null;
+            }
+            final preferredTitle = bookmark?.originalTitle.isNotEmpty == true
+                ? bookmark!.originalTitle
+                : title;
+            final input = preferredTitle.trim().isNotEmpty
+                ? preferredTitle.trim()
+                : (saved?.pageTitle.isNotEmpty == true
+                      ? saved!.pageTitle
+                      : saved?.title ?? live?.title ?? localVideo?.name ?? '');
+            final page =
+                bookmark?.url ?? saved?.page ?? live?.saver?.page ?? '';
+            if (input.isEmpty ||
+                input == page ||
+                input == Uri.tryParse(page)?.host) {
+              return null;
+            }
+            final preferredDescription =
+                bookmark?.description.isNotEmpty == true
+                ? bookmark!.description
+                : description;
+            final sourceDescription = preferredDescription.isNotEmpty
+                ? preferredDescription
+                : (saved?.pageDescription.isNotEmpty == true
+                      ? saved!.pageDescription
+                      : live?.session.filmDescription ?? '');
+            if (bookmark != null &&
+                !(await Bookmarks.load()).any(
+                  (b) =>
+                      Bookmarks.key(b.url) == Bookmarks.key(page) &&
+                      b.added.millisecondsSinceEpoch ==
+                          bookmark.added.millisecondsSinceEpoch,
+                )) {
+              return null;
+            }
+            if (obsolete()) return null;
+            final cacheKey = (
+              page.startsWith('http') && bookmark != null
+                  ? Bookmarks.key(page)
+                  : id,
+              titleKey(input),
+            );
+            final fromBookmark = page.startsWith('http')
+                ? _completedMetadata[(Bookmarks.key(page), cacheKey.$2)]
+                : null;
+            var meta = refreshPerformers
+                ? null
+                : _completedMetadata[cacheKey] ??
+                      (fromBookmark?.creditedPerformers.isNotEmpty == true ||
+                              sourceDescription.isEmpty
+                          ? fromBookmark
+                          : null);
+            final errors = <String>[];
+            if (meta == null) {
+              final tagAi = Translator.createSummarizer(
+                videoId: id,
+                work: AiWork.tags,
+              );
+              final titleAi =
+                  refreshPerformers ||
+                      (saved?.userTitled ?? bookmark?.userTitled ?? false)
+                  ? null
+                  : Translator.createSummarizer(
+                      videoId: id,
+                      work: AiWork.title,
+                    );
+              try {
+                var done = 0;
+                final total =
+                    (tagAi == null ? 0 : 1) + (titleAi == null ? 0 : 1);
+                progress(input, done, total);
+                Future<T?> request<T>(
+                  String label,
+                  OpenRouterTranslator ai,
+                  Future<T> Function() run,
+                ) async {
+                  try {
+                    return await _runMetadataRequest(id, task, ai, run);
+                  } catch (e) {
+                    errors.add(
+                      '$label — ${e is OpenRouterError ? e.message : e}',
+                    );
+                    return null;
+                  } finally {
+                    progress(input, ++done, total);
+                  }
+                }
+
+                final needsTitle =
+                    !refreshPerformers &&
+                    !(saved?.userTitled ?? bookmark?.userTitled ?? false);
+                if (tagAi == null) errors.add('Chưa có key AI cho tag');
+                if (titleAi == null && needsTitle) {
+                  errors.add('Chưa có key AI cho tiêu đề');
+                }
+                final tagOutput = tagAi == null
+                    ? ''
+                    : await request(
+                            'Tag',
+                            tagAi,
+                            () => tagAi.summarize(input, sourceDescription, [
+                              for (final cue in saved?.cues ?? const <Cue>[])
+                                cue.source.isNotEmpty ? cue.source : cue.text,
+                            ], promptOverride: kTagPrompt),
+                          ) ??
+                          '';
+                if (obsolete()) return null;
+                final tagMeta = parseFilmSummaryMetadata(
+                  tagOutput,
+                  fallbackTitle: input,
+                  description: sourceDescription,
+                );
+                final titleMeta = titleAi == null
+                    ? null
+                    : await request(
+                        'Tiêu đề',
+                        titleAi,
+                        () => titleAi.translateFilmTitleMetadata(
+                          input,
+                          description: sourceDescription,
+                        ),
+                      );
+                if (obsolete()) return null;
+                final performers = {
+                  ...tagMeta.creditedPerformers,
+                  ...?titleMeta?.creditedPerformers,
+                };
+                meta = parseFilmSummaryMetadata(
+                  [
+                    if (titleMeta?.suggestedTitle.isNotEmpty == true)
+                      'Tiêu đề: ${titleMeta!.suggestedTitle}',
+                    if (performers.isNotEmpty)
+                      'Diễn viên: ${performers.join(', ')}',
+                    tagOutput,
+                  ].join('\n'),
+                  fallbackTitle: input,
+                  description: sourceDescription,
+                );
+                if (tagOutput.isNotEmpty && !tagMeta.hasTagFields) {
+                  errors.add('AI thiếu các trường tag');
+                }
+                if (titleMeta != null && titleMeta.suggestedTitle.isEmpty) {
+                  errors.add('AI trả tiêu đề trống');
+                }
+              } finally {
+                await tagAi?.dispose();
+                await titleAi?.dispose();
+              }
+            }
+            if (obsolete()) return null;
+            final tags = refreshPerformers
+                ? meta.creditedPerformers
+                      .where(appSettings.isSharedTagVisible)
+                      .toList()
+                : meta.suggestedTags
+                      .where(appSettings.isSharedTagVisible)
+                      .toList();
+            final titleOut = refreshPerformers ? '' : meta.suggestedTitle;
+            if (localVideo != null) {
+              await VideoLibrary.updateFilmMetadata(
+                localVideo,
+                titleOut,
+                tags,
+                isCancelled: obsolete,
+              );
+              if (!obsolete()) {
+                live?.session.mergeFilmMetadata(titleOut, tags);
+              }
+            } else if (bookmark == null) {
+              final saver = ActiveWork.find(id)?.saver ?? live?.saver;
+              if (saver != null) {
+                await saver.updateFilmMetadata(
+                  titleOut,
+                  tags,
+                  isCancelled: obsolete,
+                );
+              } else {
+                await SubtitleStore.updateFilmMetadata(
+                  id,
+                  titleOut,
+                  tags,
+                  ifEpoch: epoch,
+                  isCancelled: obsolete,
+                );
+              }
+            }
+            if (!obsolete() && page.startsWith('http')) {
+              await Bookmarks.applyAiMetadata(
+                page,
+                suggestedTitle: titleOut,
+                suggestedTags: tags,
+                ifAdded: bookmark?.added,
+                isCancelled: obsolete,
+              );
+            }
+            if (!obsolete() && !refreshPerformers && errors.isEmpty) {
+              _completedMetadata[cacheKey] = meta;
+              if (_completedMetadata.length > 200) {
+                _completedMetadata.remove(_completedMetadata.keys.first);
+              }
+            }
+            return errors.isEmpty ? null : errors.join(' · ');
+          },
+        ) >
+        0;
+  }
+
+  static Future<T> _runMetadataRequest<T>(
+    String id,
+    _BatchTask task,
+    OpenRouterTranslator client,
+    Future<T> Function() request,
+  ) async {
+    task.summarizer = client;
+    client.onRequestState = (model, retryAt) {
+      final current = metadataWork.value[id];
+      if (task.cancelled || current == null) return;
+      metadataWork.value = Map.unmodifiable({
+        ...metadataWork.value,
+        id: (
+          title: current.title,
+          metadataOnly: true,
+          tagsOnly: current.tagsOnly,
+          running: true,
+          done: current.done,
+          total: current.total,
+          error: null,
+          model: model,
+          retryAt: retryAt,
+        ),
+      });
+    };
+    try {
+      return await request();
+    } finally {
+      task.summarizer = null;
+    }
   }
 
   /// Queues [ids] to regenerate AI title, tags, and film context without
@@ -404,6 +728,16 @@ class BatchRetranslate {
                     : context,
                 tags: meta.tagsFor(saved.tags, replace: replaceTags),
               );
+              if (!tagsOnly &&
+                  !saved.userTitled &&
+                  meta.suggestedTitle.isNotEmpty) {
+                await VideoLibrary.updateFilmMetadata(
+                  item,
+                  meta.suggestedTitle,
+                  const [],
+                  isCancelled: () => task.cancelled,
+                );
+              }
               await saveAiMetadata(
                 id,
                 meta,

@@ -271,6 +271,20 @@ class _MetadataRow extends StatelessWidget {
               onPressed: () => unawaited(BatchRetranslate.cancel(id)),
               child: const Text('Dừng'),
             )
+          : BatchRetranslate.canRetryMetadata(id)
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Thử lại',
+                  onPressed: () => BatchRetranslate.retryMetadata(id),
+                  icon: const Icon(Icons.refresh),
+                ),
+                _removeProgress(
+                  () => BatchRetranslate.dismissMetadataError(id),
+                ),
+              ],
+            )
           : _removeProgress(() => BatchRetranslate.dismissMetadataError(id)),
     );
   }

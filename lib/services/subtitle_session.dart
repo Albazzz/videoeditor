@@ -295,14 +295,10 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     bool replaceTags = false,
   }) {
     filmContext = meta.filmContext;
-    if (meta.suggestedTitle.isNotEmpty) {
-      suggestedTitle = meta.suggestedTitle;
-    }
-    tags = normalizeFilmTags(
-      withoutExcludedFilmTags(
-        meta.tagsFor(tags, replace: replaceTags),
-        excludedTagKeys,
-      ),
+    mergeFilmMetadata(
+      meta.suggestedTitle,
+      meta.tagsFor(tags, replace: replaceTags),
+      replaceTags: true,
     );
     lastSummaryAt = DateTime.now();
     lastSummaryMinutes = recognizedSpeechMinutes;
@@ -319,13 +315,31 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _applySummaryOutput(String raw) {
+  void mergeFilmMetadata(
+    String title,
+    List<String> values, {
+    bool replaceTags = false,
+  }) {
+    if (title.isNotEmpty) suggestedTitle = title;
+    tags = normalizeFilmTags(
+      withoutExcludedFilmTags(
+        replaceTags ? values : mergeFilmTags(tags, values),
+        excludedTagKeys,
+      ),
+    );
+  }
+
+  bool managesFilmMetadata = false;
+
+  void _applySummaryOutput(String raw, {bool contextOnly = false}) {
     final meta = parseFilmSummaryMetadata(
       raw,
       fallbackTitle: audioTitle,
       description: filmDescription,
     );
-    applySummaryMetadata(meta);
+    applySummaryMetadata(
+      contextOnly ? FilmSummaryMetadata(filmContext: meta.filmContext) : meta,
+    );
   }
 
   bool _planning = false, _writingContext = false;
@@ -660,11 +674,11 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           apiKeyOverride: exec.apiKey,
           endpointOverride: exec.endpoint,
           promptOverride: exec.prompt,
-          includeMetadata: true,
+          includeMetadata: !managesFilmMetadata,
         );
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
-        _applySummaryOutput(text);
+        _applySummaryOutput(text, contextOnly: managesFilmMetadata);
         summaryModelUsed = exec.model;
         cueRevision++;
         _summedEarly = !finalPass && _requireApproval;

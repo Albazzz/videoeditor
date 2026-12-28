@@ -79,17 +79,22 @@ Future<void> showGroupedActions(
   GroupedSheetHeader? header,
   List<GroupedPrimaryAction> primary = const [],
   required List<GroupedActionSection> groups,
+  VoidCallback? onDismissed,
 }) async {
   final nonEmptyGroups = [
     for (final g in groups)
       if (g.items.isNotEmpty) g,
   ];
-  if (primary.isEmpty && nonEmptyGroups.isEmpty) return;
+  if (primary.isEmpty && nonEmptyGroups.isEmpty) {
+    onDismissed?.call();
+    return;
+  }
 
   final FutureOr<void> Function()? chosen;
   if (_useDesktopDialog(context)) {
     chosen = await showDialog<FutureOr<void> Function()>(
       context: context,
+      requestFocus: false,
       builder: (ctx) => Dialog(
         insetPadding: const EdgeInsets.all(20),
         clipBehavior: Clip.antiAlias,
@@ -110,6 +115,7 @@ Future<void> showGroupedActions(
   } else {
     chosen = await showModalBottomSheet<FutureOr<void> Function()>(
       context: context,
+      requestFocus: false,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) => SafeArea(
@@ -128,6 +134,7 @@ Future<void> showGroupedActions(
     );
   }
 
+  onDismissed?.call();
   if (chosen != null) {
     await chosen();
   }
@@ -152,6 +159,7 @@ class _GroupedActionsBody extends StatelessWidget {
     final colors = theme.colorScheme;
 
     return SingleChildScrollView(
+      primary: false,
       padding: EdgeInsets.fromLTRB(16, isDialog ? 12 : 4, 16, 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,

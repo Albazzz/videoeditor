@@ -24,6 +24,8 @@ class Bookmark {
     this.tags = const [],
     this.excludedTagKeys = const {},
     this.userTitled = false,
+    this.originalTitle = '',
+    this.description = '',
     this.rating = 0,
   });
 
@@ -34,6 +36,7 @@ class Bookmark {
   final List<String> tags;
   final Set<String> excludedTagKeys;
   final bool userTitled;
+  final String originalTitle, description;
   final int rating;
 
   /// File name of a small picture of the page (in [Bookmarks.thumbDir]),
@@ -57,6 +60,8 @@ class Bookmark {
     tags: tags ?? this.tags,
     excludedTagKeys: excludedTagKeys ?? this.excludedTagKeys,
     userTitled: userTitled ?? this.userTitled,
+    originalTitle: originalTitle,
+    description: description,
     rating: normalizeFilmRating(rating ?? this.rating),
     added: added,
   );
@@ -83,6 +88,8 @@ class Bookmark {
     if (tags.isNotEmpty) 'tags': tags,
     if (excludedTagKeys.isNotEmpty) 'excludedTagKeys': excludedTagKeys.toList(),
     if (userTitled) 'userTitled': true,
+    if (originalTitle.isNotEmpty) 'originalTitle': originalTitle,
+    if (description.isNotEmpty) 'description': description,
     if (rating > 0) 'rating': rating,
   };
 
@@ -100,6 +107,8 @@ class Bookmark {
         for (final key in (j['excludedTagKeys'] as List? ?? const [])) '$key',
       },
       userTitled: j['userTitled'] == true,
+      originalTitle: j['originalTitle'] as String? ?? '',
+      description: j['description'] as String? ?? '',
       rating: normalizeFilmRating((j['rating'] as num?)?.toInt()),
       added: DateTime.fromMillisecondsSinceEpoch((j['added'] as int?) ?? 0),
     );
@@ -341,6 +350,9 @@ class Bookmarks {
     String folder = '',
     String thumb = '',
     bool onlyIfMissing = false,
+    bool userTitled = false,
+    String originalTitle = '',
+    String description = '',
   }) => _change((prefs) async {
     final all = await load();
     if (onlyIfMissing) {
@@ -355,6 +367,9 @@ class Bookmarks {
       added: DateTime.now(),
       folder: known ? folder : '',
       thumb: thumb,
+      userTitled: userTitled,
+      originalTitle: originalTitle,
+      description: description,
     );
     await _write([bookmark, ...all]);
     if (!onlyIfMissing) {
@@ -473,13 +488,21 @@ class Bookmarks {
     List<String> suggestedTags = const [],
     bool replaceTags = false,
     bool overwriteUserTitle = false,
+    DateTime? ifAdded,
+    bool Function()? isCancelled,
   }) => _change((_) async {
     final k = key(pageUrl);
     if (k.isEmpty) return;
     final all = await load();
+    if (isCancelled?.call() ?? false) return;
     var touched = false;
     for (var i = 0; i < all.length; i++) {
-      if (key(all[i].url) != k) continue;
+      if (key(all[i].url) != k ||
+          (ifAdded != null &&
+              all[i].added.millisecondsSinceEpoch !=
+                  ifAdded.millisecondsSinceEpoch)) {
+        continue;
+      }
       final cleanTitle = suggestedTitle.trim();
       final canSetTitle =
           cleanTitle.isNotEmpty && (!all[i].userTitled || overwriteUserTitle);

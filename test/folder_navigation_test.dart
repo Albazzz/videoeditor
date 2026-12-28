@@ -455,6 +455,14 @@ void main() {
         .position;
     final before = position().pixels;
     expect(before, greaterThan(0));
+    await tester.tap(find.byTooltip('Thêm').hitTestable().first);
+    await settleFiles(tester);
+    expect(find.text('Bổ sung tag diễn viên'), findsOneWidget);
+    expect(position().pixels, closeTo(before, 1));
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    nav.pop();
+    await settleFiles(tester);
+    expect(position().pixels, closeTo(before, 1));
     await tester.tap(
       find
           .ancestor(

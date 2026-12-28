@@ -851,8 +851,10 @@ class _TagFilterSheetState extends State<TagFilterSheet> {
       ],
       if (codes.isNotEmpty || other.isNotEmpty) ...[
         heading('Tag chung'),
+        if (codes.isNotEmpty) heading('Mã phim'),
         for (var start = 0; start < codes.length; start += 3)
           _codes(codes, start),
+        if (other.isNotEmpty) heading('Tên diễn viên và tag khác'),
         for (final tag in other) _tile(tag),
       ],
     ];

@@ -179,20 +179,29 @@ class _LocalList extends StatefulWidget {
 
 class _LocalListState extends State<_LocalList> {
   List<VideoItem>? _items;
-  final _itemMetaCache = <String, Future<(MediaInfo?, FileStat, bool)>>{};
+  final _itemMetaCache =
+      <String, Future<(MediaInfo?, FileStat, bool, String)>>{};
 
-  Future<(MediaInfo?, FileStat, bool)> _metaFor(VideoItem item) =>
+  Future<(MediaInfo?, FileStat, bool, String)> _metaFor(VideoItem item) =>
       _itemMetaCache[item.file.path] ??= (
         LocalMediaCache.info(item.file),
         item.file.stat(),
         item.srtFile.exists(),
+        VideoLibrary.filmMetadata(item).then((meta) => meta.title),
       ).wait;
 
   @override
   void initState() {
     super.initState();
+    VideoLibrary.metadataChanges.addListener(reload);
     reload();
     CloudUploads.instance.load();
+  }
+
+  @override
+  void dispose() {
+    VideoLibrary.metadataChanges.removeListener(reload);
+    super.dispose();
   }
 
   Future<void> reload() async {
@@ -206,10 +215,12 @@ class _LocalListState extends State<_LocalList> {
   String _key(VideoItem item) => 'file:${item.file.absolute.path}';
 
   Future<void> _play(VideoItem item) async {
+    final meta = await VideoLibrary.filmMetadata(item);
+    if (!mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => PlayerScreen(title: item.name, item: item),
+        builder: (_) => PlayerScreen(title: meta.title, item: item),
       ),
     );
     // Exporting may have added a file.
@@ -263,6 +274,8 @@ class _LocalListState extends State<_LocalList> {
           toast(context, 'Đã tạo xong bối cảnh cho ${item.name}');
         },
       );
+    } else {
+      enqueueImportedFilmMetadata(_key(item));
     }
     if (mounted) {
       toast(
@@ -469,7 +482,7 @@ class _LocalListState extends State<_LocalList> {
                 final info = snap.data?.$1;
                 final size = snap.data?.$2.size ?? 0;
                 return VideoTile(
-                  title: item.name,
+                  title: snap.data?.$4 ?? item.name,
                   thumbnail: LocalMediaCache.thumbnail(item.file),
                   details: [
                     if (info != null && info.duration > 0)

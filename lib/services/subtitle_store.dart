@@ -1012,6 +1012,31 @@ class SubtitleStore {
     }
   });
 
+  static Future<void> updateFilmMetadata(
+    String id,
+    String title,
+    List<String> tags, {
+    int? ifEpoch,
+    bool Function()? isCancelled,
+  }) => _serial(id, () async {
+    final current = await load(id);
+    if (current == null ||
+        (ifEpoch != null && ifEpoch != epochOf(id)) ||
+        (isCancelled?.call() ?? false)) {
+      return;
+    }
+    final next = current.withSummary(
+      FilmSummaryMetadata(
+        filmContext: current.filmContext,
+        suggestedTitle: title,
+        suggestedTags: tags,
+      ),
+    );
+    if (current.title != next.title || !listEquals(current.tags, next.tags)) {
+      await _saveEntry(next);
+    }
+  });
+
   static Future<void> _saveEntry(SavedSubs subs) async {
     final file = await _file(subs.id);
     final tmp = File('${file.path}.${pid}_${_tmpCounter++}.tmp');
@@ -1454,6 +1479,27 @@ class SessionSaver {
       await SubtitleStore.updateTags(id, transform, ifEpoch: _epoch);
       if (SubtitleStore.epochOf(id) == _epoch) {
         session.editTags(transform(session.tags));
+      }
+    });
+    _pending = saving.catchError((Object _) {});
+    return saving;
+  }
+
+  Future<void> updateFilmMetadata(
+    String title,
+    List<String> tags, {
+    required bool Function() isCancelled,
+  }) {
+    final saving = _pending.then((_) async {
+      await SubtitleStore.updateFilmMetadata(
+        id,
+        title,
+        tags,
+        ifEpoch: _epoch,
+        isCancelled: isCancelled,
+      );
+      if (!isCancelled() && SubtitleStore.epochOf(id) == _epoch) {
+        session.mergeFilmMetadata(title, tags);
       }
     });
     _pending = saving.catchError((Object _) {});

@@ -242,7 +242,7 @@ String _stripWrappingDecorations(String value) => value
     .trim();
 
 final _actorLine = RegExp(
-  r'^(?:diễn[^\S\r\n]*viên|actors?|cast)[^\S\r\n]*[:：][^\S\r\n]*(.*)$',
+  r'^\s*(?:diễn[^\S\r\n]*viên|actors?|cast|performers?|出演者|主演|演员|演員)[^\S\r\n]*[:：][^\S\r\n]*([^\r\n]*)$',
   caseSensitive: false,
   multiLine: true,
 );
@@ -250,7 +250,24 @@ final _actorLine = RegExp(
 Iterable<String> _actorNames(String value) => value
     .split(RegExp(r'[,;|•、，]+'))
     .map(_stripWrappingDecorations)
-    .where((name) => name.length <= 80 && !name.contains(RegExp(r'[/<>:\d]')));
+    .where(
+      (name) =>
+          name.isNotEmpty &&
+          name.length <= 80 &&
+          !name.contains(RegExp(r'[/<>:]')) &&
+          !const {
+            'none',
+            'unknown',
+            'n/a',
+            'không rõ',
+            'không có',
+          }.contains(name.toLowerCase()),
+    );
+
+String _performerEvidenceKey(String text) => text.toLowerCase().replaceAll(
+  RegExp(r"[\s\p{P}\p{Z}]+", unicode: true),
+  '',
+);
 
 /// Parses AI summary output into clean [filmContext] (3 sections 1..3),
 /// [suggestedTitle], and [suggestedTags]. If the model output does not contain
@@ -267,8 +284,12 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
   if (trimmed.isEmpty) {
     return FilmSummaryMetadata(
       filmContext: '',
-      suggestedTags: mergeFilmTags(extractMovieCodes(fallbackTitle), credits),
-      tagged: false,
+      suggestedTags: mergeFilmTags(
+        extractMovieCodes(fallbackTitle),
+        credits,
+      ).where(appSettings.isSharedTagVisible).toList(),
+      tagged: credits.any(appSettings.isSharedTagVisible),
+      creditedPerformers: credits,
     );
   }
   String title = '';
@@ -316,7 +337,7 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
       continue;
     }
     final actorsMatch = _actorLine.firstMatch(cleanLine);
-    if (actorsMatch != null && contextLines.every(_isSummaryFenceOrBlank)) {
+    if (actorsMatch != null) {
       sawHeaderField = true;
       hasTagFields = true;
       actors.addAll(_actorNames(actorsMatch[1]!));
@@ -354,14 +375,14 @@ FilmSummaryMetadata parseFilmSummaryMetadata(
     RegExp(r'\s+'),
     ' ',
   );
+  final compactEvidence = _performerEvidenceKey(evidence);
   final allowed = {for (final genre in aiFilmGenres) filmTagKey(genre): genre};
   final performers = normalizeFilmTags([
     ...credits,
     for (final actor in actors)
-      if (actor.isNotEmpty &&
-          filmTagKind(actor, custom: appSettings.customGenres) ==
-              FilmTagKind.other &&
-          _performerPattern(actor).hasMatch(evidence))
+      if (_performerPattern(actor).hasMatch(evidence) ||
+          (_performerEvidenceKey(actor).length >= 4 &&
+              compactEvidence.contains(_performerEvidenceKey(actor))))
         actor,
   ]);
   if (title.isNotEmpty) {
@@ -744,7 +765,6 @@ class OpenRouterTranslator implements Translator {
   }) : _client = client ?? http.Client(),
        _ownsClient = client == null,
        _credentialSlots = _normalizeSlots(slots, provider, model, apiKey);
-
   static List<AiCredentialSlot> _normalizeSlots(
     List<AiCredentialSlot>? slots,
     AiProvider provider,
@@ -757,6 +777,7 @@ class OpenRouterTranslator implements Translator {
       if (slot.apiKey.trim().isEmpty) return;
       if (seen.add(slot)) out.add(slot);
     }
+
     if (slots != null) {
       for (final s in slots) {
         addSlot(s);
@@ -915,7 +936,7 @@ class OpenRouterTranslator implements Translator {
     var completed = total;
     if (titleAssistant case final assistant?) {
       assistant.onRequestState = onRequestState;
-      final titleMetadata = await assistant._translateFilmTitleMetadata(
+      final titleMetadata = await assistant.translateFilmTitleMetadata(
         title,
         description: description,
         context: summary.filmContext,
@@ -966,13 +987,13 @@ class OpenRouterTranslator implements Translator {
     String title, {
     String description = '',
     String context = '',
-  }) async => (await _translateFilmTitleMetadata(
+  }) async => (await translateFilmTitleMetadata(
     title,
     description: description,
     context: context,
   )).suggestedTitle;
 
-  Future<FilmSummaryMetadata> _translateFilmTitleMetadata(
+  Future<FilmSummaryMetadata> translateFilmTitleMetadata(
     String title, {
     String description = '',
     String context = '',

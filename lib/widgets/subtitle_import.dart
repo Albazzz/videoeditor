@@ -19,6 +19,10 @@ import 'picture_picker.dart';
 
 typedef AiLanguageDetector = Future<String?> Function(List<Cue> cues);
 
+void enqueueImportedFilmMetadata(String id) {
+  BatchRetranslate.enqueueAutomaticMetadata(id);
+}
+
 /// Uses the configured AI model to identify the subtitle language code from
 /// [kSubtitleLanguages] using representative lines from [cues]. Returns null
 /// when AI is unconfigured or cannot determine the language.
@@ -66,7 +70,12 @@ void enqueueImportedSubtitleTranslation(
     requireSummary: false,
     replaceExisting: true,
     importedFile: true,
-    onFilmDone: onDone == null ? null : (_, err) => onDone(err),
+    onFilmDone: (_, err) {
+      if (!BatchRetranslate.canSummarize && err != 'đã dừng') {
+        BatchRetranslate.enqueueAutomaticMetadata(videoId);
+      }
+      onDone?.call(err);
+    },
   );
 }
 
@@ -76,6 +85,10 @@ void enqueueImportedSubtitleContextOnly(
   String videoId, {
   void Function(String? error)? onDone,
 }) {
+  if (!BatchRetranslate.canSummarize) {
+    BatchRetranslate.enqueueAutomaticMetadata(videoId);
+    return;
+  }
   BatchRetranslate.enqueueRetitle(
     [videoId],
     replaceTags: false,

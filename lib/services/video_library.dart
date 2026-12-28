@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -8,6 +9,7 @@ import '../models/cue.dart';
 import 'subtitle_store.dart';
 import 'active_work.dart';
 import 'bookmarks.dart';
+import 'openrouter_translator.dart' show mergeFilmTags;
 import 'watch_position.dart';
 
 const _videoExt = {'.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi', '.ts'};
@@ -25,6 +27,8 @@ class VideoItem {
 /// Videos live inside the app's private storage. Hidden ones sit in a
 /// folder that is not exposed to the Files app.
 class VideoLibrary {
+  static final metadataChanges = ValueNotifier<int>(0);
+
   static Future<Directory> _dir(bool hidden) async {
     final base = hidden
         ? await getApplicationSupportDirectory()
@@ -173,12 +177,24 @@ class VideoLibrary {
   static Future<String> subtitleLanguage(VideoItem item) async =>
       (await _subtitleData(item))?['language'] as String? ?? '';
 
+  static Future<({String title, List<String> tags})> filmMetadata(
+    VideoItem item,
+  ) async {
+    final data = await _subtitleData(item);
+    return (
+      title: data?['filmTitle'] as String? ?? item.name,
+      tags: [for (final tag in data?['tags'] as List? ?? const []) '$tag'],
+    );
+  }
+
   static Future<SavedSubs?> loadSubtitleState(VideoItem item) async {
     final data = await _subtitleData(item);
     if (data == null) return null;
     return SavedSubs(
       id: 'file:${item.file.absolute.path}',
-      title: item.name,
+      title: data['filmTitle'] as String? ?? item.name,
+      pageTitle: item.name,
+      aiTitled: data['filmTitle'] is String,
       page: item.file.uri.toString(),
       source: item.file.path,
       language: data['language'] as String? ?? 'auto',
@@ -218,6 +234,31 @@ class VideoLibrary {
   }
 
   static final _writes = <String, Future<void>>{};
+  static Future<void> updateFilmMetadata(
+    VideoItem item,
+    String title,
+    List<String> tags, {
+    required bool Function() isCancelled,
+  }) => _writeSerially(item, () async {
+    final data = await _subtitleData(item) ?? <String, dynamic>{};
+    if (!await item.file.exists() || isCancelled()) return;
+    if (title.isNotEmpty) data['filmTitle'] = title;
+    data['tags'] = mergeFilmTags([
+      for (final tag in data['tags'] as List? ?? const []) '$tag',
+    ], tags);
+    await _writeSubtitleData(item, data);
+    metadataChanges.value++;
+  });
+
+  static Future<void> _writeSubtitleData(
+    VideoItem item,
+    Map<String, dynamic> data,
+  ) async {
+    final tmp = File('${item.subtitleDataFile.path}.tmp');
+    await tmp.writeAsString(jsonEncode(data), flush: true);
+    await tmp.rename(item.subtitleDataFile.path);
+  }
+
   static Future<void> saveCues(
     VideoItem item,
     List<Cue> cues, {
@@ -236,9 +277,7 @@ class VideoLibrary {
         : [
             for (final pair in covered) [pair.$1, pair.$2],
           ];
-    final task = (_writes[item.file.path] ?? Future<void>.value()).then((
-      _,
-    ) async {
+    return _writeSerially(item, () async {
       if (!await item.file.exists()) return;
       final old = await _subtitleData(item);
       final nextContext = filmContext ?? (old?['filmContext'] as String? ?? '');
@@ -247,26 +286,31 @@ class VideoLibrary {
             for (final t in old?['tags'] as List? ?? const []) '$t',
           ];
       final nextSpeed = speed ?? ((old?['speed'] as num?)?.toDouble() ?? 1);
-      final tmp = File('${item.subtitleDataFile.path}.tmp');
-      await tmp.writeAsString(
-        jsonEncode({
-          'language': language.isEmpty ? (old?['language'] ?? '') : language,
-          'covered': ranges ?? old?['covered'] ?? [],
-          'duration': duration ?? old?['duration'] ?? 0,
-          'complete': complete ?? old?['complete'] ?? true,
-          'imported': imported ?? old?['imported'] ?? false,
-          if (nextContext.isNotEmpty) 'filmContext': nextContext,
-          if (nextTags.isNotEmpty) 'tags': nextTags,
-          if (nextSpeed != 1) 'speed': nextSpeed,
-          'cues': [
-            for (final c in copy) [c.start, c.end, c.text, c.source],
-          ],
-        }),
-        flush: true,
-      );
-      await tmp.rename(item.subtitleDataFile.path);
+      await _writeSubtitleData(item, {
+        if (old?['filmTitle'] case final String title) 'filmTitle': title,
+        'language': language.isEmpty ? (old?['language'] ?? '') : language,
+        'covered': ranges ?? old?['covered'] ?? [],
+        'duration': duration ?? old?['duration'] ?? 0,
+        'complete': complete ?? old?['complete'] ?? true,
+        'imported': imported ?? old?['imported'] ?? false,
+        if (nextContext.isNotEmpty) 'filmContext': nextContext,
+        if (nextTags.isNotEmpty) 'tags': nextTags,
+        if (nextSpeed != 1) 'speed': nextSpeed,
+        'cues': [
+          for (final c in copy) [c.start, c.end, c.text, c.source],
+        ],
+      });
       await item.srtFile.writeAsString(toSrt(copy));
     });
+  }
+
+  static Future<void> _writeSerially(
+    VideoItem item,
+    Future<void> Function() write,
+  ) {
+    final task = (_writes[item.file.path] ?? Future<void>.value()).then(
+      (_) => write(),
+    );
     final tail = task.then<void>((_) {}, onError: (_) {});
     _writes[item.file.path] = tail;
     tail.then((_) {

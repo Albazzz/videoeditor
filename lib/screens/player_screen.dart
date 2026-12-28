@@ -762,6 +762,8 @@ class _PlayerScreenState extends State<PlayerScreen>
           }
         },
       );
+    } else {
+      enqueueImportedFilmMetadata(id);
     }
     if (mounted) {
       toast(

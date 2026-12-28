@@ -39,8 +39,65 @@ void main() {
     }
   });
 
-  test('parseFilmSummaryMetadata splits Tiêu đề, Tags, and keeps 3-part context', () {
-    const raw = '''
+  test(
+    'automatically saves title and separate performer tags without cues',
+    () async {
+      await appSettings.setOpenRouterKey('test-key');
+      appSettings.setSummaryEngine(kOpenRouter.id);
+      final bookmark = await Bookmarks.add(
+        'https://phim.example/saved',
+        'ABC-121 夏日',
+        originalTitle: 'ABC-121 夏日',
+        description: '出演者：山田 葵、佐藤 美香',
+      );
+      var requests = 0;
+      await http.runWithClient(
+        () async {
+          expect(
+            BatchRetranslate.enqueueAutomaticMetadata(
+              bookmark.url,
+              bookmark: bookmark,
+            ),
+            isTrue,
+          );
+          await BatchRetranslate.idle();
+        },
+        () => MockClient((request) async {
+          requests++;
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final instruction =
+              (body['messages'] as List).first['content'] as String;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': instruction.contains('Tiêu đề:')
+                          ? 'Tiêu đề: Mùa hè\nDiễn viên: 山田 葵, 佐藤 美香'
+                          : 'Tags: ABC\nDiễn viên: 山田 葵, 佐藤 美香\nThể loại: Tình cảm',
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+      expect(requests, 2);
+      final saved = (await Bookmarks.load()).single;
+      expect(saved.title, 'ABC-121 - Mùa hè - 山田 葵, 佐藤 美香');
+      expect(saved.tags, containsAll(['ABC', '山田 葵', '佐藤 美香', 'Tình cảm']));
+      expect(BatchRetranslate.metadataWork.value[bookmark.url], isNull);
+    },
+  );
+
+  test(
+    'parseFilmSummaryMetadata splits Tiêu đề, Tags, and keeps 3-part context',
+    () {
+      const raw = '''
 Tiêu đề: ABC-121 - Nữ nhân viên mới - Yuna
 Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
 1. Thể loại, thế giới, giọng điệu: Phim tâm lý công sở hiện đại, nhẹ nhàng.
@@ -140,25 +197,43 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
     expect(ratedBm.rating, 5);
   });
 
-  test('BatchRetranslate updates title when userTitled is false, protects userTitled true, and merges tags', () async {
-    final client = MockClient((req) async {
-      final body = jsonDecode(req.body) as Map<String, dynamic>;
-      final sys = ((body['messages'] as List).first as Map)['content'] as String;
-      if (sys.contains('Tiêu đề:')) {
+  test(
+    'BatchRetranslate updates title when userTitled is false, protects userTitled true, and merges tags',
+    () async {
+      final client = MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        final sys =
+            ((body['messages'] as List).first as Map)['content'] as String;
+        if (sys.contains('Tiêu đề:')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'model': body['model'],
+                'choices': [
+                  {
+                    'message': {
+                      'content':
+                          'Tiêu đề: ABC-121 - Phim chuẩn - Ana\n'
+                          'Tags: ABC-121, Ana, Tình cảm\n'
+                          '1. Thể loại, thế giới, giọng điệu: Tình cảm.\n'
+                          '2. Nội dung chính: Gặp lại.\n'
+                          '3. Xưng hô lẫn nhau: Anh - em.',
+                    },
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
         return http.Response.bytes(
           utf8.encode(
             jsonEncode({
               'model': body['model'],
               'choices': [
                 {
-                  'message': {
-                    'content':
-                        'Tiêu đề: ABC-121 - Phim chuẩn - Ana\n'
-                        'Tags: ABC-121, Ana, Tình cảm\n'
-                        '1. Thể loại, thế giới, giọng điệu: Tình cảm.\n'
-                        '2. Nội dung chính: Gặp lại.\n'
-                        '3. Xưng hô lẫn nhau: Anh - em.',
-                  },
+                  'message': {'content': '{"1":"Chào em"}'},
                 },
               ],
             }),
@@ -166,22 +241,7 @@ Tags: #ABC-121, Yuna, Công sở, #Lãng mạn, Công sở
           200,
           headers: {'content-type': 'application/json; charset=utf-8'},
         );
-      }
-      return http.Response.bytes(
-        utf8.encode(
-          jsonEncode({
-            'model': body['model'],
-            'choices': [
-              {
-                'message': {'content': '{"1":"Chào em"}'},
-              },
-            ],
-          }),
-        ),
-        200,
-        headers: {'content-type': 'application/json; charset=utf-8'},
-      );
-    });
+      });
 
     OpenRouterTranslator makeTranslator(String videoId) => OpenRouterTranslator(
           apiKey: 'test-key',

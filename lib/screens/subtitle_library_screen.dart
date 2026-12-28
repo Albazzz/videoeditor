@@ -115,6 +115,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   String? _loadError;
   String? _audioError;
   List<(VideoItem, int)> _videos = [];
+  final _localFilmMetadata = <String, ({String title, List<String> tags})>{};
   final _videoTranslated = <String, bool>{};
   Map<String, String> _folderOf = {};
   Map<String, int> _audio = {};
@@ -128,6 +129,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   final _expanded = <String>{};
   final _collapsed = <String>{};
   final _scroll = ScrollController();
+  Completer<void>? _cardMenuClosed;
 
   /// Subtitles picked for an action on several at once.
   final _picked = <String>{};
@@ -184,16 +186,20 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     Bookmarks.pictureChanges.addListener(_changedSoon);
     Bookmarks.changes.addListener(_changedSoon);
     ActiveWork.all.addListener(_changedSoon);
+    VideoLibrary.metadataChanges.addListener(_localMetadataChanged);
   }
 
   @override
   void dispose() {
+    _cardMenuClosed?.complete();
+    _cardMenuClosed = null;
     SubtitleStore.changes.removeListener(_changedSoon);
     ActiveWork.stopped.removeListener(_restate);
     RetainedAudioStore.changes.removeListener(_changedSoon);
     Bookmarks.pictureChanges.removeListener(_changedSoon);
     Bookmarks.changes.removeListener(_changedSoon);
     ActiveWork.all.removeListener(_changedSoon);
+    VideoLibrary.metadataChanges.removeListener(_localMetadataChanged);
     _soon?.cancel();
     _searchDebounce?.cancel();
     _searchFocus.dispose();
@@ -275,6 +281,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           lower: lowerTitle,
           compact: lowerTitle.replaceAll(RegExp(r'[-_\s]+'), ''),
         ));
+      }
+    }
+    for (final meta in _localFilmMetadata.values) {
+      final labels = {for (final tag in meta.tags) _tagFilterLabel(tag)};
+      for (final label in labels) {
+        countTag(filterStats, label.toLowerCase(), label);
+        countTag(suggestionStats, label.toLowerCase(), label);
       }
     }
     _entryIndex = index;
@@ -396,6 +409,10 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
     });
   }
 
+  void _localMetadataChanged() {
+    if (!widget.deferHeavy) _scheduleHeavyReload(includeVideos: true);
+  }
+
   void _recomputeOrphanAudio() {
     final linked = <String>{
       for (final s in _web ?? const <SubsInfo>[]) s.id,
@@ -515,6 +532,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       loadBm(),
       loadBmFolders(),
     ]);
+    await _cardMenuClosed?.future;
     if (!mounted) return;
 
     final web = core[0] as List<SubsInfo>;
@@ -597,6 +615,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       })(),
     ]);
+    await _cardMenuClosed?.future;
     if (!mounted) return;
     setState(() {
       _bytes = loadedBytes;
@@ -620,6 +639,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         for (var i = 0; i < allVideos.length; i++)
           if (hasSrt[i]) allVideos[i],
       ];
+      final metadata = await Future.wait(items.map(VideoLibrary.filmMetadata));
       final counts = await Future.wait([
         for (final item in items)
           src.loadVideoCues(item).then((c) {
@@ -629,11 +649,18 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
             return c.length;
           }),
       ]);
+      await _cardMenuClosed?.future;
       if (!mounted) return;
       setState(() {
         _videos = [
           for (var i = 0; i < items.length; i++) (items[i], counts[i]),
         ];
+        _localFilmMetadata
+          ..clear()
+          ..addEntries([
+            for (var i = 0; i < items.length; i++)
+              MapEntry(items[i].file.absolute.path, metadata[i]),
+          ]);
         _recomputeOrphanAudio();
         _rebuildLibraryCaches();
       });
@@ -2363,6 +2390,8 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
           toast(context, 'Đã tạo xong bối cảnh cho "${next.title}"');
         },
       );
+    } else {
+      enqueueImportedFilmMetadata(targetId);
     }
     if (!mounted) return;
     await _reload(includeVideos: false);
@@ -2575,113 +2604,175 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         ),
     ];
 
-    await showGroupedActions(
-      context,
-      header: GroupedSheetHeader(
-        leading: b != null
-            ? _bookmarkPicture(
-                b,
-                fallbackKey: primarySub != null
-                    ? Bookmarks.subtitlePictureKey(primarySub.id)
-                    : null,
-              )
-            : (primarySub != null
-                  ? _picture(primarySub)
-                  : const ColoredBox(
-                      color: Color(0x22FFC107),
-                      child: Icon(Icons.star_outline),
-                    )),
-        title: title,
-        subtitle: statusParts.join(' · '),
-      ),
-      primary: primaryActions,
-      groups: [
-        GroupedActionSection(
-          title: 'Thông tin',
-          actionLabel: 'Sửa tên, tag…',
-          onAction: () => _quickEditInfo(
-            entry: entry,
-            sub: primarySub,
-            currentTitle: title,
-            currentFolder: folder,
-            currentTags: tags,
-            currentRating: rating,
-          ),
-          secondaryAction: GroupedPrimaryAction(
-            label: rating > 0 ? '$rating/5' : 'Chấm điểm',
-            icon: rating > 0 ? Icons.star_rounded : Icons.star_outline_rounded,
-            active: rating > 0,
-            onTap: () => _editRatingFor(
+    if (_cardMenuClosed != null) return;
+    final menuClosed = _cardMenuClosed = Completer<void>();
+    final offset = _scroll.hasClients ? _scroll.offset : 0.0;
+    void releaseMenu() {
+      if (!identical(_cardMenuClosed, menuClosed)) return;
+      _cardMenuClosed = null;
+      if (mounted && _scroll.hasClients && offset > 0 && _scroll.offset == 0) {
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+      }
+      menuClosed.complete();
+    }
+
+    try {
+      await showGroupedActions(
+        context,
+        onDismissed: releaseMenu,
+        header: GroupedSheetHeader(
+          leading: b != null
+              ? _bookmarkPicture(
+                  b,
+                  fallbackKey: primarySub != null
+                      ? Bookmarks.subtitlePictureKey(primarySub.id)
+                      : null,
+                )
+              : (primarySub != null
+                    ? _picture(primarySub)
+                    : const ColoredBox(
+                        color: Color(0x22FFC107),
+                        child: Icon(Icons.star_outline),
+                      )),
+          title: title,
+          subtitle: statusParts.join(' · '),
+        ),
+        primary: primaryActions,
+        groups: [
+          GroupedActionSection(
+            title: 'Thông tin',
+            actionLabel: 'Sửa tên, tag…',
+            onAction: () => _quickEditInfo(
               entry: entry,
               sub: primarySub,
+              currentTitle: title,
+              currentFolder: folder,
+              currentTags: tags,
               currentRating: rating,
             ),
-          ),
-          items: [
-            GroupedActionItem(
-              label: 'Sửa tag',
-              icon: Icons.label_outline,
-              value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
-              onTap: () => _editTagsFor(entry: entry, sub: primarySub),
-            ),
-            GroupedActionItem(
-              label: 'Dịch tiêu đề sang tiếng Việt',
-              icon: Icons.translate,
-              onTap: () => _translateCardTitle(
+            secondaryAction: GroupedPrimaryAction(
+              label: rating > 0 ? '$rating/5' : 'Chấm điểm',
+              icon: rating > 0
+                  ? Icons.star_rounded
+                  : Icons.star_outline_rounded,
+              active: rating > 0,
+              onTap: () => _editRatingFor(
                 entry: entry,
                 sub: primarySub,
-                title: title,
+                currentRating: rating,
               ),
             ),
-            if (primarySub != null)
+            items: [
               GroupedActionItem(
-                label: 'Tạo tag bằng AI',
-                icon: Icons.auto_awesome_outlined,
-                onTap: () => _retitleWithAi([primarySub], createTags: true),
+                label: 'Sửa tag',
+                icon: Icons.label_outline,
+                value: tags.isEmpty ? 'Chưa có' : tags.join(', '),
+                onTap: () => _editTagsFor(entry: entry, sub: primarySub),
               ),
+              GroupedActionItem(
+                label: 'Dịch tiêu đề sang tiếng Việt',
+                icon: Icons.translate,
+                onTap: () => _translateCardTitle(
+                  entry: entry,
+                  sub: primarySub,
+                  title: title,
+                ),
+              ),
+              if (primarySub != null || b != null)
+                GroupedActionItem(
+                  label: primarySub == null
+                      ? 'Bổ sung tag diễn viên'
+                      : 'Tag AI…',
+                  icon: Icons.auto_awesome_outlined,
+                  onTap: () => _openTagActions(primarySub, b, title),
+                ),
+              GroupedActionItem(
+                label: 'Nhập file .srt / dịch sang Việt',
+                icon: Icons.subtitles_outlined,
+                onTap: () => _importSrtEntry(entry: entry, sub: primarySub),
+              ),
+              GroupedActionItem(
+                label: 'Link video',
+                icon: Icons.link,
+                value: page.isEmpty ? 'Chưa có' : _shortLink(page),
+                onTap: () => _editVideoLinkFor(entry: entry, sub: primarySub),
+              ),
+              GroupedActionItem(
+                label: 'Ảnh đại diện',
+                icon: Icons.image_outlined,
+                value: hasCustomPic ? 'Tuỳ chỉnh' : 'Mặc định',
+                onTap: () async {
+                  await editStoredPicture(
+                    context,
+                    picKey,
+                    fallbackKey: fallbackPicKey,
+                  );
+                  if (mounted) setState(() {});
+                },
+              ),
+              GroupedActionItem(
+                label: 'Thư mục',
+                icon: Icons.folder_outlined,
+                value: folder.isEmpty ? 'Chưa phân loại' : folder,
+                onTap: () async {
+                  final picked = await pickFolder(context, current: folder);
+                  if (picked == null || !mounted) return;
+                  final subIds = subs.map((s) => s.id).toList();
+                  if (b != null) await Bookmarks.move(b.url, picked);
+                  await Bookmarks.moveSubtitles(subIds, picked);
+                  if (mounted) {
+                    _applyFolderLocal(subIds, [if (b != null) b.url], picked);
+                  }
+                },
+              ),
+            ],
+          ),
+          GroupedActionSection(title: 'Gửi / xuất', items: sendItems),
+          GroupedActionSection(title: 'Dọn dẹp', items: cleanupItems),
+        ],
+      );
+    } finally {
+      releaseMenu();
+    }
+  }
+
+  Future<void> _openTagActions(
+    SubsInfo? sub,
+    Bookmark? bookmark,
+    String title,
+  ) async {
+    void addPerformers() {
+      final added = BatchRetranslate.enqueueAutomaticMetadata(
+        sub?.id ?? bookmark!.url,
+        bookmark: sub == null ? bookmark : null,
+        title: sub == null ? title : '',
+        refreshPerformers: true,
+      );
+      if (mounted && added) toast(context, 'Đã thêm vào Tiến trình');
+    }
+
+    if (sub == null) {
+      addPerformers();
+      return;
+    }
+    await showGroupedActions(
+      context,
+      groups: [
+        GroupedActionSection(
+          title: 'Tag AI',
+          items: [
             GroupedActionItem(
-              label: 'Nhập file .srt / dịch sang Việt',
-              icon: Icons.subtitles_outlined,
-              onTap: () => _importSrtEntry(entry: entry, sub: primarySub),
+              label: 'Tạo tag bằng AI',
+              icon: Icons.auto_awesome_outlined,
+              onTap: () => _retitleWithAi([sub], createTags: true),
             ),
             GroupedActionItem(
-              label: 'Link video',
-              icon: Icons.link,
-              value: page.isEmpty ? 'Chưa có' : _shortLink(page),
-              onTap: () => _editVideoLinkFor(entry: entry, sub: primarySub),
-            ),
-            GroupedActionItem(
-              label: 'Ảnh đại diện',
-              icon: Icons.image_outlined,
-              value: hasCustomPic ? 'Tuỳ chỉnh' : 'Mặc định',
-              onTap: () async {
-                await editStoredPicture(
-                  context,
-                  picKey,
-                  fallbackKey: fallbackPicKey,
-                );
-                if (mounted) setState(() {});
-              },
-            ),
-            GroupedActionItem(
-              label: 'Thư mục',
-              icon: Icons.folder_outlined,
-              value: folder.isEmpty ? 'Chưa phân loại' : folder,
-              onTap: () async {
-                final picked = await pickFolder(context, current: folder);
-                if (picked == null || !mounted) return;
-                final subIds = subs.map((s) => s.id).toList();
-                if (b != null) await Bookmarks.move(b.url, picked);
-                await Bookmarks.moveSubtitles(subIds, picked);
-                if (mounted) {
-                  _applyFolderLocal(subIds, [if (b != null) b.url], picked);
-                }
-              },
+              label: 'Bổ sung tag diễn viên',
+              icon: Icons.people_outline,
+              onTap: addPerformers,
             ),
           ],
         ),
-        GroupedActionSection(title: 'Gửi / xuất', items: sendItems),
-        GroupedActionSection(title: 'Dọn dẹp', items: cleanupItems),
       ],
     );
   }
@@ -2735,7 +2826,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       case 'page:save':
         final place = await askBookmarkPlace(context, e.title, page: e.page);
         if (place == null) return;
-        await Bookmarks.add(e.page, place.$1, folder: place.$2);
+        final subId = e.subtitles.firstOrNull?.id;
+        final saved = subId == null ? null : await SubtitleStore.load(subId);
+        final bookmark = await Bookmarks.add(
+          e.page,
+          place.$1,
+          folder: place.$2,
+          userTitled: place.$1.isNotEmpty && place.$1 != e.title.trim(),
+          originalTitle: saved?.pageTitle.isNotEmpty == true
+              ? saved!.pageTitle
+              : e.title,
+          description: saved?.pageDescription ?? '',
+        );
+        BatchRetranslate.enqueueAutomaticMetadata(
+          bookmark.url,
+          bookmark: bookmark,
+        );
         await Bookmarks.moveSubtitles(e.subtitles.map((s) => s.id), place.$2);
         if (place.$2.isNotEmpty) _expanded.add(place.$2);
       case 'page:remove':
@@ -3075,11 +3181,13 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
   }
 
   Widget _videoRow(VideoItem item, int count) {
+    final title =
+        _localFilmMetadata[item.file.absolute.path]?.title ?? item.name;
     Future<void> openVideo() async {
       final cues = await VideoLibrary.loadCues(item);
       if (!mounted) return;
       await _open(
-        title: item.name,
+        title: title,
         subtitle: 'Video trong Thư viện',
         item: item,
         cues: cues,
@@ -3122,7 +3230,7 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       onTap: openVideo,
       onLongPress: null,
       child: ListTile(
-        title: Text(item.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -3513,10 +3621,22 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
       final language = guessLanguage([original]);
       final String translated;
       if (ai != null) {
-        translated = await ai.translateFilmTitle(
+        final meta = await ai.translateFilmTitleMetadata(
           original,
           description: description,
         );
+        translated = meta.suggestedTitle;
+        final actors = meta.creditedPerformers
+            .where(appSettings.isSharedTagVisible)
+            .toList();
+        if (actors.isNotEmpty) {
+          if (savedId != null) {
+            await SubtitleStore.updateFilmMetadata(savedId, '', actors);
+          }
+          if (entry?.page.startsWith('http') == true) {
+            await Bookmarks.applyAiMetadata(entry!.page, suggestedTags: actors);
+          }
+        }
       } else {
         await translator.prepare(language);
         final answer = await translator.translate(original, language);
@@ -4066,17 +4186,19 @@ class _SubtitleLibraryScreenState extends State<SubtitleLibraryScreen> {
         }
       }
     }
-    final videos = _videos
-        .where(
-          (v) =>
-              v.$1.name.toLowerCase().contains(qLower) &&
-              // Videos kept on the device carry no tags and no stars.
-              _selectedTags.isEmpty &&
-              _matchesRating(0) &&
-              (_filter != 'audio' ||
-                  _audio.containsKey('file:${v.$1.file.absolute.path}')),
-        )
-        .toList();
+    final videos = _videos.where((v) {
+      final path = v.$1.file.absolute.path;
+      final meta = _localFilmMetadata[path];
+      final tags = meta?.tags ?? const [];
+      final text = foldFilmSearch(
+        [v.$1.name, meta?.title ?? '', ...tags].join(' '),
+      );
+      final keys = {for (final tag in tags) _tagFilterLabel(tag).toLowerCase()};
+      return text.contains(foldFilmSearch(qLower)) &&
+          _selectedTags.every(keys.contains) &&
+          _matchesRating(0) &&
+          (_filter != 'audio' || _audio.containsKey('file:$path'));
+    }).toList();
     if (videos.isNotEmpty) {
       rows.add(() => const _Section('Video trong Thư viện'));
       for (final (item, count) in videos) {

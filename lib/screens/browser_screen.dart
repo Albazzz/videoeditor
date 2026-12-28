@@ -20,6 +20,7 @@ import '../models/subtitle_file.dart';
 import '../services/ad_block.dart';
 import '../services/active_work.dart';
 import '../services/ai_metadata.dart';
+import '../services/batch_retranslate.dart';
 import '../services/background_subtitles.dart';
 import '../services/app_log.dart';
 import '../services/app_settings.dart';
@@ -790,6 +791,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       await Bookmarks.remove(page);
       if (mounted) toast(context, 'Đã bỏ lưu trang');
     } else {
+      final description = await _pageDescription(page);
+      if (!mounted) return;
       Uint8List? picture;
       try {
         picture = await Bookmarks.loadThumb(page);
@@ -811,6 +814,15 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         name.isEmpty ? title : name,
         folder: folder,
         thumb: thumb,
+        userTitled: name.isNotEmpty && name != title.trim(),
+        originalTitle: title,
+        description: description,
+      );
+      BatchRetranslate.enqueueAutomaticMetadata(
+        bookmark.url,
+        bookmark: bookmark,
+        title: title,
+        description: description,
       );
       if (mounted) {
         toast(
@@ -993,9 +1005,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         if (mounted) toast(context, 'Đã sao chép chữ');
       case LinkAction.save:
         Uint8List? picture;
+        final original = link.text.isEmpty
+            ? (Uri.tryParse(link.href)?.host ?? '')
+            : link.text;
         final place = await askBookmarkPlace(
           context,
-          link.text.isEmpty ? (Uri.tryParse(link.href)?.host ?? '') : link.text,
+          original,
           page: link.href,
           onPicture: (v) => picture = v,
         );
@@ -1005,6 +1020,13 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           place.$1.isEmpty ? link.href : place.$1,
           folder: place.$2,
           thumb: await Bookmarks.saveThumb(link.href, picture ?? Uint8List(0)),
+          userTitled: place.$1.isNotEmpty && place.$1 != original.trim(),
+          originalTitle: original,
+        );
+        BatchRetranslate.enqueueAutomaticMetadata(
+          saved.url,
+          bookmark: saved,
+          title: original,
         );
         if (mounted) {
           toast(
@@ -1686,6 +1708,16 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     return (page, title);
   }
 
+  Future<String> _pageDescription(String page) async {
+    try {
+      final info = await _web?.evaluateJavascript(
+        source: 'window.__vsubDescribePage?.() || ""',
+      );
+      if (info is String && info.isNotEmpty && _pageUrl == page) return info;
+    } catch (_) {}
+    return _video?.page == page ? _video!.description : '';
+  }
+
   /// Link the current playback to the chosen entry, including its audio.
   Future<void> _useFromLibrary() async {
     final video = _video;
@@ -1840,6 +1872,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           }
         },
       );
+    } else {
+      enqueueImportedFilmMetadata(targetId);
     }
     toast(
       context,
@@ -3366,6 +3400,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
             onPressed: widget.onTabs,
           ),
           PopupMenuButton<String>(
+            requestFocus: false,
             tooltip: 'Thêm',
             icon: Icon(
               Icons.more_vert,
@@ -3655,6 +3690,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                     ),
                   ),
                   PopupMenuButton<String>(
+                    requestFocus: false,
                     tooltip: 'Thêm',
                     icon: const Icon(Icons.more_vert, size: 20),
                     onSelected: (v) => switch (v) {

@@ -10,6 +10,7 @@ import 'open_page.dart';
 import 'app_log.dart';
 import 'background_subtitles.dart';
 import 'bookmarks.dart';
+import 'batch_retranslate.dart';
 
 /// The subtitles being made right now, if any, so other screens (the
 /// subtitle store) can show their progress.
@@ -252,6 +253,13 @@ class ActiveWork {
     forgetStopped(id);
     _noteUnfinished(work);
     if (!hidden) unawaited(saver?.keepPlace());
+    if (!hidden && (saver != null || id.startsWith('file:'))) {
+      session.managesFilmMetadata = BatchRetranslate.enqueueAutomaticMetadata(
+        id,
+        title: saver?.pageTitle.isNotEmpty == true ? saver!.pageTitle : title,
+        description: session.filmDescription,
+      );
+    }
     session.addListener(work._listener);
     if (onSave != null || saver == null) {
       work._saveTimer = Timer.periodic(
