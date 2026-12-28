@@ -269,51 +269,47 @@ void main() {
     expect(dup.alreadyQueued, 1);
   });
 
-  testWidgets('chooseUploadOptions disables speed-up without complete subs and enforces compression for 2x', (tester) async {
+  testWidgets('x2 allows immediate upload or subtitles first', (tester) async {
+    UploadChoice? selected;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => Scaffold(
-            body: Column(
-              children: [
-                TextButton(
-                  onPressed: () => chooseUploadOptions(context, allowSpeedUp: false),
-                  child: const Text('NoSub'),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    final choice = await chooseUploadOptions(context, allowSpeedUp: true);
-                    if (context.mounted && choice != null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('${choice.mode.name}:${choice.speed}')),
-                      );
-                    }
-                  },
-                  child: const Text('WithSub'),
-                ),
-              ],
+            body: TextButton(
+              onPressed: () async {
+                selected = await chooseUploadOptions(
+                  context,
+                  canMakeSubtitles: true,
+                );
+              },
+              child: const Text('Chọn video'),
             ),
           ),
         ),
       ),
     );
 
-    await tester.tap(find.text('NoSub'));
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Làm phụ đề trước (nhận dạng trên âm thanh gốc chính xác hơn)'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Huỷ'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('WithSub'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('x2'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Tải lên'));
-    await tester.pumpAndSettle();
-    expect(find.text('balanced:2.0'), findsOneWidget);
+    for (final subtitlesFirst in [false, true]) {
+      await tester.tap(find.text('Chọn video'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('x2'));
+      await tester.tap(find.text('x2'));
+      await tester.pumpAndSettle();
+      final option = find.text('Làm phụ đề trước khi tải lên');
+      expect(option, findsOneWidget);
+      if (subtitlesFirst) {
+        await tester.ensureVisible(option);
+        await tester.tap(option);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.widgetWithText(FilledButton, 'Tải lên'));
+      await tester.pumpAndSettle();
+      expect(selected, (
+        mode: UploadMode.balanced,
+        speed: 2.0,
+        subtitlesFirst: subtitlesFirst,
+      ));
+    }
   });
 
   testWidgets('CloudUploadButton shows iCloud error, missing selection, and exception messages cleanly', (tester) async {

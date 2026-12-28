@@ -354,7 +354,7 @@ class _CloudCardState extends State<CloudCard> {
     final subsIds = [for (final s in subsMatches) s?.id ?? ''];
     final choice = await chooseUploadOptions(
       context,
-      allowSpeedUp: subsMatches.every((s) => s != null),
+      canMakeSubtitles: subsMatches.any((s) => s == null),
     );
     if (choice == null || !mounted) return;
     await _uploads.add(
@@ -362,6 +362,7 @@ class _CloudCardState extends State<CloudCard> {
       mode: choice.mode,
       videoSpeed: choice.speed,
       subsIds: subsIds,
+      subtitlesFirst: choice.subtitlesFirst,
     );
   }
 

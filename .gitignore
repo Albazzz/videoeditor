@@ -47,5 +47,6 @@ android/build/
 
 # Logs pasted from the phone (contain browsing history)
 log.md
+/log-*.txt
 fix.md
 codex.md

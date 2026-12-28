@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video/models/cue.dart';
 import 'package:video/services/bookmarks.dart';
 import 'package:video/services/cloud/cloud_bookmarks.dart';
 import 'package:video/services/cloud/cloud_library.dart';
@@ -15,6 +16,9 @@ import 'package:video/services/cloud/cloud_upload.dart';
 import 'package:video/services/cloud/r2_client.dart';
 import 'package:video/services/cloud/r2_config.dart';
 import 'package:video/services/cloud/storage_quota.dart';
+import 'package:video/services/pc_queue.dart';
+import 'package:video/services/pc_sync.dart';
+import 'package:video/services/subtitle_store.dart';
 
 const mb = 1024 * 1024;
 const bucket = 'phim';
@@ -318,6 +322,47 @@ Future<void> settle(CloudUploads u) async {
   await Future<void>.delayed(const Duration(milliseconds: 50));
 }
 
+class _ManualSubtitleQueue extends PcQueue {
+  final _queued = <PcQueued>[];
+
+  @override
+  List<PcQueued> get items => _queued;
+
+  @override
+  Future<void> load() async {}
+
+  @override
+  Future<int> addJobs(List<PcJob> jobs) async {
+    _queued.addAll(jobs.map(PcQueued.new));
+    notifyListeners();
+    return jobs.length;
+  }
+
+  void finish(PcQueued item) {
+    item.state = PcJobState.done;
+    notifyListeners();
+  }
+
+  void failJob(PcQueued item) {
+    item.state = PcJobState.failed;
+    item.detail = 'Không đọc được âm thanh';
+    notifyListeners();
+  }
+
+  @override
+  Future<void> again(
+    String id, {
+    PcRunMode mode = PcRunMode.make,
+    bool resummarize = false,
+    bool replaceTags = false,
+  }) async {
+    final item = _queued.singleWhere((q) => q.job.id == id);
+    item.state = PcJobState.queued;
+    item.detail = '';
+    notifyListeners();
+  }
+}
+
 void main() {
   late Directory tmp;
   late FakeR2 r2;
@@ -446,6 +491,85 @@ void main() {
     await f.writeAsBytes(_bytes(size, seed));
     return f;
   }
+
+  test(
+    'x2 uploads directly or waits for subtitles on the original file',
+    () async {
+      SubtitleStore.overrideDir = tmp;
+      addTearDown(() => SubtitleStore.overrideDir = null);
+      final queue = _ManualSubtitleQueue();
+      final transfers = uploads()..useSubtitleQueue(queue);
+      addTearDown(() {
+        transfers.useSubtitleQueue(null);
+        queue.dispose();
+      });
+      final withSubtitles = await video('with-subtitles.mp4', 100);
+      final direct = await video('direct.mp4', 200);
+      await transfers.add(
+        [withSubtitles.path],
+        videoSpeed: 2,
+        subtitlesFirst: true,
+      );
+      await transfers.add([direct.path], videoSpeed: 2);
+      Future<void> waitFor(bool Function() ready) async {
+        final timer = Stopwatch()..start();
+        while (!ready()) {
+          if (timer.elapsed > const Duration(seconds: 5)) {
+            fail('Cloud or the subtitle queue did not advance');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      await waitFor(() => queue.items.isNotEmpty && lib.videos.isNotEmpty);
+
+      final pending = transfers.jobFor(withSubtitles.path)!;
+      final subtitleJob = queue.items.single;
+      expect(subtitleJob.job.source, withSubtitles.absolute.path);
+      expect(pending.waitingForSubtitles, isTrue);
+      expect(r2.objects, isNot(contains(pending.key)));
+      expect(lib.videos.single.speed, 2);
+      expect(lib.videos.single.name, 'direct.mp4 (x2)');
+      expect(UploadJob.fromJson(pending.toJson()).waitingForSubtitles, isTrue);
+
+      queue.failJob(subtitleJob);
+      await waitFor(() => pending.state == UploadState.failed);
+      expect(pending.error, contains('Không đọc được âm thanh'));
+      expect(r2.objects, isNot(contains(pending.key)));
+      transfers.resume(pending.id);
+      await waitFor(() => subtitleJob.state == PcJobState.queued);
+      expect(queue.items, hasLength(1));
+
+      await SubtitleStore.save(
+        SavedSubs(
+          id: subtitleJob.job.id,
+          title: subtitleJob.job.title,
+          page: subtitleJob.job.page,
+          source: subtitleJob.job.source,
+          language: 'vi',
+          updated: DateTime.now(),
+          cues: const [Cue(start: 2, end: 4, text: 'Xin chào')],
+          covered: const [(0, 8)],
+          duration: 8,
+          complete: true,
+        ),
+      );
+      queue.finish(subtitleJob);
+      await settle(transfers);
+      expect(pending.state, UploadState.done, reason: pending.error);
+      expect(pending.waitingForSubtitles, isFalse);
+      final output = lib.videos.singleWhere((v) => v.id == pending.id);
+      final outputSubs = await SubtitleStore.load(
+        SubtitleStore.idFor(output.page),
+      );
+      expect(outputSubs?.cues.single.start, 1);
+      expect(outputSubs?.cues.single.end, 2);
+      expect(
+        (await SubtitleStore.load(subtitleJob.job.id))?.cues.single.start,
+        2,
+      );
+    },
+  );
 
   Future<void> saveQueue(List<UploadJob> jobs) =>
       queueFile.writeAsString(jsonEncode([for (final j in jobs) j.toJson()]));

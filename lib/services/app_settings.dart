@@ -177,7 +177,8 @@ class AppSettings extends ChangeNotifier {
       aiParallelProviders = false,
       aiReview = false,
       filmPlanning = true,
-      contextApproval = true;
+      contextApproval = true,
+      filmMetadataApproval = false;
   AiProvider? preferredAiProvider;
   final _preferredAiKeys = <String, String>{};
 
@@ -304,6 +305,8 @@ class AppSettings extends ChangeNotifier {
         filmPlanning = value;
       case 'contextApproval':
         contextApproval = value;
+      case 'filmMetadataApproval':
+        filmMetadataApproval = value;
       case 'earlySummary':
         earlySummary = value;
       default:
@@ -714,6 +717,7 @@ class AppSettings extends ChangeNotifier {
     aiReview = prefs.getBool('aiReview') ?? false;
     filmPlanning = prefs.getBool('filmPlanning') ?? true;
     contextApproval = prefs.getBool('contextApproval') ?? true;
+    filmMetadataApproval = prefs.getBool('filmMetadataApproval') ?? false;
     earlySummary = prefs.getBool('earlySummary') ?? false;
     customGenres = List.unmodifiable(
       prefs.getStringList('customGenres') ?? const <String>[],

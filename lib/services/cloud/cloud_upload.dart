@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../app_log.dart';
 import '../background_subtitles.dart';
+import '../pc_queue.dart';
+import '../pc_sync.dart';
 import '../subtitle_store.dart';
 import '../video_library.dart';
 import 'cloud_library.dart';
@@ -53,6 +55,7 @@ class UploadJob {
     this.mode = UploadMode.faststart,
     double videoSpeed = 1,
     this.subsId = '',
+    this.waitingForSubtitles = false,
     this.uploadPath = '',
     this.thumbPath = '',
     this.uploadId,
@@ -77,7 +80,8 @@ class UploadJob {
   int sourceSize;
   final UploadMode mode;
   final double videoSpeed;
-  final String subsId;
+  String subsId;
+  bool waitingForSubtitles;
   String uploadPath, thumbPath;
   String? uploadId;
   int partSize;
@@ -117,6 +121,7 @@ class UploadJob {
     'mode': mode.name,
     if (videoSpeed != 1) 'speed': videoSpeed,
     if (subsId.isNotEmpty) 'subsId': subsId,
+    if (waitingForSubtitles) 'waitingForSubtitles': true,
     'uploadPath': uploadPath,
     'thumbPath': thumbPath,
     'uploadId': uploadId,
@@ -144,6 +149,7 @@ class UploadJob {
     mode: UploadMode.fromName(j['mode']),
     videoSpeed: (j['speed'] as num?)?.toDouble() ?? 1,
     subsId: '${j['subsId'] ?? ''}',
+    waitingForSubtitles: j['waitingForSubtitles'] == true,
     uploadPath: '${j['uploadPath'] ?? ''}',
     thumbPath: '${j['thumbPath'] ?? ''}',
     uploadId: j['uploadId'] as String?,
@@ -189,6 +195,18 @@ class CloudUploads extends ChangeNotifier {
   bool _loaded = false;
   UploadJob? _running;
   R2Cancel? _cancel;
+  PcQueue? _subtitleQueue;
+  bool _checkingSubtitles = false;
+  bool _checkSubtitlesAgain = false;
+  final _retrySubtitles = <String>{};
+
+  void useSubtitleQueue(PcQueue? queue) {
+    if (identical(_subtitleQueue, queue)) return;
+    _subtitleQueue?.removeListener(_checkSubtitleJobs);
+    _subtitleQueue = queue;
+    queue?.addListener(_checkSubtitleJobs);
+    _checkSubtitleJobs();
+  }
 
   /// Phone only: checks it is on Wi-Fi when the setting asks for it.
   @visibleForTesting
@@ -245,7 +263,9 @@ class CloudUploads extends ChangeNotifier {
     _keptIds = next;
   }
 
-  Future<void> _save() async {
+  Future<void> _saving = Future.value();
+
+  Future<void> _save() => _saving = _saving.then((_) async {
     _keepIds();
     try {
       final f = await _file();
@@ -256,15 +276,14 @@ class CloudUploads extends ChangeNotifier {
     } catch (e) {
       AppLog.e('cloud', 'Không lưu được hàng đợi tải lên: $e');
     }
-  }
+  });
 
   UploadJob? jobFor(String path) => _jobs
       .where((j) => j.path == path && j.state != UploadState.done)
       .lastOrNull;
 
   /// Finds complete subtitles made for [path] (either alongside the local
-  /// video file or stored in [SubtitleStore]), used to allow fast-speed encode
-  /// and copy subtitles onto the uploaded Cloud entry.
+  /// video file or stored in [SubtitleStore]), to copy onto the Cloud entry.
   static Future<SavedSubs?> findCompleteSubtitles(
     String path, {
     String subsId = '',
@@ -298,6 +317,7 @@ class CloudUploads extends ChangeNotifier {
     UploadMode mode = UploadMode.faststart,
     double videoSpeed = 1,
     List<String>? subsIds,
+    bool subtitlesFirst = false,
   }) async {
     await load();
     final factor = videoSpeed > 1 ? videoSpeed : 1.0;
@@ -330,6 +350,7 @@ class CloudUploads extends ChangeNotifier {
           mode: effectiveMode,
           videoSpeed: factor,
           subsId: subsIds != null && i < subsIds.length ? subsIds[i] : '',
+          waitingForSubtitles: subtitlesFirst,
         ),
       );
       added++;
@@ -367,6 +388,7 @@ class CloudUploads extends ChangeNotifier {
         (job.state != UploadState.paused && job.state != UploadState.failed)) {
       return;
     }
+    if (job.waitingForSubtitles) _retrySubtitles.add(id);
     job.state = UploadState.waiting;
     job.error = '';
     unawaited(_save());
@@ -378,6 +400,7 @@ class CloudUploads extends ChangeNotifier {
   Future<void> cancel(String id) async {
     final job = _jobs.where((j) => j.id == id).firstOrNull;
     if (job == null) return;
+    _retrySubtitles.remove(id);
     _jobs.remove(job);
     if (identical(job, _running)) {
       _cancel?.cancel();
@@ -396,8 +419,115 @@ class CloudUploads extends ChangeNotifier {
   }
 
   void _pump() {
+    _checkSubtitleJobs();
+    _pumpUploads();
+  }
+
+  bool _needsSubtitles(UploadJob job) =>
+      job.waitingForSubtitles && job.state == UploadState.waiting;
+
+  void _checkSubtitleJobs() {
+    final queue = _subtitleQueue;
+    if (queue == null || !_jobs.any(_needsSubtitles)) return;
+    if (_checkingSubtitles) {
+      _checkSubtitlesAgain = true;
+      return;
+    }
+    _checkingSubtitles = true;
+    unawaited(
+      _advanceSubtitleJobs(queue).whenComplete(() {
+        _checkingSubtitles = false;
+        if (_checkSubtitlesAgain) {
+          _checkSubtitlesAgain = false;
+          _checkSubtitleJobs();
+        }
+        _pumpUploads();
+      }),
+    );
+  }
+
+  Future<void> _advanceSubtitleJobs(PcQueue queue) async {
+    bool stillWaiting(UploadJob job) =>
+        identical(_subtitleQueue, queue) &&
+        _jobs.contains(job) &&
+        _needsSubtitles(job);
+    try {
+      await queue.load();
+    } catch (error) {
+      for (final job in _jobs.where(stillWaiting).toList()) {
+        job.state = UploadState.failed;
+        job.error = 'Không mở được hàng đợi phụ đề. $error';
+      }
+      await _save();
+      notifyListeners();
+      return;
+    }
+    var changed = false;
+    for (final job in _jobs.where(_needsSubtitles).toList()) {
+      if (!stillWaiting(job)) continue;
+      final source = File(job.path).absolute;
+      final page = source.uri.toString();
+      final id = SubtitleStore.idForVideo(page, source.path);
+      final queued = queue.items.where((item) => item.job.id == id).firstOrNull;
+      if (queued?.state == PcJobState.queued ||
+          queued?.state == PcJobState.working ||
+          queued?.session != null) {
+        _retrySubtitles.remove(job.id);
+        continue;
+      }
+      try {
+        final subtitles = await findCompleteSubtitles(
+          source.path,
+          subsId: job.subsId.isNotEmpty ? job.subsId : id,
+        );
+        if (!stillWaiting(job)) continue;
+        if (subtitles != null) {
+          job.subsId = subtitles.id;
+          job.waitingForSubtitles = false;
+          _retrySubtitles.remove(job.id);
+          changed = true;
+        } else if (queued != null) {
+          if (_retrySubtitles.remove(job.id)) {
+            await queue.again(id);
+          } else {
+            final detail = queued.state == PcJobState.failed
+                ? queued.detail
+                : 'Chưa có phụ đề cho toàn bộ video';
+            throw R2Error(detail);
+          }
+        } else {
+          if (!await source.exists()) {
+            throw const R2Error('Video gốc không còn trên máy');
+          }
+          if (!stillWaiting(job)) continue;
+          _retrySubtitles.remove(job.id);
+          await queue.addJobs([
+            PcJob(
+              id: id,
+              page: page,
+              source: source.path,
+              title: p.basename(source.path),
+            ),
+          ]);
+        }
+      } catch (e) {
+        if (!stillWaiting(job)) continue;
+        job.state = UploadState.failed;
+        job.error = 'Chưa làm xong phụ đề. ${e is R2Error ? e.message : e}';
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _save();
+      notifyListeners();
+    }
+  }
+
+  void _pumpUploads() {
     if (_running != null) return;
-    final next = _jobs.where((j) => j.state == UploadState.waiting).firstOrNull;
+    final next = _jobs
+        .where((j) => j.state == UploadState.waiting && !j.waitingForSubtitles)
+        .firstOrNull;
     if (next == null) return;
     _running = next;
     unawaited(

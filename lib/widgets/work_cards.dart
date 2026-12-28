@@ -18,6 +18,7 @@ import '../services/video_library.dart';
 import 'activity_icon.dart';
 import 'common.dart';
 import 'context_approval_sheet.dart';
+import 'film_metadata_review.dart';
 import 'pc_link_ui.dart';
 import 'subtitle_resume.dart';
 import 'subtitle_revision.dart';
@@ -45,6 +46,7 @@ class _WorkCardState extends State<WorkCard> {
     ActiveWork.stopped,
     SubtitleRevisionManager.instance,
     BatchRetranslate.metadataWork,
+    FilmMetadataDraft.pending,
     PcLink.instance.sent,
     PcLink.instance.status,
     PcLink.instance.problem,
@@ -80,6 +82,7 @@ class _WorkCardState extends State<WorkCard> {
       ];
       final jobs = SubtitleRevisionManager.instance.jobs;
       final metadata = BatchRetranslate.metadataWork.value;
+      final metadataDrafts = FilmMetadataDraft.pending.value.values;
       final metadataErrors = metadata.values
           .where((j) => j.error != null)
           .length;
@@ -96,6 +99,7 @@ class _WorkCardState extends State<WorkCard> {
           works.length +
           jobs.length +
           metadata.length +
+          metadataDrafts.length +
           sent.length +
           stopped.length;
       if (count == 0) return const SizedBox.shrink();
@@ -127,6 +131,8 @@ class _WorkCardState extends State<WorkCard> {
                       if (works.length > waiting.length)
                         '${works.length - waiting.length} đang làm',
                       if (waiting.isNotEmpty) '${waiting.length} chờ duyệt',
+                      if (metadataDrafts.isNotEmpty)
+                        '${metadataDrafts.length} chờ duyệt tag',
                       if (sent.isNotEmpty) '${sent.length} trên máy tính',
                       if (jobs.isNotEmpty) '${jobs.length} dịch lại',
                       if (metadataPending > 0) '$metadataPending làm tag',
@@ -190,6 +196,8 @@ class _WorkCardState extends State<WorkCard> {
                     ),
                   ),
                 for (final w in open ? works : waiting) _WorkRow(work: w),
+                for (final draft in metadataDrafts)
+                  FilmMetadataReviewRow(draft: draft),
                 for (final MapEntry(:key, :value) in metadata.entries)
                   if (open ||
                       value.running ||
@@ -299,6 +307,7 @@ class SubtitleTaskProgress extends StatelessWidget {
 
   static final _work = Listenable.merge([
     BatchRetranslate.metadataWork,
+    FilmMetadataDraft.pending,
     SubtitleRevisionManager.instance,
   ]);
 
@@ -306,6 +315,8 @@ class SubtitleTaskProgress extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _work,
     builder: (context, _) {
+      final draft = FilmMetadataDraft.pending.value[videoId];
+      if (draft != null) return FilmMetadataReviewRow(draft: draft);
       final pending = BatchRetranslate.metadataWork.value[videoId];
       if (pending != null) return _MetadataRow(id: videoId, job: pending);
       final revision = SubtitleRevisionManager.instance.jobFor(videoId);

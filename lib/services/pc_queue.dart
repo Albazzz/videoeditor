@@ -1162,7 +1162,8 @@ source: fresh.src,
       }
     }
     // Without the length a stream cut short looks finished.
-    if (job.duration <= 0 && job.source.startsWith('http')) {
+    if (job.duration <= 0 &&
+        (job.source.startsWith('http') || job.page.startsWith('file:'))) {
       q.detail = 'Đang đọc độ dài phim…';
       notifyListeners();
       final length = await measure(job);

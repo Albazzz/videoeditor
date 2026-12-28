@@ -280,7 +280,10 @@ class BatchRetranslate {
     String description = '',
     bool refreshPerformers = false,
   }) {
-    if (_queued.containsKey(id)) return false;
+    if (_queued.containsKey(id) ||
+        FilmMetadataDraft.pending.value.containsKey(id)) {
+      return false;
+    }
     final epoch = SubtitleStore.epochOf(id);
     void retry() => enqueueAutomaticMetadata(
       id,
@@ -469,43 +472,61 @@ class BatchRetranslate {
                       .where(appSettings.isSharedTagVisible)
                       .toList();
             final titleOut = refreshPerformers ? '' : meta.suggestedTitle;
-            if (localVideo != null) {
-              await VideoLibrary.updateFilmMetadata(
-                localVideo,
-                titleOut,
-                tags,
-                isCancelled: obsolete,
-              );
-              if (!obsolete()) {
-                live?.session.mergeFilmMetadata(titleOut, tags);
-              }
-            } else if (bookmark == null) {
-              final saver = ActiveWork.find(id)?.saver ?? live?.saver;
-              if (saver != null) {
-                await saver.updateFilmMetadata(
-                  titleOut,
-                  tags,
-                  isCancelled: obsolete,
-                );
-              } else {
-                await SubtitleStore.updateFilmMetadata(
-                  id,
-                  titleOut,
-                  tags,
-                  ifEpoch: epoch,
-                  isCancelled: obsolete,
-                );
-              }
-            }
-            if (!obsolete() && page.startsWith('http')) {
-              await Bookmarks.applyAiMetadata(
-                page,
-                suggestedTitle: titleOut,
-                suggestedTags: tags,
-                ifAdded: bookmark?.added,
-                isCancelled: obsolete,
-              );
-            }
+            await FilmMetadataDraft.reviewOrApply(
+              id: id,
+              film: saved?.title ?? bookmark?.title ?? input,
+              title: titleOut,
+              tags: tags,
+              apply: (title, selectedTags) async {
+                if (obsolete()) return;
+                final editedTitle = title.isNotEmpty && title != titleOut;
+                final running = ActiveWork.find(id);
+                final visibleTags = selectedTags
+                    .where(appSettings.isSharedTagVisible)
+                    .toList();
+                if (localVideo != null) {
+                  await VideoLibrary.updateFilmMetadata(
+                    localVideo,
+                    title,
+                    visibleTags,
+                    userTitled: editedTitle,
+                    isCancelled: obsolete,
+                  );
+                  if (!obsolete()) {
+                    running?.session.mergeFilmMetadata(title, visibleTags);
+                  }
+                } else if (bookmark == null) {
+                  final saver = running?.saver;
+                  if (saver != null) {
+                    await saver.updateFilmMetadata(
+                      title,
+                      visibleTags,
+                      userTitled: editedTitle,
+                      isCancelled: obsolete,
+                    );
+                  } else {
+                    await SubtitleStore.updateFilmMetadata(
+                      id,
+                      title,
+                      visibleTags,
+                      userTitled: editedTitle,
+                      ifEpoch: epoch,
+                      isCancelled: obsolete,
+                    );
+                  }
+                }
+                if (!obsolete() && page.startsWith('http')) {
+                  await Bookmarks.applyAiMetadata(
+                    page,
+                    suggestedTitle: title,
+                    suggestedTags: visibleTags,
+                    userTitled: editedTitle,
+                    ifAdded: bookmark?.added,
+                    isCancelled: obsolete,
+                  );
+                }
+              },
+            );
             if (!obsolete() && !refreshPerformers && errors.isEmpty) {
               _completedMetadata[cacheKey] = meta;
               if (_completedMetadata.length > 200) {
@@ -683,7 +704,7 @@ class BatchRetranslate {
           if (task.cancelled) return null;
           if (text.isEmpty && metadataOnly) return 'AI trả về kết quả trống';
           if (text.isNotEmpty) {
-            final meta = parseFilmSummaryMetadata(
+            var meta = parseFilmSummaryMetadata(
               text,
               fallbackTitle: '${saved.pageTitle}\n${saved.title}',
               description: saved.pageDescription,
@@ -707,6 +728,68 @@ class BatchRetranslate {
               return 'AI không trả về tiêu đề hoặc tag theo định dạng yêu cầu';
             }
             context = meta.filmContext;
+            if (appSettings.filmMetadataApproval) {
+              final epoch = SubtitleStore.epochOf(id);
+              final draftTitle =
+                  !tagsOnly && (!saved.userTitled || overwriteUserTitle)
+                  ? meta.suggestedTitle
+                  : '';
+              final page = saved.page;
+              await FilmMetadataDraft.reviewOrApply(
+                id: id,
+                film: saved.title,
+                title: draftTitle,
+                tags: meta.suggestedTags,
+                apply: (title, tags) async {
+                  bool stale() =>
+                      task.cancelled || SubtitleStore.epochOf(id) != epoch;
+                  if (stale()) return;
+                  final edited = title.isNotEmpty && title != draftTitle;
+                  if (isStoreEntry) {
+                    final approved = FilmSummaryMetadata(
+                      filmContext: '',
+                      suggestedTitle: title,
+                      suggestedTags: tags,
+                    );
+                    await saveAiMetadata(
+                      id,
+                      approved,
+                      replaceTags: replaceTags && tags.isNotEmpty,
+                      overwriteUserTitle: overwriteUserTitle,
+                      isCancelled: stale,
+                    );
+                    if (edited && !stale()) {
+                      await SubtitleStore.updateFilmMetadata(
+                        id,
+                        title,
+                        const [],
+                        userTitled: true,
+                        ifEpoch: epoch,
+                        isCancelled: stale,
+                      );
+                      if (page.startsWith('http')) {
+                        await Bookmarks.applyAiMetadata(
+                          page,
+                          suggestedTitle: title,
+                          userTitled: true,
+                          isCancelled: stale,
+                        );
+                      }
+                    }
+                  } else if (id.startsWith('file:')) {
+                    await VideoLibrary.updateFilmMetadata(
+                      VideoItem(File(id.substring(5)), false),
+                      title,
+                      tags,
+                      userTitled: edited,
+                      isCancelled: stale,
+                    );
+                  }
+                },
+              );
+              if (tagsOnly) return null;
+              meta = FilmSummaryMetadata(filmContext: context);
+            }
             if (isStoreEntry) {
               await saveAiMetadata(
                 id,

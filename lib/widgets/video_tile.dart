@@ -363,7 +363,10 @@ Widget _iconButton(IconData icon, String tip, VoidCallback onPressed) =>
 /// An upload's state, with pause / carry on / stop.
 Widget uploadStatus(UploadJob job, CloudUploads queue) {
   final label = switch (job.state) {
-    UploadState.waiting => 'Chờ tải lên Cloud',
+    UploadState.waiting =>
+      job.waitingForSubtitles
+          ? 'Chờ làm phụ đề trên video gốc'
+          : 'Chờ tải lên Cloud',
     UploadState.preparing => 'Đang chuẩn bị · ${job.mode.label}…',
     UploadState.uploading =>
       'Đang tải lên · ${transferText(job.sent, job.size, job.speed)}',
@@ -394,7 +397,7 @@ Widget uploadStatus(UploadJob job, CloudUploads queue) {
   );
 }
 
-typedef UploadChoice = ({UploadMode mode, double speed});
+typedef UploadChoice = ({UploadMode mode, double speed, bool subtitlesFirst});
 
 const kUploadSpeeds = <double>[1, 1.5, 2];
 
@@ -405,14 +408,13 @@ Future<UploadChoice?> chooseUploadOptions(
   BuildContext context, {
   bool replacing = false,
   UploadMode initial = UploadMode.faststart,
-  bool allowSpeedUp = false,
+  bool canMakeSubtitles = false,
   double initialSpeed = 1,
 }) => showDialog<UploadChoice>(
   context: context,
   builder: (context) {
-    var speed = allowSpeedUp && kUploadSpeeds.contains(initialSpeed)
-        ? initialSpeed
-        : 1.0;
+    var speed = kUploadSpeeds.contains(initialSpeed) ? initialSpeed : 1.0;
+    var subtitlesFirst = false;
     var selected = speed > 1 && !initial.compresses
         ? UploadMode.balanced
         : initial;
@@ -460,25 +462,25 @@ Future<UploadChoice?> chooseUploadOptions(
                           ChoiceChip(
                             label: Text(formatUploadSpeed(s)),
                             selected: speed == s,
-                            onSelected: s > 1 && !allowSpeedUp
-                                ? null
-                                : (_) => setState(() {
-                                    speed = s;
-                                    if (speed > 1 && !selected.compresses) {
-                                      selected = UploadMode.balanced;
-                                    }
-                                  }),
+                            onSelected: (_) => setState(() {
+                              speed = s;
+                              if (speed > 1 && !selected.compresses) {
+                                selected = UploadMode.balanced;
+                              }
+                            }),
                           ),
                       ],
                     ),
                   ),
-                  if (!allowSpeedUp)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-                      child: Text(
-                        'Làm phụ đề trước (nhận dạng trên âm thanh gốc chính xác hơn)',
-                        style: Theme.of(context).textTheme.bodySmall,
+                  if (canMakeSubtitles && speed > 1)
+                    CheckboxListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
                       ),
+                      title: const Text('Làm phụ đề trước khi tải lên'),
+                      value: subtitlesFirst,
+                      onChanged: (value) =>
+                          setState(() => subtitlesFirst = value ?? false),
                     ),
                 ],
               ],
@@ -490,10 +492,11 @@ Future<UploadChoice?> chooseUploadOptions(
               child: const Text('Huỷ'),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(
-                context,
-                (mode: selected, speed: speed),
-              ),
+              onPressed: () => Navigator.pop(context, (
+                mode: selected,
+                speed: speed,
+                subtitlesFirst: !replacing && speed > 1 && subtitlesFirst,
+              )),
               child: Text(replacing ? 'Tối ưu' : 'Tải lên'),
             ),
           ],

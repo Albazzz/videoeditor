@@ -194,7 +194,8 @@ class VideoLibrary {
       id: 'file:${item.file.absolute.path}',
       title: data['filmTitle'] as String? ?? item.name,
       pageTitle: item.name,
-      aiTitled: data['filmTitle'] is String,
+      userTitled: data['filmTitleEdited'] == true,
+      aiTitled: data['filmTitle'] is String && data['filmTitleEdited'] != true,
       page: item.file.uri.toString(),
       source: item.file.path,
       language: data['language'] as String? ?? 'auto',
@@ -239,10 +240,14 @@ class VideoLibrary {
     String title,
     List<String> tags, {
     required bool Function() isCancelled,
+    bool userTitled = false,
   }) => _writeSerially(item, () async {
     final data = await _subtitleData(item) ?? <String, dynamic>{};
     if (!await item.file.exists() || isCancelled()) return;
-    if (title.isNotEmpty) data['filmTitle'] = title;
+    if (title.isNotEmpty && data['filmTitleEdited'] != true) {
+      data['filmTitle'] = title;
+      if (userTitled) data['filmTitleEdited'] = true;
+    }
     data['tags'] = mergeFilmTags([
       for (final tag in data['tags'] as List? ?? const []) '$tag',
     ], tags);
@@ -288,6 +293,7 @@ class VideoLibrary {
       final nextSpeed = speed ?? ((old?['speed'] as num?)?.toDouble() ?? 1);
       await _writeSubtitleData(item, {
         if (old?['filmTitle'] case final String title) 'filmTitle': title,
+        if (old?['filmTitleEdited'] == true) 'filmTitleEdited': true,
         'language': language.isEmpty ? (old?['language'] ?? '') : language,
         'covered': ranges ?? old?['covered'] ?? [],
         'duration': duration ?? old?['duration'] ?? 0,

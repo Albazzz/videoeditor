@@ -1017,6 +1017,7 @@ class SubtitleStore {
     String title,
     List<String> tags, {
     int? ifEpoch,
+    bool userTitled = false,
     bool Function()? isCancelled,
   }) => _serial(id, () async {
     final current = await load(id);
@@ -1025,14 +1026,19 @@ class SubtitleStore {
         (isCancelled?.call() ?? false)) {
       return;
     }
-    final next = current.withSummary(
+    var next = current.withSummary(
       FilmSummaryMetadata(
         filmContext: current.filmContext,
         suggestedTitle: title,
         suggestedTags: tags,
       ),
     );
-    if (current.title != next.title || !listEquals(current.tags, next.tags)) {
+    if (userTitled && title.isNotEmpty && !current.userTitled) {
+      next = next.withTitle(title, userTitled: true);
+    }
+    if (current.title != next.title ||
+        current.userTitled != next.userTitled ||
+        !listEquals(current.tags, next.tags)) {
       await _saveEntry(next);
     }
   });
@@ -1489,12 +1495,14 @@ class SessionSaver {
     String title,
     List<String> tags, {
     required bool Function() isCancelled,
+    bool userTitled = false,
   }) {
     final saving = _pending.then((_) async {
       await SubtitleStore.updateFilmMetadata(
         id,
         title,
         tags,
+        userTitled: userTitled,
         ifEpoch: _epoch,
         isCancelled: isCancelled,
       );

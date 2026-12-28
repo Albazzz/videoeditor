@@ -488,6 +488,7 @@ class Bookmarks {
     List<String> suggestedTags = const [],
     bool replaceTags = false,
     bool overwriteUserTitle = false,
+    bool userTitled = false,
     DateTime? ifAdded,
     bool Function()? isCancelled,
   }) => _change((_) async {
@@ -514,9 +515,7 @@ class Bookmarks {
       final nextTags = replaceTags && suggestedTags.isNotEmpty
           ? normalizeFilmTags(allowed)
           : mergeFilmTags(all[i].tags, allowed);
-      final nextUserTitled = canSetTitle && overwriteUserTitle
-          ? false
-          : all[i].userTitled;
+      final nextUserTitled = canSetTitle ? userTitled : all[i].userTitled;
       if (nextTitle != all[i].title ||
           nextUserTitled != all[i].userTitled ||
           !listEquals(nextTags, all[i].tags)) {

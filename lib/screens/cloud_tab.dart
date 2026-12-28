@@ -451,12 +451,7 @@ class CloudUploadButton extends StatelessWidget {
         for (final p in paths) await CloudUploads.findCompleteSubtitles(p),
       ];
       if (!context.mounted) return;
-      final allowSpeedUp =
-          foundSubs.isNotEmpty && foundSubs.every((s) => s != null);
-      final choice = await chooseUploadOptions(
-        context,
-        allowSpeedUp: allowSpeedUp,
-      );
+      final choice = await chooseUploadOptions(context);
       if (choice == null || !context.mounted) return;
       AppLog.i(
         'cloud',

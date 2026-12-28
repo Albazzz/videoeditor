@@ -1,12 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video/models/cue.dart';
+import 'package:video/services/ai_metadata.dart';
 import 'package:video/services/app_settings.dart';
 import 'package:video/services/batch_retranslate.dart';
 import 'package:video/services/bookmarks.dart';
@@ -14,6 +16,7 @@ import 'package:video/services/openrouter_translator.dart';
 import 'package:video/services/saved_library.dart';
 import 'package:video/services/subtitle_revision.dart';
 import 'package:video/services/subtitle_store.dart';
+import 'package:video/widgets/film_metadata_review.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -39,60 +42,119 @@ void main() {
     }
   });
 
-  test(
-    'automatically saves title and separate performer tags without cues',
-    () async {
-      await appSettings.setOpenRouterKey('test-key');
-      appSettings.setSummaryEngine(kOpenRouter.id);
-      final bookmark = await Bookmarks.add(
-        'https://phim.example/saved',
-        'ABC-121 夏日',
-        originalTitle: 'ABC-121 夏日',
-        description: '出演者：山田 葵、佐藤 美香',
-      );
-      var requests = 0;
-      await http.runWithClient(
-        () async {
-          expect(
-            BatchRetranslate.enqueueAutomaticMetadata(
-              bookmark.url,
-              bookmark: bookmark,
-            ),
-            isTrue,
-          );
-          await BatchRetranslate.idle();
-        },
-        () => MockClient((request) async {
-          requests++;
-          final body = jsonDecode(request.body) as Map<String, dynamic>;
-          final instruction =
-              (body['messages'] as List).first['content'] as String;
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode({
-                'choices': [
-                  {
-                    'message': {
-                      'content': instruction.contains('Tiêu đề:')
-                          ? 'Tiêu đề: Mùa hè\nDiễn viên: 山田 葵, 佐藤 美香'
-                          : 'Tags: ABC\nDiễn viên: 山田 葵, 佐藤 美香\nThể loại: Tình cảm',
+  for (final review in [false, true]) {
+    test(
+      'automatically generates title and separate performer tags with review $review',
+      () async {
+        appSettings.setAiOption('filmMetadataApproval', review);
+        await appSettings.setOpenRouterKey('test-key');
+        appSettings.setSummaryEngine(kOpenRouter.id);
+        final bookmark = await Bookmarks.add(
+          'https://phim.example/saved-$review',
+          'ABC-121 夏日',
+          originalTitle: 'ABC-121 夏日',
+          description: '出演者：山田 葵、佐藤 美香',
+        );
+        var requests = 0;
+        await http.runWithClient(
+          () async {
+            expect(
+              BatchRetranslate.enqueueAutomaticMetadata(
+                bookmark.url,
+                bookmark: bookmark,
+              ),
+              isTrue,
+            );
+            await BatchRetranslate.idle();
+          },
+          () => MockClient((request) async {
+            requests++;
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final instruction =
+                (body['messages'] as List).first['content'] as String;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {
+                        'content': instruction.contains('Tiêu đề:')
+                            ? 'Tiêu đề: Mùa hè\nDiễn viên: 山田 葵, 佐藤 美香'
+                            : 'Tags: ABC\nDiễn viên: 山田 葵, 佐藤 美香\nThể loại: Tình cảm',
+                      },
                     },
-                  },
-                ],
-              }),
-            ),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }),
-      );
-      expect(requests, 2);
-      final saved = (await Bookmarks.load()).single;
-      expect(saved.title, 'ABC-121 - Mùa hè - 山田 葵, 佐藤 美香');
-      expect(saved.tags, containsAll(['ABC', '山田 葵', '佐藤 美香', 'Tình cảm']));
-      expect(BatchRetranslate.metadataWork.value[bookmark.url], isNull);
-    },
-  );
+                  ],
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+        expect(requests, 2);
+        if (review) {
+          final before = (await Bookmarks.load()).single;
+          expect(before.title, bookmark.title);
+          expect(before.tags, isEmpty);
+          final draft = FilmMetadataDraft.pending.value[bookmark.url]!;
+          expect(draft.title, 'ABC-121 - Mùa hè - 山田 葵, 佐藤 美香');
+          await draft.approve('ABC-121 - Hè năm ấy - 山田 葵', ['ABC', '山田 葵']);
+          expect(FilmMetadataDraft.pending.value[bookmark.url], isNull);
+          final approved = (await Bookmarks.load()).single;
+          expect(approved.title, 'ABC-121 - Hè năm ấy - 山田 葵');
+          expect(approved.tags, ['ABC', '山田 葵']);
+          expect(approved.userTitled, isTrue);
+          return;
+        }
+        final saved = (await Bookmarks.load()).single;
+        expect(saved.title, 'ABC-121 - Mùa hè - 山田 葵, 佐藤 美香');
+        expect(saved.tags, containsAll(['ABC', '山田 葵', '佐藤 美香', 'Tình cảm']));
+        expect(BatchRetranslate.metadataWork.value[bookmark.url], isNull);
+      },
+    );
+  }
+
+  test('discarding a metadata draft never applies it', () async {
+    appSettings.setAiOption('filmMetadataApproval', true);
+    await FilmMetadataDraft.reviewOrApply(
+      id: 'discard',
+      film: 'Phim',
+      title: 'Đề xuất',
+      tags: ['ABC'],
+      apply: (_, _) async => fail('Discarded metadata was applied'),
+    );
+    final draft = FilmMetadataDraft.pending.value['discard']!;
+    draft.discard();
+    expect(FilmMetadataDraft.pending.value, isEmpty);
+    await draft.approve(draft.title, draft.tags);
+  });
+
+  testWidgets('review dialog saves the edited title and selected tags', (tester) async {
+    appSettings.setAiOption('filmMetadataApproval', true);
+    (String, List<String>)? result;
+    await FilmMetadataDraft.reviewOrApply(
+      id: 'dialog',
+      film: 'Phim gốc',
+      title: 'Tên gợi ý',
+      tags: ['ABC', 'Tên sai'],
+      apply: (title, tags) async { result = (title, tags); },
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: FilmMetadataReviewRow(draft: FilmMetadataDraft.pending.value['dialog']!),
+      ),
+    ));
+    await tester.tap(find.text('Duyệt'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    await tester.enterText(find.byType(TextField), 'Tên đã sửa');
+    await tester.tap(find.byTooltip('Bỏ tag Tên sai'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Áp dụng'));
+    await tester.pumpAndSettle();
+    expect(result?.$1, 'Tên đã sửa');
+    expect(result?.$2, ['ABC']);
+  });
 
   test(
     'parseFilmSummaryMetadata splits Tiêu đề, Tags, and keeps 3-part context',

@@ -1,7 +1,76 @@
+import 'package:flutter/foundation.dart';
+
 import 'active_work.dart';
+import 'app_settings.dart';
 import 'bookmarks.dart';
 import 'openrouter_translator.dart';
 import 'subtitle_store.dart';
+
+class FilmMetadataDraft {
+  FilmMetadataDraft._(
+    this._apply, {
+    required this.id,
+    required this.film,
+    required this.title,
+    required this.tags,
+  });
+
+  final String id, film, title;
+  final List<String> tags;
+  final Future<void> Function(String, List<String>) _apply;
+
+  static final _pending = ValueNotifier<Map<String, FilmMetadataDraft>>(
+    const {},
+  );
+  static final _applying = <String>{};
+  static ValueListenable<Map<String, FilmMetadataDraft>> get pending =>
+      _pending;
+
+  static Future<void> reviewOrApply({
+    required String id,
+    required String film,
+    required String title,
+    required List<String> tags,
+    required Future<void> Function(String, List<String>) apply,
+  }) async {
+    if (title.isEmpty && tags.isEmpty) return;
+    if (!appSettings.filmMetadataApproval) {
+      await apply(title, tags);
+      return;
+    }
+    if (_pending.value.containsKey(id)) return;
+    _pending.value = Map.unmodifiable({
+      ..._pending.value,
+      id: FilmMetadataDraft._(
+        apply,
+        id: id,
+        film: film,
+        title: title,
+        tags: List.unmodifiable(tags),
+      ),
+    });
+  }
+
+  Future<void> approve(String title, List<String> tags) async {
+    if (!identical(_pending.value[id], this) || !_applying.add(id)) return;
+    try {
+      await _apply(title.trim(), normalizeFilmTags(tags));
+      _remove();
+    } finally {
+      _applying.remove(id);
+    }
+  }
+
+  void discard() {
+    if (!_applying.contains(id)) _remove();
+  }
+
+  void _remove() {
+    if (identical(_pending.value[id], this)) {
+      _pending.value = Map.unmodifiable({..._pending.value}..remove(id));
+    }
+  }
+}
 
 /// Keeps what an AI summary said about film [id] everywhere it is shown: the
 /// subtitles being made, the saved entry and its bookmark. A title the user

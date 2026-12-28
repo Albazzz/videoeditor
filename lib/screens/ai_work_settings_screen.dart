@@ -141,7 +141,18 @@ class _AiWorkSettingsScreenState extends State<AiWorkSettingsScreen> {
             ])
               ExpansionTile(
                 title: Text(title),
-                children: [for (final work in works) _tile(context, work)],
+                children: [
+                  for (final work in works) _tile(context, work),
+                  if (works.contains(AiWork.tags))
+                    SwitchListTile(
+                      title: const Text('Duyệt tiêu đề và tag tự động'),
+                      value: appSettings.filmMetadataApproval,
+                      onChanged: (value) => appSettings.setAiOption(
+                        'filmMetadataApproval',
+                        value,
+                      ),
+                    ),
+                ],
               ),
         ],
       ),

@@ -674,11 +674,15 @@ class SubtitleSession extends ChangeNotifier with WidgetsBindingObserver {
           apiKeyOverride: exec.apiKey,
           endpointOverride: exec.endpoint,
           promptOverride: exec.prompt,
-          includeMetadata: !managesFilmMetadata,
+          includeMetadata:
+              !managesFilmMetadata && !appSettings.filmMetadataApproval,
         );
         if (!_planning || _disposed || stopped) return;
         if (text.isEmpty) throw StateError('Trống');
-        _applySummaryOutput(text, contextOnly: managesFilmMetadata);
+        _applySummaryOutput(
+          text,
+          contextOnly: managesFilmMetadata || appSettings.filmMetadataApproval,
+        );
         summaryModelUsed = exec.model;
         cueRevision++;
         _summedEarly = !finalPass && _requireApproval;

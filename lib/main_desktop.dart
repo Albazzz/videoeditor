@@ -13,9 +13,11 @@ import 'screens/subtitle_library_screen.dart';
 import 'screens/translation_settings_screen.dart';
 import 'services/app_identity.dart';
 import 'services/ai_model_catalog.dart';
+import 'services/ai_metadata.dart';
 import 'services/app_log.dart';
 import 'services/app_settings.dart';
 import 'services/batch_retranslate.dart';
+import 'services/cloud/cloud_upload.dart';
 import 'services/crash_trail.dart';
 import 'services/model_store.dart';
 import 'services/pc_queue.dart';
@@ -28,6 +30,7 @@ import 'widgets/avatar_frame_settings.dart';
 import 'widgets/common.dart';
 import 'widgets/context_approval_sheet.dart';
 import 'widgets/desktop_media.dart';
+import 'widgets/film_metadata_review.dart';
 import 'widgets/tag_dialogs.dart';
 
 /// Video Sub for the computer: makes subtitles for films the phone sends
@@ -81,6 +84,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
   @override
   void initState() {
     super.initState();
+    CloudUploads.instance.useSubtitleQueue(_queue);
     _queue.addListener(_changed);
     appSettings.addListener(_changed);
     unawaited(_start());
@@ -88,6 +92,7 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
 
   @override
   void dispose() {
+    CloudUploads.instance.useSubtitleQueue(null);
     _queue.removeListener(_changed);
     appSettings.removeListener(_changed);
     unawaited(_server?.close());
@@ -989,6 +994,15 @@ class _PcHomeScreenState extends State<PcHomeScreen> {
           _phoneQueueCard(theme),
           if (_queue.phoneQueue.isNotEmpty) const SizedBox(height: 8),
           _queueCard(theme),
+          ValueListenableBuilder(
+            valueListenable: FilmMetadataDraft.pending,
+            builder: (context, drafts, _) => Column(
+              children: [
+                for (final draft in drafts.values)
+                  FilmMetadataReviewRow(draft: draft),
+              ],
+            ),
+          ),
           const SizedBox(height: 8),
           SharedFoldersCard(share: _share),
           const SizedBox(height: 8),

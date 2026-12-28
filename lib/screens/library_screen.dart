@@ -329,10 +329,7 @@ class _LocalListState extends State<_LocalList> {
       final size = await item.file.length();
       final subs = await CloudUploads.findCompleteSubtitles(item.file.path);
       if (!mounted) return;
-      final choice = await chooseUploadOptions(
-        context,
-        allowSpeedUp: subs != null,
-      );
+      final choice = await chooseUploadOptions(context);
       if (choice == null || !mounted) return;
       if (!choice.mode.compresses &&
           choice.speed == 1 &&
