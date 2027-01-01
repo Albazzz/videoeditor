@@ -956,7 +956,7 @@ void main() {
   );
 
   testWidgets(
-    'same-site navigation does not trust cross-site script redirects, and post-load redirects are blocked',
+    'strict domain lock stops cross-site links, forms, and pre-commit redirects while allowing Google Search, SSO, and video iframes',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -967,7 +967,8 @@ void main() {
       final view = platform.views.single;
 
       // 1. Movie page loads; tapping a same-site link (/pop) must NOT allow
-      //    a subsequent scripted redirect to an ad/tracker host.
+      //    either a pre-commit intermediary 302 or a post-load script jump to
+      //    another domain, and cross-site fake links / forms stay blocked too.
       view.controller.visit('https://missav.ws/watch/1', 'Film');
       await tester.pumpAndSettle();
       expect(
@@ -977,6 +978,17 @@ void main() {
             request: URLRequest(url: WebUri('https://missav.ws/pop')),
             isForMainFrame: true,
             navigationType: NavigationType.LINK_ACTIVATED,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://bcd.other/intermediary')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
           ),
         ),
         NavigationActionPolicy.CANCEL,
@@ -993,10 +1005,43 @@ void main() {
         ),
         NavigationActionPolicy.CANCEL,
       );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://bcd.other/fake-link')),
+            isForMainFrame: true,
+            navigationType: NavigationType.LINK_ACTIVATED,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://bcd.other/form-post')),
+            isForMainFrame: true,
+            navigationType: NavigationType.FORM_SUBMITTED,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      // External player iframes (subframes) must continue loading normally.
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://player.cdn.other/embed')),
+            isForMainFrame: false,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
 
-      // 2. Real cross-site LINK_ACTIVATED works without vsubTap, allows an
-      //    in-flight 30x redirect before load stops, and blocks later OTHER
-      //    redirects once onLoadStop fires.
+      // 2. Google Search allows leaving via LINK_ACTIVATED and permits same-site
+      //    upgrades pre-commit, while blocking cross-site 30x redirects.
       view.controller.visit('https://www.google.com/search?q=phim', 'Google');
       await tester.pumpAndSettle();
       expect(
@@ -1010,7 +1055,30 @@ void main() {
         ),
         NavigationActionPolicy.CANCEL,
       );
-      // Before commit, an in-flight 30x hop passes.
+      // Before commit, example.org and a same-site upgrade (m.example.org) pass,
+      // while switching to an unrelated cross-site domain (mirror.other) is blocked.
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://example.org/watch')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://m.example.org/watch')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
       expect(
         await view.params.shouldOverrideUrlLoading!(
           view.controller.facade,
@@ -1020,10 +1088,8 @@ void main() {
             navigationType: NavigationType.OTHER,
           ),
         ),
-        NavigationActionPolicy.ALLOW,
+        NavigationActionPolicy.CANCEL,
       );
-      // As soon as the new page commits (before onLoadStop finishes), scripts
-      // on that page cannot hijack the tab anymore.
       view.params.onPageCommitVisible!(
         view.controller.facade,
         WebUri('https://example.org/watch'),
@@ -1039,17 +1105,39 @@ void main() {
         ),
         NavigationActionPolicy.CANCEL,
       );
-      await tester.pumpAndSettle(); // finishes loadUrl -> triggers onLoadStop
+      await tester.pumpAndSettle();
+
+      // 3. SSO login to accounts.google.com and returning back to the site works.
+      view.controller.visit('https://example.org/login', 'Login');
+      await tester.pumpAndSettle();
       expect(
         await view.params.shouldOverrideUrlLoading!(
           view.controller.facade,
           NavigationAction(
-            request: URLRequest(url: WebUri('https://late-scam.other/')),
+            request: URLRequest(
+              url: WebUri('https://accounts.google.com/o/oauth2/v2/auth'),
+            ),
             isForMainFrame: true,
             navigationType: NavigationType.OTHER,
           ),
         ),
-        NavigationActionPolicy.CANCEL,
+        NavigationActionPolicy.ALLOW,
+      );
+      view.controller.visit(
+        'https://accounts.google.com/o/oauth2/v2/auth',
+        'Sign in',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://example.org/oauth/cb')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
       );
 
       await tester.pumpWidget(const SizedBox());
@@ -1058,7 +1146,7 @@ void main() {
   );
 
   testWidgets(
-    'blockRedirects still stops cross-site popups and pre-commit script redirects when adBlock is off',
+    'blockRedirects stops popups, Android cross-site taps, and 30x redirects when adBlock is off while allowing Vẫn mở and back',
     (tester) async {
       final prevAdBlock = appSettings.adBlock;
       final prevRedirects = appSettings.blockRedirects;
@@ -1130,10 +1218,30 @@ void main() {
         'https://bcd.other/landing',
       );
 
-      // 3. On Android, a pre-commit script redirect (isRedirect == false) must
-      //    not ride the 5-second redirect chain to jump from abc to bcd.
+      // 3. On Android, non-Google visible link taps are blocked too, while Google
+      //    Search taps pass (and pre-commit cross-site 30x redirects stay blocked).
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      view.controller.visit('https://abc.example/watch', 'ABC');
+      await tester.pumpAndSettle();
+      await view.controller.handlers['vsubTap']!([
+        {'href': 'https://unapproved.other/scam', 't': 1},
+      ]);
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://unapproved.other/scam')),
+            isForMainFrame: true,
+            hasGesture: true,
+            isRedirect: false,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+
+      // Google Search -> result tap is allowed on Android, but an unapproved
+      // pre-commit 30x redirect away from it is blocked.
       view.controller.visit('https://www.google.com/search?q=phim', 'Google');
       await tester.pumpAndSettle();
       await view.controller.handlers['vsubTap']!([
@@ -1155,20 +1263,36 @@ void main() {
         view.controller.facade,
         WebUri('https://abc.example/watch'),
       );
-      // Scripted jump before commit (isRedirect == false) is blocked.
+      for (final isRedirect in [false, true]) {
+        expect(
+          await view.params.shouldOverrideUrlLoading!(
+            view.controller.facade,
+            NavigationAction(
+              request: URLRequest(url: WebUri('https://unapproved.other/scam')),
+              isForMainFrame: true,
+              hasGesture: false,
+              isRedirect: isRedirect,
+            ),
+          ),
+          NavigationActionPolicy.CANCEL,
+        );
+      }
+
+      // 4. Android system Back arms temporary history trust so going back across
+      //    domains passes even when navigationType and gesture are omitted.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       expect(
         await view.params.shouldOverrideUrlLoading!(
           view.controller.facade,
           NavigationAction(
-            request: URLRequest(url: WebUri('https://bcd.other/scam')),
+            request: URLRequest(url: WebUri('https://unapproved.other/prev')),
             isForMainFrame: true,
-            hasGesture: false,
-            isRedirect: false,
           ),
         ),
-        NavigationActionPolicy.CANCEL,
+        NavigationActionPolicy.ALLOW,
       );
-      // Clear notice snackbar timer and verify widget disposal is clean.
+
       await tester.pumpWidget(const SizedBox());
       debugDefaultTargetPlatformOverride = null;
     },

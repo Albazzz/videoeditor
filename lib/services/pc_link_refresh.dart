@@ -165,11 +165,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
 
   final _allowedRedirectSites = <String>{};
   final _popupTracker = BlockedPopupTracker();
-
-  String? _trustedUrl;
-  var _trustedUrlUntil = DateTime(0);
-  bool _redirectChainActive = false;
-  var _redirectChainUntil = DateTime(0);
+  final _pendingTrust = PendingNavigationTrust();
   String _tapSite = '';
   var _tapAt = DateTime(0);
 
@@ -178,7 +174,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     super.initState();
     if (widget.page.startsWith('http')) {
       _lastHttpUrl = widget.page;
-      _armExactLoad(widget.page, followRedirects: true);
+      _pendingTrust.arm(widget.page);
     }
   }
 
@@ -188,19 +184,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     super.dispose();
   }
 
-  void _armExactLoad(String url, {bool followRedirects = false}) {
-    final until = DateTime.now().add(const Duration(seconds: 5));
-    _trustedUrl = url;
-    _trustedUrlUntil = until;
-    if (followRedirects) {
-      _redirectChainActive = true;
-      _redirectChainUntil = until;
-    }
-  }
-
   void _clearPendingTrust() {
-    _trustedUrl = null;
-    _redirectChainActive = false;
+    _pendingTrust.clear();
+    _allowHistoryUntil = DateTime(0);
   }
 
   bool _recentVisibleTapFor(Uri? target) {
@@ -248,8 +234,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     _blockedNoticeTimer?.cancel();
     setState(() => _blockedNoticeUrl = null);
     _popupTracker.clear(url);
+    _lastBlockNotice = DateTime(0);
     _allowedRedirectSites.add(siteOf(target.host));
-    _armExactLoad(url, followRedirects: true);
+    _pendingTrust.arm(url);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
 
@@ -276,7 +263,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     final reloadUrl = _pageUrl.startsWith('http')
         ? _pageUrl
         : (_lastHttpUrl.isNotEmpty ? _lastHttpUrl : widget.page);
-    _armExactLoad(reloadUrl, followRedirects: true);
+    _pendingTrust.arm(reloadUrl);
     _seen.clear();
     _frameM3u8.clear();
     _networkStreams.clear();
@@ -302,7 +289,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     final reloadUrl = _pageUrl.startsWith('http')
         ? _pageUrl
         : (_lastHttpUrl.isNotEmpty ? _lastHttpUrl : widget.page);
-    _armExactLoad(reloadUrl, followRedirects: true);
+    _pendingTrust.arm(reloadUrl);
     _seen.clear();
     _frameM3u8.clear();
     _networkStreams.clear();
@@ -845,52 +832,27 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
         final page = Uri.tryParse(_pageUrl);
         final fromMain = action.sourceFrame?.isMainFrame ?? true;
         final now = DateTime.now();
-        final exactMatch =
-            _trustedUrl != null &&
-            targetUrl.isNotEmpty &&
-            targetUrl == _trustedUrl &&
-            now.isBefore(_trustedUrlUntil);
-        final chainActive =
-            _redirectChainActive && now.isBefore(_redirectChainUntil);
-        final trusted =
-            exactMatch ||
-            isRedirectChainTrusted(
-              chainActive: chainActive,
-              fromMainFrame: fromMain,
-              isRedirect: action.isRedirect,
-              page: page,
-            );
         final navType = now.isBefore(_allowHistoryUntil)
             ? NavigationType.BACK_FORWARD
             : action.navigationType;
-        if (action.isForMainFrame && appSettings.blockRedirects) {
-          final recentTap = _recentVisibleTapFor(target);
-          final verdict = decideMainFrameNavigation(
-            target: target,
-            page: page,
-            fromMainFrame: fromMain,
-            type: navType,
-            // Windows WebView2 WebResourceRequested leaves hasGesture null.
-            hasGesture: action.hasGesture ?? (Platform.isWindows && recentTap),
-            trusted: trusted,
-            recentVisibleTap: recentTap,
-            allowedSites: _allowedRedirectSites,
-          );
-          if (verdict == NavVerdict.block) {
-            _clearPendingTrust();
-            _onBlocked(targetUrl, sameTab: true);
-            return NavigationActionPolicy.CANCEL;
-          }
-        }
-        if (exactMatch) _trustedUrl = null;
-        if (shouldArmRedirectChain(
+        final recentTap = _recentVisibleTapFor(target);
+        final allowed = evaluateMainFrameAction(
           target: target,
           page: page,
           isForMainFrame: action.isForMainFrame,
+          fromMainFrame: fromMain,
+          blockRedirects: appSettings.blockRedirects,
           type: navType,
-        )) {
-          _redirectChainActive = true;
-          _redirectChainUntil = now.add(const Duration(seconds: 5));
+          // Windows WebView2 WebResourceRequested leaves hasGesture null.
+          hasGesture: action.hasGesture ?? (Platform.isWindows && recentTap),
+          recentVisibleTap: recentTap,
+          pendingTrust: _pendingTrust,
+          allowedSites: _allowedRedirectSites,
+        );
+        if (!allowed) {
+          _clearPendingTrust();
+          _onBlocked(targetUrl, sameTab: true);
+          return NavigationActionPolicy.CANCEL;
         }
         return NavigationActionPolicy.ALLOW;
       },
@@ -916,8 +878,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           // which shouldOverrideUrlLoading (and about:blank recovery) cancels.
           return false;
         }
+        _pendingTrust.noteNavigation(page: page, target: target);
         if (targetUrl.startsWith('http')) {
-          _armExactLoad(targetUrl, followRedirects: true);
+          _pendingTrust.arm(targetUrl);
           unawaited(controller.loadUrl(urlRequest: action.request));
         }
         return false;
@@ -960,7 +923,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
         if ((next.isEmpty || next == 'about:blank') &&
             _lastHttpUrl.isNotEmpty) {
           AppLog.i('pc-web', 'Khôi phục trang sau popup trống');
-          _armExactLoad(_lastHttpUrl, followRedirects: true);
+          _pendingTrust.arm(_lastHttpUrl);
           unawaited(
             controller.loadUrl(
               urlRequest: URLRequest(url: WebUri(_lastHttpUrl)),
@@ -1142,7 +1105,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
               final url = _pageUrl.startsWith('http')
                   ? _pageUrl
                   : (_lastHttpUrl.isNotEmpty ? _lastHttpUrl : widget.page);
-              _armExactLoad(url, followRedirects: true);
+              _pendingTrust.arm(url);
               _web?.reload();
             },
           ),

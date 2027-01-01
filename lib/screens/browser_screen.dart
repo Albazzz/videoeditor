@@ -263,7 +263,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (didPop) return;
         final tab = _tabs.selected;
         if (tab.canGoBack) {
-          await _pages[tab.id]?.currentState?._web?.goBack();
+          await _pages[tab.id]?.currentState?.goBack();
         } else if (_tabs.tabs.length > 1) {
           _closeTab(tab.id);
         }
@@ -356,29 +356,24 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   final GlobalKey _webViewKey = GlobalKey();
   final _allowedRedirectSites = <String>{};
   final _popupTracker = BlockedPopupTracker();
-  String? _trustedUrl;
-  DateTime _trustedUrlUntil = DateTime(0);
-  bool _redirectChainActive = false;
-  DateTime _redirectChainUntil = DateTime(0);
+  final _pendingTrust = PendingNavigationTrust();
+  var _allowHistoryUntil = DateTime(0);
   DateTime _tapAt = DateTime(0);
   String _tapSite = '';
   int _frameSeq = 0;
   final _frameWaiters = <int, Completer<_CapturedVideoFrame?>>{};
   bool _capturingRegion = false;
 
-  void _armExactLoad(String url, {bool followRedirects = false}) {
-    final until = DateTime.now().add(const Duration(seconds: 5));
-    _trustedUrl = url;
-    _trustedUrlUntil = until;
-    if (followRedirects) {
-      _redirectChainActive = true;
-      _redirectChainUntil = until;
-    }
+  /// Navigates back in this tab while temporarily trusting Android/Windows
+  /// history loads that arrive without [NavigationType.BACK_FORWARD].
+  Future<void> goBack() async {
+    _allowHistoryUntil = DateTime.now().add(const Duration(seconds: 3));
+    await _web?.goBack();
   }
 
   void _clearPendingTrust() {
-    _trustedUrl = null;
-    _redirectChainActive = false;
+    _pendingTrust.clear();
+    _allowHistoryUntil = DateTime(0);
   }
 
   bool _recentVisibleTapFor(Uri? target) {
@@ -443,7 +438,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _loadFailed = false;
     _processTerminated = false;
     if (mounted) _address.text = targetUrl;
-    _armExactLoad(targetUrl, followRedirects: true);
+    _pendingTrust.arm(targetUrl);
     await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
   }
 
@@ -1054,7 +1049,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       widget.onNewTab(url: url, windowId: windowId, select: false);
       return windowId != null;
     }
-    _armExactLoad(url, followRedirects: true);
+    _pendingTrust.arm(url);
     _web?.loadUrl(urlRequest: request);
     return false;
   }
@@ -1092,9 +1087,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 onPressed: () {
                   if (!mounted) return;
                   _popupTracker.clear(url);
-                  if (sameTab) {
+                  _lastBlockNotice = DateTime(0);
+                  if (sameTab || !appSettings.backgroundLinks) {
                     _allowedRedirectSites.add(siteOf(target.host));
-                    _armExactLoad(url, followRedirects: true);
+                  }
+                  if (sameTab) {
+                    _pendingTrust.arm(url);
                     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
                   } else {
                     _openWindow(URLRequest(url: WebUri(url)));
@@ -1255,6 +1253,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final choice = await showBrowserHistory(context, history ?? WebHistory());
     if (choice == null || !mounted || !widget.active) return;
     if (choice.item case final WebHistoryItem item) {
+      _allowHistoryUntil = DateTime.now().add(const Duration(seconds: 3));
       await web.goTo(historyItem: item);
     } else if (choice.url case final String url) {
       if (choice.newTab) {
@@ -1339,7 +1338,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (!isInAppNavigation(Uri.tryParse(text))) return;
     FocusScope.of(context).unfocus();
-    _armExactLoad(text, followRedirects: true);
+    _pendingTrust.arm(text);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(text)));
   }
 
@@ -2577,49 +2576,25 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           return NavigationActionPolicy.CANCEL;
         }
       }
-      final exactMatch =
-          _trustedUrl != null &&
-          targetUrl.isNotEmpty &&
-          targetUrl == _trustedUrl &&
-          now.isBefore(_trustedUrlUntil);
-      final chainActive =
-          _redirectChainActive && now.isBefore(_redirectChainUntil);
-      final trusted =
-          exactMatch ||
-          isRedirectChainTrusted(
-            chainActive: chainActive,
-            fromMainFrame: fromMain,
-            isRedirect: action.isRedirect,
-            page: page,
-          );
-      if (action.isForMainFrame && appSettings.blockRedirects) {
-        final verdict = decideMainFrameNavigation(
-          target: target,
-          page: page,
-          fromMainFrame: fromMain,
-          type: action.navigationType,
-          hasGesture: action.hasGesture,
-          trusted: trusted,
-          recentVisibleTap: _recentVisibleTapFor(target),
-          allowedSites: _allowedRedirectSites,
-        );
-        if (verdict == NavVerdict.block) {
-          _clearPendingTrust();
-          _onBlocked(targetUrl, sameTab: true);
-          return NavigationActionPolicy.CANCEL;
-        }
-      }
-      if (exactMatch) _trustedUrl = null;
-      // Trust 30x redirects only for an already-allowed cross-site transition
-      // (or Google /url hop), never for arbitrary same-site or history hops.
-      if (shouldArmRedirectChain(
+      final navType = now.isBefore(_allowHistoryUntil)
+          ? NavigationType.BACK_FORWARD
+          : action.navigationType;
+      final allowed = evaluateMainFrameAction(
         target: target,
         page: page,
         isForMainFrame: action.isForMainFrame,
-        type: action.navigationType,
-      )) {
-        _redirectChainActive = true;
-        _redirectChainUntil = now.add(const Duration(seconds: 5));
+        fromMainFrame: fromMain,
+        blockRedirects: appSettings.blockRedirects,
+        type: navType,
+        hasGesture: action.hasGesture,
+        recentVisibleTap: _recentVisibleTapFor(target),
+        pendingTrust: _pendingTrust,
+        allowedSites: _allowedRedirectSites,
+      );
+      if (!allowed) {
+        _clearPendingTrust();
+        _onBlocked(targetUrl, sameTab: true);
+        return NavigationActionPolicy.CANCEL;
       }
       // Loading a tapped HTTP link ourselves keeps iOS universal links in
       // the WebView. Programmatic loads have a different navigation type.
@@ -2627,18 +2602,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           action.isForMainFrame &&
           action.navigationType == NavigationType.LINK_ACTIVATED &&
           (target?.scheme == 'https' || target?.scheme == 'http')) {
-        final pageHost = page?.host ?? '';
-        final crossSite =
-            target != null &&
-            target.host.isNotEmpty &&
-            pageHost.isNotEmpty &&
-            siteOf(target.host) != siteOf(pageHost);
-        final googleRedirect =
-            target != null &&
-            pageHost.isNotEmpty &&
-            siteOf(pageHost) == 'google.com' &&
-            target.path == '/url';
-        _armExactLoad(targetUrl, followRedirects: crossSite || googleRedirect);
+        _pendingTrust.arm(targetUrl);
         unawaited(
           Future<void>(() async {
             if (mounted) await controller.loadUrl(urlRequest: action.request);
@@ -2669,6 +2633,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         _onBlocked('${target ?? ''}');
         return false;
       }
+      _pendingTrust.noteNavigation(page: page, target: target);
       return _openWindow(action.request, windowId: action.windowId);
     },
     onCloseWindow: (_) => widget.onClose(),

@@ -66,49 +66,115 @@ void main() {
     );
   });
 
-  test('visible link taps allow cross-site navigation on iOS and Android', () {
-    // iOS LINK_ACTIVATED passes without waiting for JS vsubTap.
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://result.example/movie'),
-        page: page,
-        fromMainFrame: true,
-        type: NavigationType.LINK_ACTIVATED,
-        hasGesture: null,
-        trusted: false,
-        recentVisibleTap: false,
-        allowedSites: const {},
-      ),
-      NavVerdict.allow,
-    );
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://result.example/movie'),
-        page: page,
-        fromMainFrame: true,
-        type: null,
-        hasGesture: true,
-        trusted: false,
-        recentVisibleTap: true,
-        allowedSites: const {},
-      ),
-      NavVerdict.allow,
-    );
-    // Without a recent visible tap on Android (type == null), gesture alone blocks.
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://result.example/movie'),
-        page: page,
-        fromMainFrame: true,
-        type: null,
-        hasGesture: true,
-        trusted: false,
-        recentVisibleTap: false,
-        allowedSites: const {},
-      ),
-      NavVerdict.block,
-    );
-  });
+  test(
+    'strict domain lock blocks cross-site links and forms on non-Google sites while allowing Google Search',
+    () {
+      final google = Uri.parse('https://www.google.com/search?q=phim');
+      final regionalGoogle = Uri.parse(
+        'https://www.google.com.vn/search?q=phim',
+      );
+      final googleUrl = Uri.parse(
+        'https://www.google.com/url?q=https://result.example/movie',
+      );
+
+      // Leaving Google Search via user tap works on both iOS and Android.
+      for (final g in [google, regionalGoogle]) {
+        expect(
+          decideMainFrameNavigation(
+            target: Uri.parse('https://result.example/movie'),
+            page: g,
+            fromMainFrame: true,
+            type: NavigationType.LINK_ACTIVATED,
+            hasGesture: null,
+            trusted: false,
+            recentVisibleTap: false,
+            allowedSites: const {},
+          ),
+          NavVerdict.allow,
+        );
+        expect(
+          decideMainFrameNavigation(
+            target: Uri.parse('https://result.example/movie'),
+            page: g,
+            fromMainFrame: true,
+            type: null,
+            hasGesture: true,
+            trusted: false,
+            recentVisibleTap: true,
+            allowedSites: const {},
+          ),
+          NavVerdict.allow,
+        );
+      }
+
+      // Switching between regional Google domains is allowed.
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://www.google.com.vn/search?q=phim'),
+          page: google,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+
+      // Google /url interstitial allows only its requested destination (or non-ad fallback).
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://result.example/movie'),
+          page: googleUrl,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://unrequested.other/scam'),
+          page: googleUrl,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.block,
+      );
+
+      // On a regular site, cross-site links (iOS & Android), form submits, and
+      // gesture+vsubTap are all blocked under strict tab domain locking.
+      for (final (type, gesture, tap) in [
+        (NavigationType.LINK_ACTIVATED, null, false),
+        (NavigationType.FORM_SUBMITTED, true, false),
+        (NavigationType.FORM_RESUBMITTED, true, false),
+        (null, true, true),
+        (null, true, false),
+      ]) {
+        expect(
+          decideMainFrameNavigation(
+            target: Uri.parse('https://result.example/movie'),
+            page: page,
+            fromMainFrame: true,
+            type: type,
+            hasGesture: gesture,
+            trusted: false,
+            recentVisibleTap: tap,
+            allowedSites: const {},
+          ),
+          NavVerdict.block,
+        );
+      }
+    },
+  );
 
   test('child frames cannot redirect top window to another site', () {
     expect(
@@ -127,12 +193,12 @@ void main() {
   });
 
   test(
-    'trusted chain, history, reload, form submit, login and allowedSites work',
+    'trusted navigation, history, reload, SSO login and allowedSites work',
     () {
       expect(
         decideMainFrameNavigation(
-          target: Uri.parse('https://cdn-redirect.other/'),
-          page: page,
+          target: Uri.parse('https://www.phim.example/watch/1'),
+          page: Uri.parse('https://www.google.com/search?q=phim'),
           fromMainFrame: true,
           type: NavigationType.OTHER,
           hasGesture: false,
@@ -148,6 +214,19 @@ void main() {
           page: page,
           fromMainFrame: true,
           type: NavigationType.BACK_FORWARD,
+          hasGesture: null,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://other.site/x'),
+          page: page,
+          fromMainFrame: true,
+          type: NavigationType.RELOAD,
           hasGesture: null,
           trusted: false,
           recentVisibleTap: false,
@@ -180,6 +259,123 @@ void main() {
           allowedSites: const {'partner.example'},
         ),
         NavVerdict.allow,
+      );
+    },
+  );
+
+  test(
+    'PendingNavigationTrust allows same-site upgrades, SSO return, and Google /url hops while blocking cross-site 30x redirects',
+    () {
+      final trust = PendingNavigationTrust();
+      trust.arm('http://phim.example/watch/1');
+
+      // Exact URL and same-site www/https upgrades pass before commit.
+      expect(
+        trust.isTrusted(
+          Uri.parse('https://www.phim.example/watch/1'),
+          fromMainFrame: true,
+        ),
+        isTrue,
+      );
+      // Cross-site 30x hop before commit is rejected.
+      expect(
+        trust.isTrusted(
+          Uri.parse('https://mirror.other/watch'),
+          fromMainFrame: true,
+        ),
+        isFalse,
+      );
+
+      trust.clear();
+      expect(
+        trust.isTrusted(
+          Uri.parse('https://www.phim.example/watch/1'),
+          fromMainFrame: true,
+        ),
+        isFalse,
+      );
+
+      // Google /url search result arming trusts its target destination, not scam sites.
+      trust.arm('https://www.google.com/url?q=https://result.example/watch');
+      expect(
+        trust.isTrusted(
+          Uri.parse('https://result.example/watch'),
+          fromMainFrame: true,
+        ),
+        isTrue,
+      );
+      expect(
+        trust.isTrusted(
+          Uri.parse('https://dadgah.org/4/abc'),
+          fromMainFrame: true,
+        ),
+        isFalse,
+      );
+
+      // SSO step out + return back to the originating site works while leaving
+      // unrelated sites locked.
+      final allowedSites = <String>{};
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+          page: page,
+          isForMainFrame: true,
+          fromMainFrame: true,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isTrue,
+      );
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://phim.example/oauth/callback'),
+          page: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+          isForMainFrame: true,
+          fromMainFrame: true,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isTrue,
+      );
+      // From another unrelated site, phim.example is no longer treated as SSO return.
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://phim.example/watch/1'),
+          page: Uri.parse('https://other.site/'),
+          isForMainFrame: true,
+          fromMainFrame: true,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isFalse,
+      );
+      // Subframe player embeds stay unaffected.
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://player.cdn.other/embed.html'),
+          page: page,
+          isForMainFrame: false,
+          fromMainFrame: false,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isTrue,
       );
     },
   );
@@ -248,57 +444,6 @@ void main() {
           page: page,
           adBlock: false,
           blockRedirects: false,
-        ),
-        isFalse,
-      );
-    },
-  );
-
-  test(
-    'isRedirectChainTrusted rejects pre-commit scripted redirects on Android/Windows',
-    () {
-      expect(
-        isRedirectChainTrusted(
-          chainActive: true,
-          fromMainFrame: true,
-          isRedirect: false,
-          page: page,
-        ),
-        isFalse,
-      );
-      expect(
-        isRedirectChainTrusted(
-          chainActive: true,
-          fromMainFrame: true,
-          isRedirect: true,
-          page: page,
-        ),
-        isTrue,
-      );
-      expect(
-        isRedirectChainTrusted(
-          chainActive: true,
-          fromMainFrame: true,
-          isRedirect: null,
-          page: page,
-        ),
-        isTrue,
-      );
-      expect(
-        isRedirectChainTrusted(
-          chainActive: true,
-          fromMainFrame: true,
-          isRedirect: false,
-          page: Uri.parse('https://www.google.com/url?q=https://phim.example'),
-        ),
-        isTrue,
-      );
-      expect(
-        shouldArmRedirectChain(
-          target: Uri.parse('https://other.example/'),
-          page: page,
-          isForMainFrame: true,
-          type: NavigationType.BACK_FORWARD,
         ),
         isFalse,
       );

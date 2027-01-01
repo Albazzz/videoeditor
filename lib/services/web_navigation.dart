@@ -57,47 +57,150 @@ bool shouldBlockCreateWindow({
       siteOf(host) != siteOf(page.host);
 }
 
-/// True when an active in-flight redirect chain may trust this hop.
-/// Server 30x redirects (`isRedirect == true` or `null` on iOS) are allowed
-/// before page commit; scripted/meta hops (`isRedirect == false` on Android
-/// and Windows) are rejected except for Google's `/url` interstitial.
-bool isRedirectChainTrusted({
-  required bool chainActive,
-  required bool fromMainFrame,
-  required bool? isRedirect,
-  required Uri? page,
-}) {
-  if (!chainActive) return false;
-  if (!fromMainFrame && isRedirect != true) return false;
-  if (isRedirect == false) {
-    return page != null &&
-        page.host.isNotEmpty &&
-        siteOf(page.host) == 'google.com' &&
-        page.path == '/url';
-  }
-  return true;
+final _googleSitePattern = RegExp(
+  r'^(?:google\.com|google\.(?:com?\.)?[a-z]{2})$',
+);
+
+/// True for Google domains (e.g. `www.google.com`, `google.com.vn`, `google.co.jp`).
+bool isGoogleHost(String host) {
+  final h = host.toLowerCase();
+  return h.isNotEmpty && _googleSitePattern.hasMatch(siteOf(h));
 }
 
-/// True when an allowed main-frame navigation should arm the short-lived
-/// cross-site redirect chain for in-flight HTTP 30x hops before commit.
-bool shouldArmRedirectChain({
+/// True for Google Search / general Google pages, excluding SSO endpoints.
+bool isGoogleSearchHost(String host) =>
+    isGoogleHost(host) && !isBuiltinAllowedRedirectHost(host);
+
+/// True for Google's `/url` search result redirector page.
+bool isGoogleRedirectPage(Uri? uri) =>
+    uri != null &&
+    uri.host.isNotEmpty &&
+    isGoogleHost(uri.host) &&
+    uri.path == '/url';
+
+/// Extracts the HTTP(S) destination URL from a Google `/url` interstitial.
+Uri? googleRedirectTarget(Uri? uri) {
+  if (!isGoogleRedirectPage(uri)) return null;
+  final raw = uri!.queryParameters['url'] ?? uri.queryParameters['q'] ?? '';
+  if (raw.isEmpty) return null;
+  final dest = Uri.tryParse(raw);
+  if (dest == null || dest.host.isEmpty) return null;
+  final scheme = dest.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return null;
+  return dest;
+}
+
+/// Tracks an app-approved main-frame destination (`_go`, bookmark, "Vẫn mở",
+/// iOS universal-link reload wrapper, or active SSO flow) so exact loads and
+/// same-site upgrades (e.g. `http` -> `https` or `www.`) succeed before commit
+/// while cross-site hops stay blocked.
+class PendingNavigationTrust {
+  Uri? _target;
+  Uri? _googleDest;
+  var _until = DateTime(0);
+  String? _ssoReturnSite;
+
+  /// Arms exact/same-site trust for [url] until commit/load stop or [ttl].
+  void arm(String url, {Duration ttl = const Duration(seconds: 5)}) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) {
+      clear();
+      return;
+    }
+    _target = uri;
+    _googleDest = googleRedirectTarget(uri);
+    _until = DateTime.now().add(ttl);
+  }
+
+  /// Clears short-lived navigation trust once a page commits, stops, or blocks.
+  void clear() {
+    _target = null;
+    _googleDest = null;
+    _until = DateTime(0);
+  }
+
+  /// Remembers the originating site when stepping out to an SSO login host so
+  /// the login callback returning to that site stays allowed.
+  void noteNavigation({required Uri? page, required Uri? target}) {
+    if (page == null ||
+        page.host.isEmpty ||
+        target == null ||
+        target.host.isEmpty) {
+      return;
+    }
+    if (!isBuiltinAllowedRedirectHost(page.host) &&
+        isBuiltinAllowedRedirectHost(target.host)) {
+      _ssoReturnSite = siteOf(page.host.toLowerCase());
+    }
+  }
+
+  /// True when [target] belongs to the pending app-approved navigation or
+  /// returns from an active SSO host to its originating site.
+  bool isTrusted(Uri? target, {required bool fromMainFrame, Uri? page}) {
+    if (!fromMainFrame || target == null) return false;
+    final targetHost = target.host.toLowerCase();
+    if (targetHost.isEmpty) return false;
+    final targetSite = siteOf(targetHost);
+    if (page != null &&
+        page.host.isNotEmpty &&
+        isBuiltinAllowedRedirectHost(page.host) &&
+        _ssoReturnSite == targetSite) {
+      return true;
+    }
+    final armed = _target;
+    if (armed == null) return false;
+    if (!DateTime.now().isBefore(_until)) {
+      clear();
+      return false;
+    }
+    if (target.toString() == armed.toString()) return true;
+    if (targetSite == siteOf(armed.host)) return true;
+    final dest = _googleDest;
+    return dest != null &&
+        dest.host.isNotEmpty &&
+        targetSite == siteOf(dest.host);
+  }
+}
+
+/// Evaluates a navigation action against [pendingTrust] and
+/// [decideMainFrameNavigation], updating SSO return state and Google `/url`
+/// trust when allowed.
+bool evaluateMainFrameAction({
   required Uri? target,
   required Uri? page,
   required bool isForMainFrame,
+  required bool fromMainFrame,
+  required bool blockRedirects,
   required NavigationType? type,
+  required bool? hasGesture,
+  required bool recentVisibleTap,
+  required PendingNavigationTrust pendingTrust,
+  required Set<String> allowedSites,
 }) {
-  if (!isForMainFrame || target == null || target.host.isEmpty) return false;
-  if (type == NavigationType.BACK_FORWARD || type == NavigationType.RELOAD) {
-    return false;
+  if (!isForMainFrame) return true;
+  if (blockRedirects) {
+    final trusted = pendingTrust.isTrusted(
+      target,
+      fromMainFrame: fromMainFrame,
+      page: page,
+    );
+    final verdict = decideMainFrameNavigation(
+      target: target,
+      page: page,
+      fromMainFrame: fromMainFrame,
+      type: type,
+      hasGesture: hasGesture,
+      trusted: trusted,
+      recentVisibleTap: recentVisibleTap,
+      allowedSites: allowedSites,
+    );
+    if (verdict == NavVerdict.block) return false;
   }
-  final pageHost = page?.host ?? '';
-  if (pageHost.isEmpty) return false;
-  final crossSite = siteOf(target.host) != siteOf(pageHost);
-  final googleRedirect =
-      siteOf(pageHost) == 'google.com' &&
-      target.path == '/url' &&
-      type != NavigationType.OTHER;
-  return crossSite || googleRedirect;
+  pendingTrust.noteNavigation(page: page, target: target);
+  if (type != NavigationType.OTHER && isGoogleRedirectPage(target)) {
+    pendingTrust.arm(target.toString());
+  }
+  return true;
 }
 
 /// Tracks recently blocked pop-ups so platform `onCreateWindow` fallback
@@ -136,7 +239,7 @@ class BlockedPopupTracker {
 }
 
 /// Decides whether a main-frame navigation inside the active tab should stay
-/// allowed or be blocked as an unwanted cross-site redirect.
+/// allowed or be blocked under strict tab-level domain locking.
 NavVerdict decideMainFrameNavigation({
   required Uri? target,
   required Uri? page,
@@ -154,7 +257,8 @@ NavVerdict decideMainFrameNavigation({
   final targetHost = target.host.toLowerCase();
   if (targetHost.isEmpty) return NavVerdict.allow;
   final targetSite = siteOf(targetHost);
-  if (page != null && page.host.isNotEmpty && targetSite == siteOf(page.host)) {
+  final pageHost = page?.host.toLowerCase() ?? '';
+  if (pageHost.isNotEmpty && targetSite == siteOf(pageHost)) {
     return NavVerdict.allow;
   }
 
@@ -169,25 +273,34 @@ NavVerdict decideMainFrameNavigation({
     return NavVerdict.allow;
   }
 
-  // 4. Child frames must not hijack the top page to another site.
+  // 4. Switching between regional Google domains (e.g. google.com -> google.com.vn).
+  if (isGoogleHost(pageHost) && isGoogleHost(targetHost)) {
+    return NavVerdict.allow;
+  }
+
+  // 5. Child frames must not hijack the top page to another site.
   if (!fromMainFrame) return NavVerdict.block;
 
-  // 5. Explicit user action: iOS LINK_ACTIVATED (invisible links were already
-  // stopped by JS before reaching navigation), form submit, or Android gesture
-  // paired with a recent visible link tap.
-  if (type == NavigationType.LINK_ACTIVATED ||
-      type == NavigationType.FORM_SUBMITTED ||
-      type == NavigationType.FORM_RESUBMITTED) {
-    return NavVerdict.allow;
+  // 6. Leaving Google Search: allow tapped search results or Google's /url
+  //    interstitial destination, while blocking unsolicited script redirects.
+  if (isGoogleRedirectPage(page)) {
+    final dest = googleRedirectTarget(page);
+    if (dest == null || targetSite == siteOf(dest.host)) {
+      return NavVerdict.allow;
+    }
   }
-  if (type == null && hasGesture == true && recentVisibleTap) {
-    return NavVerdict.allow;
+  if (isGoogleSearchHost(pageHost)) {
+    if (type == NavigationType.LINK_ACTIVATED) return NavVerdict.allow;
+    if (type == null && hasGesture == true && recentVisibleTap) {
+      return NavVerdict.allow;
+    }
   }
 
-  // 6. Redirect chain shortly after an app-initiated load or allowed step.
+  // 7. Explicit app-initiated load or active SSO return step.
   if (trusted) return NavVerdict.allow;
 
-  // 7. Everything else (scripted location switches, meta refresh, etc.).
+  // 8. Stay locked to the current tab's site until approved via address bar,
+  //    bookmark, history, or "Vẫn mở".
   return NavVerdict.block;
 }
 
