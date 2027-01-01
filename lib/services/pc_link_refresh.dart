@@ -153,7 +153,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
   final _networkStreamHeaders = <String, Map<String, String>>{};
   final _loggedAdHosts = <String>{};
   final _loggedVideoUrls = <String>{};
-  var _allowHistoryUntil = DateTime(0);
   WebVideo? _video;
   String _selectedVideoKey = '';
   String? _capturedSummary;
@@ -163,7 +162,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
   DateTime _lastBlockNotice = DateTime(0);
   Timer? _blockedNoticeTimer;
 
-  final _allowedRedirectSites = <String>{};
   final _popupTracker = BlockedPopupTracker();
   final _pendingTrust = PendingNavigationTrust();
   String _tapSite = '';
@@ -186,7 +184,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
 
   void _clearPendingTrust() {
     _pendingTrust.clear();
-    _allowHistoryUntil = DateTime(0);
   }
 
   bool _recentVisibleTapFor(Uri? target) {
@@ -202,6 +199,17 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     if (uri == null || uri.host.isEmpty) return;
     _tapSite = siteOf(uri.host);
     _tapAt = DateTime.now();
+  }
+
+  Future<void> _goHistory(int delta) async {
+    final web = _web;
+    if (web == null) return;
+    await armHistoryNavigation(web, _pendingTrust, delta: delta);
+    if (delta < 0) {
+      await web.goBack();
+    } else {
+      await web.goForward();
+    }
   }
 
   void _onBlocked(String url, {bool sameTab = false}) {
@@ -235,7 +243,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     setState(() => _blockedNoticeUrl = null);
     _popupTracker.clear(url);
     _lastBlockNotice = DateTime(0);
-    _allowedRedirectSites.add(siteOf(target.host));
     _pendingTrust.arm(url);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
   }
@@ -831,10 +838,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
         }
         final page = Uri.tryParse(_pageUrl);
         final fromMain = action.sourceFrame?.isMainFrame ?? true;
-        final now = DateTime.now();
-        final navType = now.isBefore(_allowHistoryUntil)
-            ? NavigationType.BACK_FORWARD
-            : action.navigationType;
         final recentTap = _recentVisibleTapFor(target);
         final allowed = evaluateMainFrameAction(
           target: target,
@@ -842,12 +845,12 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           isForMainFrame: action.isForMainFrame,
           fromMainFrame: fromMain,
           blockRedirects: appSettings.blockRedirects,
-          type: navType,
+          type: action.navigationType,
           // Windows WebView2 WebResourceRequested leaves hasGesture null.
           hasGesture: action.hasGesture ?? (Platform.isWindows && recentTap),
           recentVisibleTap: recentTap,
           pendingTrust: _pendingTrust,
-          allowedSites: _allowedRedirectSites,
+          allowedSites: const {},
         );
         if (!allowed) {
           _clearPendingTrust();
@@ -869,7 +872,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
               page: page,
               adBlock: appSettings.adBlock,
               blockRedirects: appSettings.blockRedirects,
-              allowedSites: _allowedRedirectSites,
             );
         if (blocked) {
           _popupTracker.mark(target);
@@ -1077,26 +1079,12 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           IconButton(
             tooltip: 'Quay lại',
             icon: const Icon(Icons.arrow_back),
-            onPressed: _canGoBack
-                ? () {
-                    _allowHistoryUntil = DateTime.now().add(
-                      const Duration(seconds: 3),
-                    );
-                    _web?.goBack();
-                  }
-                : null,
+            onPressed: _canGoBack ? () => _goHistory(-1) : null,
           ),
           IconButton(
             tooltip: 'Đi tiếp',
             icon: const Icon(Icons.arrow_forward),
-            onPressed: _canGoForward
-                ? () {
-                    _allowHistoryUntil = DateTime.now().add(
-                      const Duration(seconds: 3),
-                    );
-                    _web?.goForward();
-                  }
-                : null,
+            onPressed: _canGoForward ? () => _goHistory(1) : null,
           ),
           IconButton(
             tooltip: 'Tải lại trang',

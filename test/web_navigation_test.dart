@@ -122,7 +122,7 @@ void main() {
         NavVerdict.allow,
       );
 
-      // Google /url interstitial allows only its requested destination (or non-ad fallback).
+      // Google /url interstitial allows only when url/q resolves to a valid host.
       expect(
         decideMainFrameNavigation(
           target: Uri.parse('https://result.example/movie'),
@@ -138,8 +138,36 @@ void main() {
       );
       expect(
         decideMainFrameNavigation(
+          target: Uri.parse('https://result.example/movie'),
+          page: Uri.parse(
+            'https://www.google.com/url?url=&q=https://result.example/movie',
+          ),
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
           target: Uri.parse('https://unrequested.other/scam'),
           page: googleUrl,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.block,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://unrequested.other/scam'),
+          page: Uri.parse('https://www.google.com/url?sa=t'),
           fromMainFrame: true,
           type: NavigationType.OTHER,
           hasGesture: false,
@@ -361,6 +389,89 @@ void main() {
         ),
         isFalse,
       );
+      // Facebook SSO login endpoints pass, while non-login pages, plugins,
+      // pixels, and outbound l.facebook.com shims stay blocked.
+      for (final fbLogin in [
+        'https://www.facebook.com/v18.0/dialog/oauth?client_id=123',
+        'https://m.facebook.com/login.php?next=https://phim.example',
+      ]) {
+        expect(
+          evaluateMainFrameAction(
+            target: Uri.parse(fbLogin),
+            page: page,
+            isForMainFrame: true,
+            fromMainFrame: true,
+            blockRedirects: true,
+            type: NavigationType.OTHER,
+            hasGesture: false,
+            recentVisibleTap: false,
+            pendingTrust: trust,
+            allowedSites: allowedSites,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://phim.example/oauth/fb'),
+          page: Uri.parse('https://www.facebook.com/login.php'),
+          isForMainFrame: true,
+          fromMainFrame: true,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isTrue,
+      );
+      for (final fbNonLogin in [
+        'https://www.facebook.com/some-fanpage',
+        'https://www.facebook.com/plugins/like.php',
+        'https://l.facebook.com/l.php?u=https://scam.other',
+        'https://pixel.facebook.com/tr',
+      ]) {
+        expect(
+          decideMainFrameNavigation(
+            target: Uri.parse(fbNonLogin),
+            page: page,
+            fromMainFrame: true,
+            type: NavigationType.OTHER,
+            hasGesture: false,
+            trusted: false,
+            recentVisibleTap: false,
+            allowedSites: const {},
+          ),
+          NavVerdict.block,
+        );
+        expect(
+          shouldBlockCreateWindow(
+            target: Uri.parse(fbNonLogin),
+            page: page,
+            adBlock: false,
+            blockRedirects: true,
+          ),
+          isTrue,
+        );
+      }
+      // Manual clearSso() revokes remembered origin before visiting another site.
+      trust.clearSso();
+      expect(
+        evaluateMainFrameAction(
+          target: Uri.parse('https://phim.example/watch/1'),
+          page: Uri.parse('https://www.facebook.com/login.php'),
+          isForMainFrame: true,
+          fromMainFrame: true,
+          blockRedirects: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          recentVisibleTap: false,
+          pendingTrust: trust,
+          allowedSites: allowedSites,
+        ),
+        isFalse,
+      );
       // Subframe player embeds stay unaffected.
       expect(
         evaluateMainFrameAction(
@@ -422,6 +533,17 @@ void main() {
       expect(
         shouldBlockCreateWindow(
           target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse(
+            'https://www.facebook.com/dialog/oauth?client_id=1',
+          ),
           page: page,
           adBlock: false,
           blockRedirects: true,

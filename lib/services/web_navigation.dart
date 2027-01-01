@@ -15,19 +15,50 @@ bool isInAppNavigation(Uri? target) {
 
 enum NavVerdict { allow, block }
 
-/// Hosts always allowed when redirecting in the main frame (SSO logins).
+/// Dedicated SSO login hosts allowed across tabs/frames.
 const kBuiltinAllowedRedirectHosts = <String>[
   'accounts.google.com',
   'appleid.apple.com',
-  'facebook.com',
 ];
 
-bool isBuiltinAllowedRedirectHost(String host) {
+const _facebookLoginHosts = <String>{
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'mbasic.facebook.com',
+  'touch.facebook.com',
+};
+
+final _facebookLoginPathPattern = RegExp(
+  r'^(?:/v\d+(?:\.\d+)?)?/dialog/oauth(?:/|$)|^/login(?:\.php|/|$)|^/oauth(?:/|$)|^/checkpoint(?:/|$)|^/device(?:/|$)',
+  caseSensitive: false,
+);
+
+bool _matchesDomain(String host, String domain) {
+  final h = host.toLowerCase();
+  return h == domain || h.endsWith('.$domain');
+}
+
+bool _isSsoSessionHost(String host) {
   final h = host.toLowerCase();
   for (final d in kBuiltinAllowedRedirectHosts) {
-    if (h == d || h.endsWith('.$d')) return true;
+    if (_matchesDomain(h, d)) return true;
   }
-  return false;
+  return _facebookLoginHosts.contains(h);
+}
+
+/// True when [target] is an allowed SSO login endpoint (`accounts.google.com`,
+/// `appleid.apple.com`, or Facebook OAuth/login dialogs — never general
+/// `facebook.com` pages, plugins, pixels, or `l.facebook.com` outbound shims).
+bool isBuiltinAllowedRedirectTarget(Uri? target) {
+  if (target == null) return false;
+  final h = target.host.toLowerCase();
+  if (h.isEmpty) return false;
+  for (final d in kBuiltinAllowedRedirectHosts) {
+    if (_matchesDomain(h, d)) return true;
+  }
+  return _facebookLoginHosts.contains(h) &&
+      _facebookLoginPathPattern.hasMatch(target.path);
 }
 
 /// True when opening a new window (`onCreateWindow`) to [target] from [page]
@@ -50,7 +81,7 @@ bool shouldBlockCreateWindow({
   final host = target.host.toLowerCase();
   if (host.isEmpty) return true;
   if (isAdHost(host)) return true;
-  if (isBuiltinAllowedRedirectHost(host)) return false;
+  if (isBuiltinAllowedRedirectTarget(target)) return false;
   if (allowedSites.contains(siteOf(host))) return false;
   return page != null &&
       page.host.isNotEmpty &&
@@ -69,7 +100,7 @@ bool isGoogleHost(String host) {
 
 /// True for Google Search / general Google pages, excluding SSO endpoints.
 bool isGoogleSearchHost(String host) =>
-    isGoogleHost(host) && !isBuiltinAllowedRedirectHost(host);
+    isGoogleHost(host) && !_isSsoSessionHost(host);
 
 /// True for Google's `/url` search result redirector page.
 bool isGoogleRedirectPage(Uri? uri) =>
@@ -81,7 +112,10 @@ bool isGoogleRedirectPage(Uri? uri) =>
 /// Extracts the HTTP(S) destination URL from a Google `/url` interstitial.
 Uri? googleRedirectTarget(Uri? uri) {
   if (!isGoogleRedirectPage(uri)) return null;
-  final raw = uri!.queryParameters['url'] ?? uri.queryParameters['q'] ?? '';
+  final params = uri!.queryParameters;
+  final raw = (params['url']?.isNotEmpty ?? false)
+      ? params['url']!
+      : (params['q'] ?? '');
   if (raw.isEmpty) return null;
   final dest = Uri.tryParse(raw);
   if (dest == null || dest.host.isEmpty) return null;
@@ -119,6 +153,11 @@ class PendingNavigationTrust {
     _until = DateTime(0);
   }
 
+  /// Clears any remembered SSO callback site (e.g. on manual address entry).
+  void clearSso() {
+    _ssoReturnSite = null;
+  }
+
   /// Remembers the originating site when stepping out to an SSO login host so
   /// the login callback returning to that site stays allowed.
   void noteNavigation({required Uri? page, required Uri? target}) {
@@ -128,8 +167,8 @@ class PendingNavigationTrust {
         target.host.isEmpty) {
       return;
     }
-    if (!isBuiltinAllowedRedirectHost(page.host) &&
-        isBuiltinAllowedRedirectHost(target.host)) {
+    if (!_isSsoSessionHost(page.host) &&
+        isBuiltinAllowedRedirectTarget(target)) {
       _ssoReturnSite = siteOf(page.host.toLowerCase());
     }
   }
@@ -143,7 +182,7 @@ class PendingNavigationTrust {
     final targetSite = siteOf(targetHost);
     if (page != null &&
         page.host.isNotEmpty &&
-        isBuiltinAllowedRedirectHost(page.host) &&
+        _isSsoSessionHost(page.host) &&
         _ssoReturnSite == targetSite) {
       return true;
     }
@@ -160,6 +199,34 @@ class PendingNavigationTrust {
         dest.host.isNotEmpty &&
         targetSite == siteOf(dest.host);
   }
+}
+
+/// Arms [pendingTrust] for the exact history item target of an explicit Back,
+/// Forward, or history-jump action so Android/Windows transitions without
+/// [NavigationType.BACK_FORWARD] trust only that destination instead of any site.
+Future<void> armHistoryNavigation(
+  InAppWebViewController web,
+  PendingNavigationTrust pendingTrust, {
+  int delta = -1,
+  WebHistoryItem? targetItem,
+}) async {
+  final direct = targetItem?.url?.toString() ?? '';
+  if (direct.isNotEmpty) {
+    pendingTrust.arm(direct, ttl: const Duration(seconds: 3));
+    return;
+  }
+  try {
+    final history = await web.getCopyBackForwardList();
+    final items = history?.list;
+    final index = history?.currentIndex;
+    if (items == null || index == null) return;
+    final nextIndex = index + delta;
+    if (nextIndex < 0 || nextIndex >= items.length) return;
+    final url = items[nextIndex].url?.toString() ?? '';
+    if (url.isNotEmpty) {
+      pendingTrust.arm(url, ttl: const Duration(seconds: 3));
+    }
+  } catch (_) {}
 }
 
 /// Evaluates a navigation action against [pendingTrust] and
@@ -268,7 +335,7 @@ NavVerdict decideMainFrameNavigation({
   // 3. History navigation, reload, trusted login flows, or session whitelist.
   if (type == NavigationType.BACK_FORWARD ||
       type == NavigationType.RELOAD ||
-      isBuiltinAllowedRedirectHost(targetHost) ||
+      isBuiltinAllowedRedirectTarget(target) ||
       allowedSites.contains(targetSite)) {
     return NavVerdict.allow;
   }
@@ -285,7 +352,7 @@ NavVerdict decideMainFrameNavigation({
   //    interstitial destination, while blocking unsolicited script redirects.
   if (isGoogleRedirectPage(page)) {
     final dest = googleRedirectTarget(page);
-    if (dest == null || targetSite == siteOf(dest.host)) {
+    if (dest != null && targetSite == siteOf(dest.host)) {
       return NavVerdict.allow;
     }
   }
@@ -316,7 +383,9 @@ const String kRedirectBlockScript = r'''
   if (window.__vsubRedirect) return;
   window.__vsubRedirect = true;
 
-  var ALLOWED_HOSTS = ['accounts.google.com', 'appleid.apple.com', 'facebook.com'];
+  var ALLOWED_HOSTS = ['accounts.google.com', 'appleid.apple.com'];
+  var FACEBOOK_LOGIN_HOSTS = ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'mbasic.facebook.com', 'touch.facebook.com'];
+  var FACEBOOK_LOGIN_PATH = /^(?:\/v\d+(?:\.\d+)?)?\/dialog\/oauth(?:\/|$)|^\/login(?:\.php|\/|$)|^\/oauth(?:\/|$)|^\/checkpoint(?:\/|$)|^\/device(?:\/|$)/i;
   var lastTapEv = null;
   var lastTapHref = '';
 
@@ -336,10 +405,14 @@ const String kRedirectBlockScript = r'''
   }
   function allowedRedirectHost(u) {
     try {
-      var h = new URL(u, location.href).hostname.toLowerCase();
+      var x = new URL(u, location.href);
+      var h = x.hostname.toLowerCase();
       for (var i = 0; i < ALLOWED_HOSTS.length; i++) {
         var d = ALLOWED_HOSTS[i];
         if (h === d || h.slice(-(d.length + 1)) === '.' + d) return true;
+      }
+      if (FACEBOOK_LOGIN_HOSTS.indexOf(h) !== -1 && FACEBOOK_LOGIN_PATH.test(x.pathname || '')) {
+        return true;
       }
     } catch (e) {}
     return false;

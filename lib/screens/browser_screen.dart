@@ -354,26 +354,25 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   static const _screenChannel = MethodChannel('vsub/screen');
   final GlobalKey _webViewKey = GlobalKey();
-  final _allowedRedirectSites = <String>{};
   final _popupTracker = BlockedPopupTracker();
   final _pendingTrust = PendingNavigationTrust();
-  var _allowHistoryUntil = DateTime(0);
   DateTime _tapAt = DateTime(0);
   String _tapSite = '';
   int _frameSeq = 0;
   final _frameWaiters = <int, Completer<_CapturedVideoFrame?>>{};
   bool _capturingRegion = false;
 
-  /// Navigates back in this tab while temporarily trusting Android/Windows
-  /// history loads that arrive without [NavigationType.BACK_FORWARD].
+  /// Navigates back in this tab while scoping Android/Windows history trust
+  /// strictly to the expected destination history item.
   Future<void> goBack() async {
-    _allowHistoryUntil = DateTime.now().add(const Duration(seconds: 3));
-    await _web?.goBack();
+    final web = _web;
+    if (web == null) return;
+    await armHistoryNavigation(web, _pendingTrust, delta: -1);
+    await web.goBack();
   }
 
   void _clearPendingTrust() {
     _pendingTrust.clear();
-    _allowHistoryUntil = DateTime(0);
   }
 
   bool _recentVisibleTapFor(Uri? target) {
@@ -438,6 +437,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     _loadFailed = false;
     _processTerminated = false;
     if (mounted) _address.text = targetUrl;
+    _pendingTrust.clearSso();
     _pendingTrust.arm(targetUrl);
     await web.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
   }
@@ -1088,9 +1088,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                   if (!mounted) return;
                   _popupTracker.clear(url);
                   _lastBlockNotice = DateTime(0);
-                  if (sameTab || !appSettings.backgroundLinks) {
-                    _allowedRedirectSites.add(siteOf(target.host));
-                  }
                   if (sameTab) {
                     _pendingTrust.arm(url);
                     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
@@ -1253,7 +1250,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     final choice = await showBrowserHistory(context, history ?? WebHistory());
     if (choice == null || !mounted || !widget.active) return;
     if (choice.item case final WebHistoryItem item) {
-      _allowHistoryUntil = DateTime.now().add(const Duration(seconds: 3));
+      await armHistoryNavigation(web, _pendingTrust, targetItem: item);
       await web.goTo(historyItem: item);
     } else if (choice.url case final String url) {
       if (choice.newTab) {
@@ -1338,6 +1335,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     }
     if (!isInAppNavigation(Uri.tryParse(text))) return;
     FocusScope.of(context).unfocus();
+    _pendingTrust.clearSso();
     _pendingTrust.arm(text);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(text)));
   }
@@ -2563,7 +2561,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       if (!isInAppNavigation(target)) return NavigationActionPolicy.CANCEL;
       final page = Uri.tryParse(_pageUrl);
       final fromMain = action.sourceFrame?.isMainFrame ?? true;
-      final now = DateTime.now();
       final targetUrl = target?.toString() ?? '';
       if (action.isForMainFrame) {
         if (_popupTracker.isBlocked(targetUrl)) {
@@ -2576,20 +2573,17 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           return NavigationActionPolicy.CANCEL;
         }
       }
-      final navType = now.isBefore(_allowHistoryUntil)
-          ? NavigationType.BACK_FORWARD
-          : action.navigationType;
       final allowed = evaluateMainFrameAction(
         target: target,
         page: page,
         isForMainFrame: action.isForMainFrame,
         fromMainFrame: fromMain,
         blockRedirects: appSettings.blockRedirects,
-        type: navType,
+        type: action.navigationType,
         hasGesture: action.hasGesture,
         recentVisibleTap: _recentVisibleTapFor(target),
         pendingTrust: _pendingTrust,
-        allowedSites: _allowedRedirectSites,
+        allowedSites: const {},
       );
       if (!allowed) {
         _clearPendingTrust();
@@ -2627,7 +2621,6 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         page: page,
         adBlock: appSettings.adBlock,
         blockRedirects: appSettings.blockRedirects,
-        allowedSites: _allowedRedirectSites,
       )) {
         _popupTracker.mark(target);
         _onBlocked('${target ?? ''}');

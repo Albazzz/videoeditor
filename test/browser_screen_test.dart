@@ -1210,7 +1210,8 @@ void main() {
       );
       expect(find.text('Vẫn mở'), findsOneWidget);
 
-      // 2. Tapping "Vẫn mở" opens the blocked popup when the user chooses to.
+      // 2. Tapping "Vẫn mở" opens the blocked popup once without permanently
+      //    whitelisting bcd.other for future navigations in the tab.
       await tester.tap(find.text('Vẫn mở'));
       await tester.pumpAndSettle();
       expect(
@@ -1218,27 +1219,33 @@ void main() {
         'https://bcd.other/landing',
       );
 
-      // 3. On Android, non-Google visible link taps are blocked too, while Google
-      //    Search taps pass (and pre-commit cross-site 30x redirects stay blocked).
+      // 3. On Android, non-Google visible link taps (even to previously
+      //    "Vẫn mở"-opened bcd.other or unapproved.other) are blocked, while
+      //    Google Search taps pass and cross-site 30x redirects stay blocked.
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       view.controller.visit('https://abc.example/watch', 'ABC');
       await tester.pumpAndSettle();
-      await view.controller.handlers['vsubTap']!([
-        {'href': 'https://unapproved.other/scam', 't': 1},
-      ]);
-      expect(
-        await view.params.shouldOverrideUrlLoading!(
-          view.controller.facade,
-          NavigationAction(
-            request: URLRequest(url: WebUri('https://unapproved.other/scam')),
-            isForMainFrame: true,
-            hasGesture: true,
-            isRedirect: false,
+      for (final targetUrl in [
+        'https://bcd.other/second-try',
+        'https://unapproved.other/scam',
+      ]) {
+        await view.controller.handlers['vsubTap']!([
+          {'href': targetUrl, 't': 1},
+        ]);
+        expect(
+          await view.params.shouldOverrideUrlLoading!(
+            view.controller.facade,
+            NavigationAction(
+              request: URLRequest(url: WebUri(targetUrl)),
+              isForMainFrame: true,
+              hasGesture: true,
+              isRedirect: false,
+            ),
           ),
-        ),
-        NavigationActionPolicy.CANCEL,
-      );
+          NavigationActionPolicy.CANCEL,
+        );
+      }
 
       // Google Search -> result tap is allowed on Android, but an unapproved
       // pre-commit 30x redirect away from it is blocked.
@@ -1259,10 +1266,8 @@ void main() {
         ),
         NavigationActionPolicy.ALLOW,
       );
-      view.controller.events.onLoadStart?.call(
-        view.controller.facade,
-        WebUri('https://abc.example/watch'),
-      );
+      view.controller.visit('https://abc.example/watch', 'ABC');
+      await tester.pumpAndSettle();
       for (final isRedirect in [false, true]) {
         expect(
           await view.params.shouldOverrideUrlLoading!(
@@ -1278,10 +1283,27 @@ void main() {
         );
       }
 
-      // 4. Android system Back arms temporary history trust so going back across
-      //    domains passes even when navigationType and gesture are omitted.
+      // 4. Android system Back arms trust ONLY for the actual previous history
+      //    item (google.com), blocking unapproved domains even while armed.
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
+      // Simulate pre-commit state on abc.example before back navigation commits.
+      view.controller.events.onLoadStart?.call(
+        view.controller.facade,
+        WebUri('https://abc.example/watch'),
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(
+              url: WebUri('https://www.google.com/search?q=phim'),
+            ),
+            isForMainFrame: true,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
       expect(
         await view.params.shouldOverrideUrlLoading!(
           view.controller.facade,
@@ -1290,7 +1312,7 @@ void main() {
             isForMainFrame: true,
           ),
         ),
-        NavigationActionPolicy.ALLOW,
+        NavigationActionPolicy.CANCEL,
       );
 
       await tester.pumpWidget(const SizedBox());

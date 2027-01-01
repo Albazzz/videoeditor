@@ -254,6 +254,34 @@ test('kRedirectBlockScript stops window.open popups, same-tab redirects, low-z v
   });
   assert.equal(ssoPrevented, false);
 
+  let fbSsoPrevented = false;
+  env.handler({
+    isTrusted: true,
+    target: fakeLink({ href: 'https://www.facebook.com/v18.0/dialog/oauth?client_id=1', text: 'FB Login', target: '_blank' }),
+    preventDefault: () => { fbSsoPrevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  assert.equal(fbSsoPrevented, false);
+  assert.equal(env.window.open('https://m.facebook.com/login.php', '_blank'), 'win');
+
+  for (const fbBad of [
+    'https://l.facebook.com/l.php?u=https://bcd.other',
+    'https://www.facebook.com/fanpage',
+    'https://pixel.facebook.com/tr',
+  ]) {
+    assert.equal(env.window.open(fbBad), null);
+    let fbBadPrevented = false;
+    env.handler({
+      isTrusted: true,
+      target: fakeLink({ href: fbBad, text: 'Share', target: '_blank' }),
+      preventDefault: () => { fbBadPrevented = true; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => {},
+    });
+    assert.equal(fbBadPrevented, true);
+  }
+
   // 4. CSS transform/clip hiding, 0.2 opacity, and 25%+ blank overlays are stopped.
   for (const hiddenTrap of [
     fakeLink({ href: 'https://bcd.other/t', text: 'Watch', cs: { transform: 'scale(0)' } }),
