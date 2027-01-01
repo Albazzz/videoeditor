@@ -49,17 +49,18 @@ test('ordinary links work and reinjection does not duplicate handlers', () => {
   assert.equal(p.listeners.length, 1);
 });
 
-function redirectEnv({ innerWidth = 400, innerHeight = 800, players = [] } = {}) {
-  const calls = [], listeners = [];
+function redirectEnv({ innerWidth = 400, innerHeight = 800, players = [], openImpl } = {}) {
+  const calls = [], listeners = [], opened = [];
   const window = {
     innerWidth,
     innerHeight,
+    open: openImpl || ((...args) => { opened.push(args); return 'win'; }),
     flutter_inappwebview: { callHandler: (name, arg) => calls.push({ name, arg }) },
   };
   const document = {
     body: { nodeType: 1 },
     documentElement: { nodeType: 1 },
-    addEventListener: (type, handler) => listeners.push(handler),
+    addEventListener: (type, handler, capture) => listeners.push({ handler, capture: Boolean(capture) }),
     querySelectorAll: (sel) => (sel.includes('video') ? players : []),
   };
   runInNewContext(redirectScript, {
@@ -71,7 +72,13 @@ function redirectEnv({ innerWidth = 400, innerHeight = 800, players = [] } = {})
     innerHeight,
     getComputedStyle: (el) => el._cs || { opacity: '1', visibility: 'visible', display: 'block', position: 'static', backgroundImage: 'none' },
   });
-  return { calls, handler: listeners[0] };
+  return {
+    calls,
+    opened,
+    window,
+    handler: listeners[0].handler,
+    bubbleHandler: listeners[1].handler,
+  };
 }
 
 function fakeLink({ href, text = '', rect = { left: 10, top: 10, right: 110, bottom: 40, width: 100, height: 30 }, cs = {}, parent = null, images = [] }) {
@@ -143,4 +150,80 @@ test('kRedirectBlockScript reports visible cross-site clicks and ignores same-si
     stopImmediatePropagation: () => {},
   });
   assert.equal(env.calls.length, 1);
+});
+
+test('kRedirectBlockScript stops window.open popups, same-tab redirects, low-z video overlays, synthetic clicks, and href swaps', () => {
+  const videoRect = { left: 0, top: 50, right: 400, bottom: 300, width: 400, height: 250 };
+  const env = redirectEnv({ players: [{ getBoundingClientRect: () => videoRect }] });
+
+  // 1. window.open to another site, about:blank, or _self is stopped; same-site & Google SSO pass.
+  assert.equal(env.window.open('https://bcd.other/ad'), null);
+  assert.equal(env.window.open('https://bcd.other/self', '_self'), null);
+  assert.equal(env.window.open('about:blank'), null);
+  assert.equal(env.window.open('https://phim.test/ep2', '_blank'), 'win');
+  assert.equal(env.window.open('https://accounts.google.com/o/oauth2/auth', '_blank'), 'win');
+  assert.equal(env.opened.length, 2);
+  assert.deepEqual(
+    env.calls.filter((c) => c.name === 'vsubPopup').map((c) => c.arg),
+    ['https://bcd.other/ad', ''],
+  );
+  assert.deepEqual(
+    env.calls.filter((c) => c.name === 'vsubRedirect').map((c) => c.arg),
+    ['https://bcd.other/self'],
+  );
+
+  // 2. Low-z positioned overlay covering video, opacity 0.1, transparent text, and synthetic clicks are stopped.
+  const traps = [
+    fakeLink({
+      href: 'https://bcd.other/lowz',
+      text: 'Play',
+      rect: { left: 0, top: 50, right: 400, bottom: 300, width: 400, height: 250 },
+      cs: { position: 'absolute', zIndex: '1' },
+    }),
+    fakeLink({ href: 'https://bcd.other/op01', text: 'Click', cs: { opacity: '0.1' } }),
+    fakeLink({
+      href: 'https://bcd.other/trans',
+      text: 'Hidden',
+      rect: { left: 0, top: 0, right: 400, bottom: 400, width: 400, height: 400 },
+      cs: { color: 'transparent' },
+    }),
+  ];
+  for (const link of traps) {
+    let prevented = false;
+    env.handler({
+      isTrusted: true,
+      target: link,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => {},
+    });
+    assert.equal(prevented, true);
+  }
+
+  // Synthetic a.click() (isTrusted: false) to another site is stopped even if visible.
+  let syntheticPrevented = false;
+  env.handler({
+    isTrusted: false,
+    target: fakeLink({ href: 'https://bcd.other/synth', text: 'Open' }),
+    preventDefault: () => { syntheticPrevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  assert.equal(syntheticPrevented, true);
+
+  // Mid-click href swap from same-site to cross-site is caught in the bubble listener.
+  const swapped = fakeLink({ href: 'https://phim.test/watch/2', text: 'Next' });
+  let swapPrevented = false;
+  const swapEv = {
+    isTrusted: true,
+    defaultPrevented: false,
+    target: swapped,
+    preventDefault: () => { swapPrevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  };
+  env.handler(swapEv);
+  swapped.href = 'https://bcd.other/hijack';
+  env.bubbleHandler(swapEv);
+  assert.equal(swapPrevented, true);
 });

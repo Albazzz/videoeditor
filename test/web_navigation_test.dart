@@ -126,58 +126,182 @@ void main() {
     );
   });
 
-  test('trusted chain, history, reload, form submit, login and allowedSites work', () {
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://cdn-redirect.other/'),
-        page: page,
-        fromMainFrame: true,
-        type: NavigationType.OTHER,
-        hasGesture: false,
-        trusted: true,
-        recentVisibleTap: false,
-        allowedSites: const {},
-      ),
-      NavVerdict.allow,
-    );
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://other.site/x'),
-        page: page,
-        fromMainFrame: true,
-        type: NavigationType.BACK_FORWARD,
-        hasGesture: null,
-        trusted: false,
-        recentVisibleTap: false,
-        allowedSites: const {},
-      ),
-      NavVerdict.allow,
-    );
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
-        page: page,
-        fromMainFrame: true,
-        type: NavigationType.OTHER,
-        hasGesture: false,
-        trusted: false,
-        recentVisibleTap: false,
-        allowedSites: const {},
-      ),
-      NavVerdict.allow,
-    );
-    expect(
-      decideMainFrameNavigation(
-        target: Uri.parse('https://partner.example/video'),
-        page: page,
-        fromMainFrame: true,
-        type: NavigationType.OTHER,
-        hasGesture: false,
-        trusted: false,
-        recentVisibleTap: false,
-        allowedSites: const {'partner.example'},
-      ),
-      NavVerdict.allow,
-    );
-  });
+  test(
+    'trusted chain, history, reload, form submit, login and allowedSites work',
+    () {
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://cdn-redirect.other/'),
+          page: page,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: true,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://other.site/x'),
+          page: page,
+          fromMainFrame: true,
+          type: NavigationType.BACK_FORWARD,
+          hasGesture: null,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+          page: page,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {},
+        ),
+        NavVerdict.allow,
+      );
+      expect(
+        decideMainFrameNavigation(
+          target: Uri.parse('https://partner.example/video'),
+          page: page,
+          fromMainFrame: true,
+          type: NavigationType.OTHER,
+          hasGesture: false,
+          trusted: false,
+          recentVisibleTap: false,
+          allowedSites: const {'partner.example'},
+        ),
+        NavVerdict.allow,
+      );
+    },
+  );
+
+  test(
+    'shouldBlockCreateWindow blocks cross-site popups even with adBlock off',
+    () {
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('https://bcd.other/landing'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('about:blank'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: null,
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('https://sub.phim.example/watch/2'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('https://accounts.google.com/o/oauth2/v2/auth'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('https://partner.example/open'),
+          page: page,
+          adBlock: false,
+          blockRedirects: true,
+          allowedSites: const {'partner.example'},
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockCreateWindow(
+          target: Uri.parse('https://bcd.other/landing'),
+          page: page,
+          adBlock: false,
+          blockRedirects: false,
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'isRedirectChainTrusted rejects pre-commit scripted redirects on Android/Windows',
+    () {
+      expect(
+        isRedirectChainTrusted(
+          chainActive: true,
+          fromMainFrame: true,
+          isRedirect: false,
+          page: page,
+        ),
+        isFalse,
+      );
+      expect(
+        isRedirectChainTrusted(
+          chainActive: true,
+          fromMainFrame: true,
+          isRedirect: true,
+          page: page,
+        ),
+        isTrue,
+      );
+      expect(
+        isRedirectChainTrusted(
+          chainActive: true,
+          fromMainFrame: true,
+          isRedirect: null,
+          page: page,
+        ),
+        isTrue,
+      );
+      expect(
+        isRedirectChainTrusted(
+          chainActive: true,
+          fromMainFrame: true,
+          isRedirect: false,
+          page: Uri.parse('https://www.google.com/url?q=https://phim.example'),
+        ),
+        isTrue,
+      );
+      expect(
+        shouldArmRedirectChain(
+          target: Uri.parse('https://other.example/'),
+          page: page,
+          isForMainFrame: true,
+          type: NavigationType.BACK_FORWARD,
+        ),
+        isFalse,
+      );
+    },
+  );
 }

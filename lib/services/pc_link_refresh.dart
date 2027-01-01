@@ -48,11 +48,7 @@ String _describeVideo(WebVideo v) {
       ? 'MP4'
       : 'Stream';
   final dur = _clockLabel(v.duration);
-  return [
-    if (host.isNotEmpty) host,
-    kind,
-    if (dur.isNotEmpty) dur,
-  ].join(' · ');
+  return [if (host.isNotEmpty) host, kind, if (dur.isNotEmpty) dur].join(' · ');
 }
 
 Future<FreshVideo?> openFilmWindow(
@@ -312,7 +308,10 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
       _video = null;
       _web = null;
       _webViewKey = UniqueKey();
-      _webView = KeyedSubtree(key: _webViewKey, child: _buildWebView(reloadUrl));
+      _webView = KeyedSubtree(
+        key: _webViewKey,
+        child: _buildWebView(reloadUrl),
+      );
       _blockedNoticeUrl = null;
     });
   }
@@ -335,7 +334,10 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
       _video = null;
       _web = null;
       _webViewKey = UniqueKey();
-      _webView = KeyedSubtree(key: _webViewKey, child: _buildWebView(reloadUrl));
+      _webView = KeyedSubtree(
+        key: _webViewKey,
+        child: _buildWebView(reloadUrl),
+      );
       _blockedNoticeUrl = null;
     });
   }
@@ -376,10 +378,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     }
     await Future<void>.delayed(const Duration(milliseconds: 550));
     if (mounted) {
-      Navigator.pop(
-        context,
-        FreshVideo(v.src, headers, v.duration),
-      );
+      Navigator.pop(context, FreshVideo(v.src, headers, v.duration));
     }
   }
 
@@ -624,11 +623,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
   }
 
   Future<void> _pickVideo() async {
-    final seenVideos = _seen.values
-        .map((e) => e.$1)
-        .where((v) => !v.isAdvertisement)
-        .toList()
-      ..sort((a, b) => b.score.compareTo(a.score));
+    final seenVideos =
+        _seen.values.map((e) => e.$1).where((v) => !v.isAdvertisement).toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
     final knownUrls = {
       for (final v in seenVideos)
         if (v.playable) v.src,
@@ -668,7 +665,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
             ListTile(
               leading: Icon(
                 v.playable
-                    ? (v.paused ? Icons.pause_circle_outline : Icons.play_circle)
+                    ? (v.paused
+                          ? Icons.pause_circle_outline
+                          : Icons.play_circle)
                     : Icons.lock_outline,
                 color: v.reportKey == _video?.reportKey
                     ? Theme.of(ctx).colorScheme.primary
@@ -704,11 +703,12 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
       unawaited(_acceptVideo(v));
       return;
     }
-    final playable = _seen.values
-        .map((e) => e.$1)
-        .where((c) => c.playable && !c.isAdvertisement)
-        .toList()
-      ..sort((a, b) => b.score.compareTo(a.score));
+    final playable =
+        _seen.values
+            .map((e) => e.$1)
+            .where((c) => c.playable && !c.isAdvertisement)
+            .toList()
+          ..sort((a, b) => b.score.compareTo(a.score));
     if (playable.isNotEmpty) {
       unawaited(_acceptVideo(playable.first));
       return;
@@ -749,7 +749,8 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     );
   }
 
-  static final String _kAdCssScript = '''
+  static final String _kAdCssScript =
+      '''
 (function () {
   if (window.__vsubAdCss) return;
   window.__vsubAdCss = true;
@@ -875,12 +876,17 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
             _redirectChainActive && now.isBefore(_redirectChainUntil);
         final trusted =
             exactMatch ||
-            (chainActive && (fromMain || action.isRedirect == true));
+            isRedirectChainTrusted(
+              chainActive: chainActive,
+              fromMainFrame: fromMain,
+              isRedirect: action.isRedirect,
+              page: page,
+            );
+        final navType = now.isBefore(_allowHistoryUntil)
+            ? NavigationType.BACK_FORWARD
+            : action.navigationType;
         if (action.isForMainFrame && appSettings.blockRedirects) {
           final recentTap = _recentVisibleTapFor(target);
-          final navType = now.isBefore(_allowHistoryUntil)
-              ? NavigationType.BACK_FORWARD
-              : action.navigationType;
           final verdict = decideMainFrameNavigation(
             target: target,
             page: page,
@@ -893,19 +899,20 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
             allowedSites: _allowedRedirectSites,
           );
           if (verdict == NavVerdict.block) {
+            _clearPendingTrust();
             _onBlocked(targetUrl, sameTab: true);
             return NavigationActionPolicy.CANCEL;
           }
         }
         if (exactMatch) _trustedUrl = null;
-        if (action.isForMainFrame && target != null && target.host.isNotEmpty) {
-          final pageHost = page?.host ?? '';
-          final crossSite =
-              pageHost.isNotEmpty && siteOf(target.host) != siteOf(pageHost);
-          if (crossSite) {
-            _redirectChainActive = true;
-            _redirectChainUntil = now.add(const Duration(seconds: 5));
-          }
+        if (shouldArmRedirectChain(
+          target: target,
+          page: page,
+          isForMainFrame: action.isForMainFrame,
+          type: navType,
+        )) {
+          _redirectChainActive = true;
+          _redirectChainUntil = now.add(const Duration(seconds: 5));
         }
         return NavigationActionPolicy.ALLOW;
       },
@@ -917,7 +924,13 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
             target == null ||
             targetUrl.isEmpty ||
             targetUrl == 'about:blank' ||
-            (appSettings.adBlock && shouldBlockPopup(target, page));
+            shouldBlockCreateWindow(
+              target: target,
+              page: page,
+              adBlock: appSettings.adBlock,
+              blockRedirects: appSettings.blockRedirects,
+              allowedSites: _allowedRedirectSites,
+            );
         if (blocked) {
           _markBlockedPopup(target);
           _onBlocked(targetUrl);
@@ -970,7 +983,9 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           AppLog.i('pc-web', 'Khôi phục trang sau popup trống');
           _armExactLoad(_lastHttpUrl, followRedirects: true);
           unawaited(
-            controller.loadUrl(urlRequest: URLRequest(url: WebUri(_lastHttpUrl))),
+            controller.loadUrl(
+              urlRequest: URLRequest(url: WebUri(_lastHttpUrl)),
+            ),
           );
           return;
         }
@@ -1350,7 +1365,9 @@ Future<FreshVideo?> findFreshVideo(
         c.addJavaScriptHandler(
           handlerName: 'vsub',
           callback: (args) {
-            final parsed = WebVideo.fromMessage(args.isEmpty ? null : args.first);
+            final parsed = WebVideo.fromMessage(
+              args.isEmpty ? null : args.first,
+            );
             if (parsed == null) return;
             var v = parsed;
             if (!v.playable) {

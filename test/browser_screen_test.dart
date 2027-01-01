@@ -1056,4 +1056,97 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+
+  testWidgets(
+    'blockRedirects still stops cross-site popups and pre-commit script redirects when adBlock is off',
+    (tester) async {
+      final prevAdBlock = appSettings.adBlock;
+      final prevRedirects = appSettings.blockRedirects;
+      appSettings.setAdBlock(false);
+      appSettings.setBlockRedirects(true);
+      addTearDown(() {
+        appSettings.setAdBlock(prevAdBlock);
+        appSettings.setBlockRedirects(prevRedirects);
+      });
+      await open(tester);
+      appSettings.setBottomNotifications(true);
+      addTearDown(() => appSettings.setBottomNotifications(false));
+      final view = platform.views.single;
+
+      // 1. User opens https://abc.example/watch (even with adBlock off).
+      view.controller.visit('https://abc.example/watch', 'ABC');
+      await tester.pumpAndSettle();
+
+      // A cross-site popup / target=_blank to bcd.other must be stopped even
+      // with adBlock off instead of replacing the current tab.
+      expect(
+        await view.params.onCreateWindow!(
+          view.controller.facade,
+          CreateWindowAction(
+            windowId: 21,
+            request: URLRequest(url: WebUri('https://bcd.other/landing')),
+            isForMainFrame: true,
+            hasGesture: true,
+          ),
+        ),
+        false,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        (await view.controller.getUrl()).toString(),
+        'https://abc.example/watch',
+      );
+      expect(find.text('Vẫn mở'), findsOneWidget);
+
+      // 2. Tapping "Vẫn mở" opens the blocked popup when the user chooses to.
+      await tester.tap(find.text('Vẫn mở'));
+      await tester.pumpAndSettle();
+      expect(
+        (await view.controller.getUrl()).toString(),
+        'https://bcd.other/landing',
+      );
+
+      // 3. On Android, a pre-commit script redirect (isRedirect == false) must
+      //    not ride the 5-second redirect chain to jump from abc to bcd.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      view.controller.visit('https://www.google.com/search?q=phim', 'Google');
+      await tester.pumpAndSettle();
+      await view.controller.handlers['vsubTap']!([
+        {'href': 'https://abc.example/watch', 't': 1},
+      ]);
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://abc.example/watch')),
+            isForMainFrame: true,
+            hasGesture: true,
+            isRedirect: false,
+          ),
+        ),
+        NavigationActionPolicy.ALLOW,
+      );
+      view.controller.events.onLoadStart?.call(
+        view.controller.facade,
+        WebUri('https://abc.example/watch'),
+      );
+      // Scripted jump before commit (isRedirect == false) is blocked.
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://bcd.other/scam')),
+            isForMainFrame: true,
+            hasGesture: false,
+            isRedirect: false,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      // Clear notice snackbar timer and verify widget disposal is clean.
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 }

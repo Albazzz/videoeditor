@@ -2496,7 +2496,8 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                       else if (_translating)
                         _translateBar(),
                       if (_session == null) ...[
-                        if (_translating || _pickingRegion) const SizedBox(height: 6),
+                        if (_translating || _pickingRegion)
+                          const SizedBox(height: 6),
                         _pageWorkBar(),
                       ],
                     ],
@@ -2569,7 +2570,12 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           _redirectChainActive && now.isBefore(_redirectChainUntil);
       final trusted =
           exactMatch ||
-          (chainActive && (fromMain || action.isRedirect == true));
+          isRedirectChainTrusted(
+            chainActive: chainActive,
+            fromMainFrame: fromMain,
+            isRedirect: action.isRedirect,
+            page: page,
+          );
       if (action.isForMainFrame && appSettings.blockRedirects) {
         final verdict = decideMainFrameNavigation(
           target: target,
@@ -2582,26 +2588,22 @@ class _BrowserTabViewState extends State<_BrowserTabView>
           allowedSites: _allowedRedirectSites,
         );
         if (verdict == NavVerdict.block) {
+          _clearPendingTrust();
           _onBlocked(targetUrl, sameTab: true);
           return NavigationActionPolicy.CANCEL;
         }
       }
       if (exactMatch) _trustedUrl = null;
-      if (action.isForMainFrame && target != null && target.host.isNotEmpty) {
-        final pageHost = page?.host ?? '';
-        final crossSite =
-            pageHost.isNotEmpty && siteOf(target.host) != siteOf(pageHost);
-        final googleRedirect =
-            pageHost.isNotEmpty &&
-            siteOf(pageHost) == 'google.com' &&
-            target.path == '/url' &&
-            action.navigationType != NavigationType.OTHER;
-        // Trust 30x redirects only for an already-allowed cross-site transition
-        // (or Google /url hop), never for arbitrary same-site navigations.
-        if (crossSite || googleRedirect) {
-          _redirectChainActive = true;
-          _redirectChainUntil = now.add(const Duration(seconds: 5));
-        }
+      // Trust 30x redirects only for an already-allowed cross-site transition
+      // (or Google /url hop), never for arbitrary same-site or history hops.
+      if (shouldArmRedirectChain(
+        target: target,
+        page: page,
+        isForMainFrame: action.isForMainFrame,
+        type: action.navigationType,
+      )) {
+        _redirectChainActive = true;
+        _redirectChainUntil = now.add(const Duration(seconds: 5));
       }
       // Loading a tapped HTTP link ourselves keeps iOS universal links in
       // the WebView. Programmatic loads have a different navigation type.
@@ -2635,9 +2637,18 @@ class _BrowserTabViewState extends State<_BrowserTabView>
     onCreateWindow: (_, action) async {
       final target = action.request.url;
       if (!widget.active) return false;
-      final page = await _web?.getUrl();
+      final current = await _web?.getUrl();
       if (!mounted || !widget.active) return false;
-      if (appSettings.adBlock && shouldBlockPopup(target, page)) {
+      final page = (current != null && current.host.isNotEmpty)
+          ? current
+          : Uri.tryParse(_pageUrl);
+      if (shouldBlockCreateWindow(
+        target: target,
+        page: page,
+        adBlock: appSettings.adBlock,
+        blockRedirects: appSettings.blockRedirects,
+        allowedSites: _allowedRedirectSites,
+      )) {
         _onBlocked('${target ?? ''}');
         return false;
       }
@@ -3142,9 +3153,9 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 color: Colors.white,
                 icon: const Icon(Icons.text_fields, size: 20),
                 onPressed: () => showSubtitleStyle(
-                        context,
-                        onShift: _fileCues == null ? null : _shiftFileCues,
-                      ),
+                  context,
+                  onShift: _fileCues == null ? null : _shiftFileCues,
+                ),
               ),
             IconButton(
               tooltip: 'Phụ đề',

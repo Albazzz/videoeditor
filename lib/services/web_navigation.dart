@@ -22,12 +22,82 @@ const kBuiltinAllowedRedirectHosts = <String>[
   'facebook.com',
 ];
 
-bool _isBuiltinAllowedHost(String host) {
+bool isBuiltinAllowedRedirectHost(String host) {
   final h = host.toLowerCase();
   for (final d in kBuiltinAllowedRedirectHosts) {
     if (h == d || h.endsWith('.$d')) return true;
   }
   return false;
+}
+
+/// True when opening a new window (`onCreateWindow`) to [target] from [page]
+/// should be blocked by the current [adBlock] and [blockRedirects] settings.
+bool shouldBlockCreateWindow({
+  required Uri? target,
+  required Uri? page,
+  required bool adBlock,
+  required bool blockRedirects,
+  Set<String> allowedSites = const {},
+}) {
+  if (!adBlock && !blockRedirects) return false;
+  if (adBlock && shouldBlockPopup(target, page)) return true;
+  if (!blockRedirects) return false;
+  if (target == null || !target.hasScheme) return true;
+  final targetUrl = target.toString();
+  if (targetUrl.isEmpty || targetUrl == 'about:blank') return true;
+  final scheme = target.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return false;
+  final host = target.host.toLowerCase();
+  if (host.isEmpty) return true;
+  if (isAdHost(host)) return true;
+  if (isBuiltinAllowedRedirectHost(host)) return false;
+  if (allowedSites.contains(siteOf(host))) return false;
+  return page != null &&
+      page.host.isNotEmpty &&
+      siteOf(host) != siteOf(page.host);
+}
+
+/// True when an active in-flight redirect chain may trust this hop.
+/// Server 30x redirects (`isRedirect == true` or `null` on iOS) are allowed
+/// before page commit; scripted/meta hops (`isRedirect == false` on Android
+/// and Windows) are rejected except for Google's `/url` interstitial.
+bool isRedirectChainTrusted({
+  required bool chainActive,
+  required bool fromMainFrame,
+  required bool? isRedirect,
+  required Uri? page,
+}) {
+  if (!chainActive) return false;
+  if (!fromMainFrame && isRedirect != true) return false;
+  if (isRedirect == false) {
+    return page != null &&
+        page.host.isNotEmpty &&
+        siteOf(page.host) == 'google.com' &&
+        page.path == '/url';
+  }
+  return true;
+}
+
+/// True when an allowed main-frame navigation should arm the short-lived
+/// cross-site redirect chain for in-flight HTTP 30x hops before commit.
+bool shouldArmRedirectChain({
+  required Uri? target,
+  required Uri? page,
+  required bool isForMainFrame,
+  required NavigationType? type,
+}) {
+  if (!isForMainFrame || target == null || target.host.isEmpty) return false;
+  if (type == NavigationType.BACK_FORWARD || type == NavigationType.RELOAD) {
+    return false;
+  }
+  final pageHost = page?.host ?? '';
+  if (pageHost.isEmpty) return false;
+  final crossSite = siteOf(target.host) != siteOf(pageHost);
+  final googleRedirect =
+      siteOf(pageHost) == 'google.com' &&
+      target.path == '/url' &&
+      type != NavigationType.OTHER;
+  return crossSite || googleRedirect;
 }
 
 /// Decides whether a main-frame navigation inside the active tab should stay
@@ -59,7 +129,7 @@ NavVerdict decideMainFrameNavigation({
   // 3. History navigation, reload, trusted login flows, or session whitelist.
   if (type == NavigationType.BACK_FORWARD ||
       type == NavigationType.RELOAD ||
-      _isBuiltinAllowedHost(targetHost) ||
+      isBuiltinAllowedRedirectHost(targetHost) ||
       allowedSites.contains(targetSite)) {
     return NavVerdict.allow;
   }
@@ -90,12 +160,17 @@ NavVerdict decideMainFrameNavigation({
 const kExternalAppFramePattern =
     r'(?i)^(?!(?:https?|about|blob|data|javascript):).*';
 
-/// Stops invisible overlay links to other sites and reports real visible link
-/// taps (`vsubTap`) so native navigation filtering can distinguish user intent.
+/// Stops invisible overlay links, scripted `window.open` pop-ups/redirects,
+/// synthetic `a.click()` jumps, and mid-click `href` swaps to other sites,
+/// while reporting real visible link taps (`vsubTap`).
 const String kRedirectBlockScript = r'''
 (function () {
   if (window.__vsubRedirect) return;
   window.__vsubRedirect = true;
+
+  var ALLOWED_HOSTS = ['accounts.google.com', 'appleid.apple.com', 'facebook.com'];
+  var lastTapEv = null;
+  var lastTapHref = '';
 
   function site(h) {
     h = (h || '').toLowerCase().split('.');
@@ -110,6 +185,16 @@ const String kRedirectBlockScript = r'''
       if (!/^https?:$/.test(x.protocol)) return false;
       return site(x.hostname) !== site(location.hostname);
     } catch (e) { return false; }
+  }
+  function allowedRedirectHost(u) {
+    try {
+      var h = new URL(u, location.href).hostname.toLowerCase();
+      for (var i = 0; i < ALLOWED_HOSTS.length; i++) {
+        var d = ALLOWED_HOSTS[i];
+        if (h === d || h.slice(-(d.length + 1)) === '.' + d) return true;
+      }
+    } catch (e) {}
+    return false;
   }
   function call(name, arg) {
     try {
@@ -134,6 +219,18 @@ const String kRedirectBlockScript = r'''
     return Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
         Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
   }
+  function overlapArea(a, b) {
+    var x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    var y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return x * y;
+  }
+  function isTransparentColor(c) {
+    if (!c) return false;
+    c = String(c).toLowerCase().replace(/\s+/g, '');
+    if (c === 'transparent') return true;
+    var m = /^rgba\([^,]+,[^,]+,[^,]+,([0-9.]+)\)$/.exec(c);
+    return m ? parseFloat(m[1]) <= 0.05 : false;
+  }
   function isHiddenOrTransparent(el) {
     var opacity = 1;
     for (var cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
@@ -145,13 +242,17 @@ const String kRedirectBlockScript = r'''
         var o = parseFloat(cs.opacity);
         if (!isNaN(o)) opacity *= o;
       }
-      if (opacity < 0.1) return true;
+      if (opacity <= 0.1) return true;
     }
     return false;
   }
   function hasVisibleContent(a) {
-    if ((a.innerText || a.textContent || '').trim().length > 0) return true;
     var cs = styleOf(a);
+    var txt = (a.innerText || a.textContent || '').trim();
+    if (txt.length > 0) {
+      var fs = cs.fontSize !== undefined && cs.fontSize !== '' ? parseFloat(cs.fontSize) : NaN;
+      if ((isNaN(fs) || fs >= 1) && !isTransparentColor(cs.color)) return true;
+    }
     if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
     if (a.querySelectorAll) {
       var media = a.querySelectorAll('img, svg, picture, canvas');
@@ -176,13 +277,15 @@ const String kRedirectBlockScript = r'''
     if (w * h <= 0.4 * vw * vh) return false;
     return !hasVisibleContent(a);
   }
-  function isHighZOverlayOnVideo(a, r) {
+  function isOverlayOnVideo(a, r) {
+    var positioned = false;
     var highZ = false;
     var docBody = typeof document !== 'undefined' ? document.body : null;
     var docRoot = typeof document !== 'undefined' ? document.documentElement : null;
     for (var cur = a; cur && cur.nodeType === 1 && cur !== docBody && cur !== docRoot; cur = cur.parentElement) {
       var cs = styleOf(cur);
       if (cs.position === 'fixed' || cs.position === 'absolute') {
+        positioned = true;
         var z = parseInt(cs.zIndex, 10);
         if (!isNaN(z) && z >= 100) {
           highZ = true;
@@ -190,12 +293,14 @@ const String kRedirectBlockScript = r'''
         }
       }
     }
-    if (!highZ || !document.querySelectorAll) return false;
+    if (!positioned || !document.querySelectorAll) return false;
     var players = document.querySelectorAll('video, iframe');
     for (var i = 0; i < players.length; i++) {
       var pr = rectOf(players[i]);
       if (pr.width >= 100 && pr.height >= 80 && rectsOverlap(r, pr)) {
-        return true;
+        if (highZ || !hasVisibleContent(a) || overlapArea(r, pr) >= 0.4 * pr.width * pr.height) {
+          return true;
+        }
       }
     }
     return false;
@@ -204,27 +309,59 @@ const String kRedirectBlockScript = r'''
     if (isHiddenOrTransparent(a)) return true;
     var r = rectOf(a);
     if (coversLargeBlankArea(a, r)) return true;
-    if (isHighZOverlayOnVideo(a, r)) return true;
+    if (isOverlayOnVideo(a, r)) return true;
     return false;
   }
+  function stop(ev, a) {
+    ev.preventDefault();
+    if (ev.stopPropagation) ev.stopPropagation();
+    if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
+    if (a.style) a.style.pointerEvents = 'none';
+    call('vsubRedirect', String(a.href));
+  }
+
+  var realOpen = window.open;
+  window.open = function (u, target) {
+    var s = u == null ? '' : String(u).trim();
+    if (!s || s === 'about:blank' || (otherSite(s) && !allowedRedirectHost(s))) {
+      var t = target == null ? '' : String(target).toLowerCase();
+      var same = t === '_self' || t === '_top' || t === '_parent';
+      var resolved = '';
+      try {
+        if (s && s !== 'about:blank') resolved = new URL(s, location.href).href;
+      } catch (e) {}
+      call(same ? 'vsubRedirect' : 'vsubPopup', resolved);
+      return null;
+    }
+    return typeof realOpen === 'function' ? realOpen.apply(window, arguments) : null;
+  };
 
   document.addEventListener('click', function (ev) {
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href], area[href]') : null;
     if (!a || !a.href || !otherSite(a.href)) return;
-    if (suspicious(a)) {
-      ev.preventDefault();
-      if (ev.stopPropagation) ev.stopPropagation();
-      if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
-      if (a.style) a.style.pointerEvents = 'none';
-      call('vsubRedirect', String(a.href));
+    if ((ev.isTrusted === false && !allowedRedirectHost(a.href)) || suspicious(a)) {
+      stop(ev, a);
       return;
     }
-    if (ev.isTrusted !== false) {
-      try {
-        call('vsubTap', { href: new URL(a.href, location.href).href, t: Date.now() });
-      } catch (e) {}
-    }
+    try {
+      var href = new URL(a.href, location.href).href;
+      lastTapEv = ev;
+      lastTapHref = href;
+      call('vsubTap', { href: href, t: Date.now() });
+    } catch (e) {}
   }, true);
+
+  document.addEventListener('click', function (ev) {
+    if (ev.defaultPrevented) return;
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href], area[href]') : null;
+    if (!a || !a.href || !otherSite(a.href) || allowedRedirectHost(a.href)) return;
+    try {
+      var href = new URL(a.href, location.href).href;
+      if (ev !== lastTapEv || href !== lastTapHref) {
+        stop(ev, a);
+      }
+    } catch (e) {}
+  }, false);
 })();
 ''';
 
