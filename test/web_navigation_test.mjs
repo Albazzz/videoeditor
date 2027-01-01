@@ -81,13 +81,15 @@ function redirectEnv({ innerWidth = 400, innerHeight = 800, players = [], openIm
   };
 }
 
-function fakeLink({ href, text = '', rect = { left: 10, top: 10, right: 110, bottom: 40, width: 100, height: 30 }, cs = {}, parent = null, images = [] }) {
+function fakeLink({ href, text = '', target = '', rect = { left: 10, top: 10, right: 110, bottom: 40, width: 100, height: 30 }, cs = {}, parent = null, images = [] }) {
   return {
     nodeType: 1,
     href,
+    target,
     innerText: text,
     parentElement: parent,
     _cs: { opacity: '1', visibility: 'visible', display: 'block', position: 'static', backgroundImage: 'none', ...cs },
+    getAttribute: (name) => (name === 'target' ? target : null),
     getBoundingClientRect: () => rect,
     querySelectorAll: () => images,
     closest: function () { return this; },
@@ -226,4 +228,46 @@ test('kRedirectBlockScript stops window.open popups, same-tab redirects, low-z v
   swapped.href = 'https://bcd.other/hijack';
   env.bubbleHandler(swapEv);
   assert.equal(swapPrevented, true);
+
+  // 3. Cross-site <a target="_blank"> is stopped as vsubPopup even when visible; SSO login stays allowed.
+  let blankPrevented = false;
+  env.handler({
+    isTrusted: true,
+    target: fakeLink({ href: 'https://dadgah.org/4/abc', text: 'Play', target: '_blank' }),
+    preventDefault: () => { blankPrevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  assert.equal(blankPrevented, true);
+  assert.equal(
+    env.calls.some((c) => c.name === 'vsubPopup' && c.arg === 'https://dadgah.org/4/abc'),
+    true,
+  );
+
+  let ssoPrevented = false;
+  env.handler({
+    isTrusted: true,
+    target: fakeLink({ href: 'https://accounts.google.com/o/oauth2/auth', text: 'Sign in', target: '_blank' }),
+    preventDefault: () => { ssoPrevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  assert.equal(ssoPrevented, false);
+
+  // 4. CSS transform/clip hiding, 0.2 opacity, and 25%+ blank overlays are stopped.
+  for (const hiddenTrap of [
+    fakeLink({ href: 'https://bcd.other/t', text: 'Watch', cs: { transform: 'scale(0)' } }),
+    fakeLink({ href: 'https://bcd.other/c', text: 'Watch', cs: { clipPath: 'inset(100%)' } }),
+    fakeLink({ href: 'https://bcd.other/o', text: 'Watch', cs: { opacity: '0.2' } }),
+  ]) {
+    let blocked = false;
+    env.handler({
+      isTrusted: true,
+      target: hiddenTrap,
+      preventDefault: () => { blocked = true; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => {},
+    });
+    assert.equal(blocked, true);
+  }
 });

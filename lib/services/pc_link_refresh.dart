@@ -164,8 +164,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
   Timer? _blockedNoticeTimer;
 
   final _allowedRedirectSites = <String>{};
-  final _blockedPopups = <String, DateTime>{};
-  var _blockedBlankUntil = DateTime(0);
+  final _popupTracker = BlockedPopupTracker();
 
   String? _trustedUrl;
   var _trustedUrlUntil = DateTime(0);
@@ -219,27 +218,6 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     _tapAt = DateTime.now();
   }
 
-  void _markBlockedPopup(Uri? target) {
-    final now = DateTime.now();
-    final url = '${target ?? ''}';
-    if (url.isEmpty || url == 'about:blank') {
-      _blockedBlankUntil = now.add(const Duration(seconds: 3));
-      return;
-    }
-    _blockedPopups[url] = now.add(const Duration(seconds: 3));
-  }
-
-  bool _isRecentlyBlockedPopup(String url) {
-    final now = DateTime.now();
-    _blockedPopups.removeWhere((_, until) => !now.isBefore(until));
-    if ((url.isEmpty || url == 'about:blank') &&
-        now.isBefore(_blockedBlankUntil)) {
-      return true;
-    }
-    final until = _blockedPopups[url];
-    return until != null && now.isBefore(until);
-  }
-
   void _onBlocked(String url, {bool sameTab = false}) {
     if (!mounted) return;
     if (url.isNotEmpty) {
@@ -269,7 +247,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
     if (target == null || !{'https', 'http'}.contains(target.scheme)) return;
     _blockedNoticeTimer?.cancel();
     setState(() => _blockedNoticeUrl = null);
-    _blockedPopups.remove(url);
+    _popupTracker.clear(url);
     _allowedRedirectSites.add(siteOf(target.host));
     _armExactLoad(url, followRedirects: true);
     _web?.loadUrl(urlRequest: URLRequest(url: WebUri(url)));
@@ -856,7 +834,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           return NavigationActionPolicy.CANCEL;
         }
         if (action.isForMainFrame) {
-          if (_isRecentlyBlockedPopup(targetUrl)) {
+          if (_popupTracker.isBlocked(targetUrl)) {
             return NavigationActionPolicy.CANCEL;
           }
           if ((targetUrl.isEmpty || targetUrl == 'about:blank') &&
@@ -932,7 +910,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
               allowedSites: _allowedRedirectSites,
             );
         if (blocked) {
-          _markBlockedPopup(target);
+          _popupTracker.mark(target);
           _onBlocked(targetUrl);
           // On Windows returning false triggers C++ defaultBehaviour loadUrl,
           // which shouldOverrideUrlLoading (and about:blank recovery) cancels.
@@ -953,6 +931,7 @@ class _FilmWindowScreenState extends State<_FilmWindowScreen> {
           handlerName: 'vsubPopup',
           callback: (args) {
             final url = args.isEmpty ? '' : '${args.first}';
+            _popupTracker.mark(Uri.tryParse(url));
             _onBlocked(url);
           },
         );

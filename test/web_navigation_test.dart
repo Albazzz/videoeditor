@@ -304,4 +304,23 @@ void main() {
       );
     },
   );
+
+  test(
+    'BlockedPopupTracker marks, cancels, and clears both URLs and blanks',
+    () {
+      final tracker = BlockedPopupTracker();
+      final popup = Uri.parse('https://dadgah.org/4/abc');
+      expect(tracker.isBlocked(popup.toString()), isFalse);
+      tracker.mark(popup);
+      expect(tracker.isBlocked(popup.toString()), isTrue);
+      tracker.clear(popup.toString());
+      expect(tracker.isBlocked(popup.toString()), isFalse);
+
+      tracker.mark(Uri.parse('about:blank'));
+      expect(tracker.isBlocked('about:blank'), isTrue);
+      expect(tracker.isBlocked(''), isTrue);
+      tracker.clear('about:blank');
+      expect(tracker.isBlocked('about:blank'), isFalse);
+    },
+  );
 }

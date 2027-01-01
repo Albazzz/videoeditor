@@ -1091,6 +1091,30 @@ void main() {
         ),
         false,
       );
+      // Platform fallback loadUrl (iOS/Windows defaultBehaviour after returning
+      // false) and about:blank popups must both be cancelled.
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('https://bcd.other/landing')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
+      expect(
+        await view.params.shouldOverrideUrlLoading!(
+          view.controller.facade,
+          NavigationAction(
+            request: URLRequest(url: WebUri('about:blank')),
+            isForMainFrame: true,
+            navigationType: NavigationType.OTHER,
+          ),
+        ),
+        NavigationActionPolicy.CANCEL,
+      );
       await tester.pumpAndSettle();
       expect(
         (await view.controller.getUrl()).toString(),

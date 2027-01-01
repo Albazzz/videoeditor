@@ -35,6 +35,7 @@ const kAdDomains = <String>[
   // Video adverts observed in the browser log.
   'growcdnssedge.com', 'greentrafsa.com', 'prncams.com', 'playhubconnect.com',
   'tybacogytygogi.com', 'cacklegrievingtank.com', 'djsalcbhew47.lol',
+  'dadgah.org', '7sag.com',
   // Vietnamese networks
   'admicro.vn', 'eclick.vn', 'novanet.vn', 'blueseed.tv', 'ants.vn',
   'adtima.vn', 'yomedia.vn',

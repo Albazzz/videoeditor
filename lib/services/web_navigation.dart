@@ -100,6 +100,41 @@ bool shouldArmRedirectChain({
   return crossSite || googleRedirect;
 }
 
+/// Tracks recently blocked pop-ups so platform `onCreateWindow` fallback
+/// `loadUrl` calls (on iOS and Windows) are cancelled in `shouldOverrideUrlLoading`.
+class BlockedPopupTracker {
+  final _urls = <String, DateTime>{};
+  var _blankUntil = DateTime(0);
+
+  void mark(Uri? target, {Duration ttl = const Duration(seconds: 3)}) {
+    final until = DateTime.now().add(ttl);
+    final url = '${target ?? ''}';
+    if (url.isEmpty || url == 'about:blank') {
+      _blankUntil = until;
+      return;
+    }
+    _urls[url] = until;
+  }
+
+  void clear(String url) {
+    if (url.isEmpty || url == 'about:blank') {
+      _blankUntil = DateTime(0);
+      return;
+    }
+    _urls.remove(url);
+  }
+
+  bool isBlocked(String url) {
+    final now = DateTime.now();
+    _urls.removeWhere((_, until) => !now.isBefore(until));
+    if ((url.isEmpty || url == 'about:blank') && now.isBefore(_blankUntil)) {
+      return true;
+    }
+    final until = _urls[url];
+    return until != null && now.isBefore(until);
+  }
+}
+
 /// Decides whether a main-frame navigation inside the active tab should stay
 /// allowed or be blocked as an unwanted cross-site redirect.
 NavVerdict decideMainFrameNavigation({
@@ -229,7 +264,7 @@ const String kRedirectBlockScript = r'''
     c = String(c).toLowerCase().replace(/\s+/g, '');
     if (c === 'transparent') return true;
     var m = /^rgba\([^,]+,[^,]+,[^,]+,([0-9.]+)\)$/.exec(c);
-    return m ? parseFloat(m[1]) <= 0.05 : false;
+    return m ? parseFloat(m[1]) <= 0.15 : false;
   }
   function isHiddenOrTransparent(el) {
     var opacity = 1;
@@ -238,11 +273,17 @@ const String kRedirectBlockScript = r'''
       if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') {
         return true;
       }
+      if (cs.clipPath && /^(inset\((?:5\d|[6-9]\d|100)%|circle\(0(?:px|%)?\))/i.test(String(cs.clipPath).trim())) {
+        return true;
+      }
+      if (cs.transform && /(?:scale(?:3d|x|y)?\s*\(\s*0(?:\.0+)?(?:\s*,|\s*\))|matrix\s*\(\s*0(?:\.0+)?\s*,)/i.test(String(cs.transform))) {
+        return true;
+      }
       if (cs.opacity !== undefined && cs.opacity !== '') {
         var o = parseFloat(cs.opacity);
         if (!isNaN(o)) opacity *= o;
       }
-      if (opacity <= 0.1) return true;
+      if (opacity <= 0.2) return true;
     }
     return false;
   }
@@ -251,7 +292,8 @@ const String kRedirectBlockScript = r'''
     var txt = (a.innerText || a.textContent || '').trim();
     if (txt.length > 0) {
       var fs = cs.fontSize !== undefined && cs.fontSize !== '' ? parseFloat(cs.fontSize) : NaN;
-      if ((isNaN(fs) || fs >= 1) && !isTransparentColor(cs.color)) return true;
+      var ti = cs.textIndent !== undefined && cs.textIndent !== '' ? parseFloat(cs.textIndent) : NaN;
+      if ((isNaN(fs) || fs >= 1) && (isNaN(ti) || ti > -200) && !isTransparentColor(cs.color)) return true;
     }
     if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
     if (a.querySelectorAll) {
@@ -274,7 +316,7 @@ const String kRedirectBlockScript = r'''
     if (vw <= 0 || vh <= 0) return false;
     var w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
     var h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
-    if (w * h <= 0.4 * vw * vh) return false;
+    if (w * h <= 0.25 * vw * vh) return false;
     return !hasVisibleContent(a);
   }
   function isOverlayOnVideo(a, r) {
@@ -287,23 +329,33 @@ const String kRedirectBlockScript = r'''
       if (cs.position === 'fixed' || cs.position === 'absolute') {
         positioned = true;
         var z = parseInt(cs.zIndex, 10);
-        if (!isNaN(z) && z >= 100) {
+        if (!isNaN(z) && z >= 10) {
           highZ = true;
           break;
         }
       }
     }
     if (!positioned || !document.querySelectorAll) return false;
-    var players = document.querySelectorAll('video, iframe');
+    var players = document.querySelectorAll('video, iframe, [id*="player"], [id*="Player"], [class*="player"], [class*="Player"], [id*="video"], [class*="video"]');
     for (var i = 0; i < players.length; i++) {
-      var pr = rectOf(players[i]);
-      if (pr.width >= 100 && pr.height >= 80 && rectsOverlap(r, pr)) {
-        if (highZ || !hasVisibleContent(a) || overlapArea(r, pr) >= 0.4 * pr.width * pr.height) {
+      var el = players[i];
+      if (el === a || (a.contains && a.contains(el))) continue;
+      var pr = rectOf(el);
+      var tag = (el.tagName || '').toUpperCase();
+      var minW = (tag === 'VIDEO' || tag === 'IFRAME' || !tag) ? 100 : 160;
+      var minH = (tag === 'VIDEO' || tag === 'IFRAME' || !tag) ? 80 : 90;
+      if (pr.width >= minW && pr.height >= minH && rectsOverlap(r, pr)) {
+        if (highZ || !hasVisibleContent(a) || overlapArea(r, pr) >= 0.25 * pr.width * pr.height) {
           return true;
         }
       }
     }
     return false;
+  }
+  function isPopupLink(a) {
+    var t = a.getAttribute ? (a.getAttribute('target') || '') : (a.target || '');
+    t = String(t).trim().toLowerCase();
+    return t !== '' && t !== '_self' && t !== '_top' && t !== '_parent';
   }
   function suspicious(a) {
     if (isHiddenOrTransparent(a)) return true;
@@ -312,12 +364,14 @@ const String kRedirectBlockScript = r'''
     if (isOverlayOnVideo(a, r)) return true;
     return false;
   }
-  function stop(ev, a) {
+  function stop(ev, a, handlerName) {
     ev.preventDefault();
     if (ev.stopPropagation) ev.stopPropagation();
     if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
     if (a.style) a.style.pointerEvents = 'none';
-    call('vsubRedirect', String(a.href));
+    var resolved = String(a.href);
+    try { resolved = new URL(a.href, location.href).href; } catch (e) {}
+    call(handlerName || 'vsubRedirect', resolved);
   }
 
   var realOpen = window.open;
@@ -339,16 +393,22 @@ const String kRedirectBlockScript = r'''
   document.addEventListener('click', function (ev) {
     var a = ev.target && ev.target.closest ? ev.target.closest('a[href], area[href]') : null;
     if (!a || !a.href || !otherSite(a.href)) return;
+    if (isPopupLink(a) && !allowedRedirectHost(a.href)) {
+      stop(ev, a, 'vsubPopup');
+      return;
+    }
     if ((ev.isTrusted === false && !allowedRedirectHost(a.href)) || suspicious(a)) {
       stop(ev, a);
       return;
     }
-    try {
-      var href = new URL(a.href, location.href).href;
-      lastTapEv = ev;
-      lastTapHref = href;
-      call('vsubTap', { href: href, t: Date.now() });
-    } catch (e) {}
+    if (ev.isTrusted !== false) {
+      try {
+        var href = new URL(a.href, location.href).href;
+        lastTapEv = ev;
+        lastTapHref = href;
+        call('vsubTap', { href: href, t: Date.now() });
+      } catch (e) {}
+    }
   }, true);
 
   document.addEventListener('click', function (ev) {

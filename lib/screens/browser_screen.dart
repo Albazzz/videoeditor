@@ -355,6 +355,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
   static const _screenChannel = MethodChannel('vsub/screen');
   final GlobalKey _webViewKey = GlobalKey();
   final _allowedRedirectSites = <String>{};
+  final _popupTracker = BlockedPopupTracker();
   String? _trustedUrl;
   DateTime _trustedUrlUntil = DateTime(0);
   bool _redirectChainActive = false;
@@ -1060,8 +1061,11 @@ class _BrowserTabViewState extends State<_BrowserTabView>
 
   void _onBlocked(String url, {bool sameTab = false}) {
     if (!mounted || !widget.active) return;
-    if (sameTab && url.isNotEmpty) {
-      AppLog.i('web', 'Chặn chuyển trang ${AppLog.url(url)}');
+    if (url.isNotEmpty) {
+      AppLog.i(
+        'web',
+        '${sameTab ? 'Chặn chuyển trang' : 'Chặn cửa sổ mới'} ${AppLog.url(url)}',
+      );
     }
     final now = DateTime.now();
     if (now.difference(_lastBlockNotice) < const Duration(seconds: 2)) return;
@@ -1087,6 +1091,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
                 label: 'Vẫn mở',
                 onPressed: () {
                   if (!mounted) return;
+                  _popupTracker.clear(url);
                   if (sameTab) {
                     _allowedRedirectSites.add(siteOf(target.host));
                     _armExactLoad(url, followRedirects: true);
@@ -2561,6 +2566,17 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       final fromMain = action.sourceFrame?.isMainFrame ?? true;
       final now = DateTime.now();
       final targetUrl = target?.toString() ?? '';
+      if (action.isForMainFrame) {
+        if (_popupTracker.isBlocked(targetUrl)) {
+          _clearPendingTrust();
+          return NavigationActionPolicy.CANCEL;
+        }
+        if (appSettings.blockRedirects &&
+            (targetUrl.isEmpty || targetUrl == 'about:blank') &&
+            _pageUrl.startsWith('http')) {
+          return NavigationActionPolicy.CANCEL;
+        }
+      }
       final exactMatch =
           _trustedUrl != null &&
           targetUrl.isNotEmpty &&
@@ -2649,6 +2665,7 @@ class _BrowserTabViewState extends State<_BrowserTabView>
         blockRedirects: appSettings.blockRedirects,
         allowedSites: _allowedRedirectSites,
       )) {
+        _popupTracker.mark(target);
         _onBlocked('${target ?? ''}');
         return false;
       }
@@ -2669,7 +2686,11 @@ class _BrowserTabViewState extends State<_BrowserTabView>
       );
       c.addJavaScriptHandler(
         handlerName: 'vsubPopup',
-        callback: (args) => _onBlocked(args.isEmpty ? '' : '${args.first}'),
+        callback: (args) {
+          final url = args.isEmpty ? '' : '${args.first}';
+          _popupTracker.mark(Uri.tryParse(url));
+          _onBlocked(url);
+        },
       );
       c.addJavaScriptHandler(
         handlerName: 'vsubRedirect',
